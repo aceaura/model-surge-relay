@@ -1,14 +1,18 @@
 import 'package:flutter/material.dart';
 
-/// 非颜色常量（不随明暗变化）。与峰神切片管理版同一套视觉语言。
+/// 非颜色常量（不随明暗变化）。与 ModelSurge Upstream 配置中心同一套视觉语言：
+/// 拉丁/数字用 Segoe UI，中文经 fallback 落到雅黑（单设雅黑会让拉丁字形发闷）。
 abstract final class AppConst {
-  static const radiusCard = 12.0;
-  static const radiusCtrl = 8.0;
-  static const fontFamily = 'Microsoft YaHei';
+  static const radiusCard = 16.0;
+  static const radiusCtrl = 10.0;
+  static const fontFamily = 'Segoe UI';
+  static const fontFallback = ['Microsoft YaHei'];
   static const fontMono = 'Cascadia Code';
 }
 
 /// 主题色板（ThemeExtension）：浅色/深色两套，组件经 context.tokens 取色。
+/// 中性色与 Upstream 端完全一致（近白灰底、白卡、浅边框），
+/// 主色保留 Relay 的品牌蓝（与 LOGO 渐变同源），形成同族不同色的产品识别。
 class AppTokens extends ThemeExtension<AppTokens> {
   final Color bg, surface, border, ink, dim, faint;
   final Color primary, primaryInk, primarySoft;
@@ -36,14 +40,14 @@ class AppTokens extends ThemeExtension<AppTokens> {
     required this.brandB,
   });
 
-  /// 浅色（现代轻量 SaaS 控制台）。
+  /// 浅色（中性色对齐 Upstream；主色品牌蓝）。
   static const light = AppTokens(
-    bg: Color(0xFFF0F2F5),
+    bg: Color(0xFFF5F6F8),
     surface: Color(0xFFFFFFFF),
-    border: Color(0xFFB4BDCC),
-    ink: Color(0xFF161C28),
-    dim: Color(0xFF5B6472),
-    faint: Color(0xFF66717F),
+    border: Color(0xFFE4E7ED),
+    ink: Color(0xFF171B24),
+    dim: Color(0xFF57606E),
+    faint: Color(0xFF7A8494),
     primary: Color(0xFF3B5BFD),
     primaryInk: Color(0xFF2E49D6),
     primarySoft: Color(0xFFDEE6FF),
@@ -109,16 +113,50 @@ ThemeData _build(AppTokens t, Brightness brightness) {
   return base.copyWith(
     colorScheme: scheme,
     scaffoldBackgroundColor: t.bg,
-    textTheme: base.textTheme.apply(fontFamily: AppConst.fontFamily),
+    textTheme: base.textTheme.apply(
+        fontFamily: AppConst.fontFamily,
+        fontFamilyFallback: AppConst.fontFallback),
     extensions: [t],
     cardTheme: CardThemeData(
       color: t.surface,
-      elevation: 0.6,
-      shadowColor: isDark ? Colors.transparent : const Color(0x0F161C28),
+      elevation: 0.4,
+      shadowColor: isDark ? Colors.transparent : const Color(0x0A171B24),
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppConst.radiusCard),
         side: BorderSide(color: t.border),
+      ),
+    ),
+    appBarTheme: AppBarTheme(
+      backgroundColor: t.surface,
+      foregroundColor: t.ink,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      centerTitle: false,
+      titleTextStyle: TextStyle(
+        fontSize: 15,
+        fontWeight: FontWeight.w700,
+        color: t.ink,
+        fontFamily: AppConst.fontFamily,
+        fontFamilyFallback: AppConst.fontFallback,
+      ),
+    ),
+    chipTheme: base.chipTheme.copyWith(
+      backgroundColor: t.bg,
+      side: BorderSide(color: t.border),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
+      labelStyle: TextStyle(
+        fontSize: 11.5,
+        color: t.dim,
+        fontFamily: AppConst.fontFamily,
+        fontFamilyFallback: AppConst.fontFallback,
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: t.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppConst.radiusCard),
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(
@@ -130,7 +168,8 @@ ThemeData _build(AppTokens t, Brightness brightness) {
         textStyle: const TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w600,
-            fontFamily: AppConst.fontFamily),
+            fontFamily: AppConst.fontFamily,
+            fontFamilyFallback: AppConst.fontFallback),
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppConst.radiusCtrl),
@@ -143,7 +182,8 @@ ThemeData _build(AppTokens t, Brightness brightness) {
         textStyle: const TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w600,
-            fontFamily: AppConst.fontFamily),
+            fontFamily: AppConst.fontFamily,
+            fontFamilyFallback: AppConst.fontFallback),
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
         side: BorderSide(color: t.border),
         shape: RoundedRectangleBorder(
@@ -179,7 +219,9 @@ ThemeData _build(AppTokens t, Brightness brightness) {
       behavior: SnackBarBehavior.floating,
       backgroundColor: isDark ? const Color(0xFF263040) : null,
       contentTextStyle: TextStyle(
-          color: isDark ? t.ink : null, fontFamily: AppConst.fontFamily),
+          color: isDark ? t.ink : null,
+          fontFamily: AppConst.fontFamily,
+          fontFamilyFallback: AppConst.fontFallback),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
     ),
     progressIndicatorTheme: ProgressIndicatorThemeData(

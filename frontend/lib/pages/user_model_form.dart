@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../api_client.dart';
 import '../models.dart';
 import '../ui/feedback.dart';
+import '../ui/styled_dropdown.dart';
 
 Future<UserModel?> showUserModelForm(
   BuildContext context, {
@@ -124,8 +125,8 @@ class _UserModelFormState extends State<_UserModelForm> {
               if (collections == null)
                 const Center(child: CircularProgressIndicator())
               else
-                DropdownButtonFormField<String>(
-                  initialValue: _collection,
+                StyledDropdownFormField(
+                  value: _collection,
                   decoration: InputDecoration(
                     labelText: '集合',
                     border: const OutlineInputBorder(),
@@ -133,22 +134,17 @@ class _UserModelFormState extends State<_UserModelForm> {
                         ? describeError(_error!)
                         : null,
                   ),
-                  items: collections
-                      .map((c) =>
-                          DropdownMenuItem(value: c.name, child: Text(c.name)))
-                      .toList(),
+                  options: [for (final c in collections) c.name],
                   onChanged: (v) => setState(() => _collection = v),
                 ),
               const SizedBox(height: 16),
-              DropdownButtonFormField<String>(
-                initialValue: _protocol,
+              StyledDropdownFormField(
+                value: _protocol,
                 decoration: const InputDecoration(
                   labelText: '入站协议',
                   border: OutlineInputBorder(),
                 ),
-                items: protocols
-                    .map((p) => DropdownMenuItem(value: p, child: Text(p)))
-                    .toList(),
+                options: protocols,
                 onChanged: (v) => setState(() => _protocol = v ?? _protocol),
               ),
               const SizedBox(height: 16),

@@ -143,11 +143,20 @@ class _AdminShellState extends State<AdminShell> {
     final groups = _groups;
     final all = [for (final g in groups) ...g.items];
     final cur = all.firstWhere((i) => i.id == _page, orElse: () => all[0]);
+    // 内容区底色对齐 Upstream 端：亮模式纯白（干净底色），暗模式跟随 tokens
+    final contentBg = Theme.of(context).brightness == Brightness.light
+        ? Colors.white
+        : context.tokens.bg;
     return Scaffold(
       body: Row(
         children: [
           _sidebar(context.tokens, groups, cur.id, settings),
-          Expanded(child: SafeArea(child: cur.build())),
+          Expanded(
+            child: Container(
+              color: contentBg,
+              child: SafeArea(child: cur.build()),
+            ),
+          ),
         ],
       ),
     );
@@ -165,7 +174,7 @@ class _AdminShellState extends State<AdminShell> {
         color: t.surface,
         border: Border(right: BorderSide(color: t.border)),
       ),
-      padding: const EdgeInsets.fromLTRB(12, 18, 12, 14),
+      padding: const EdgeInsets.fromLTRB(14, 20, 14, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -267,15 +276,13 @@ class _AdminShellState extends State<AdminShell> {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 1),
       child: InkWell(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(10),
         onTap: () => setState(() => _page = item.id),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
             color: on ? t.primarySoft : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
-            border:
-                on ? Border(left: BorderSide(color: t.primary, width: 3)) : null,
+            borderRadius: BorderRadius.circular(10),
           ),
           child: Row(
             children: [
