@@ -36,6 +36,22 @@ Map<String, String> _headers(Object? raw) {
   };
 }
 
+Map<String, dynamic> _object(Object? raw) {
+  if (raw is! Map) return const {};
+  return {
+    for (final entry in raw.entries)
+      if (entry.key is String) entry.key as String: entry.value,
+  };
+}
+
+List<String> _strings(Object? raw) {
+  if (raw is! List) return const [];
+  return [
+    for (final value in raw)
+      if (value is String) value,
+  ];
+}
+
 class Group {
   const Group({
     required this.id,
@@ -88,6 +104,9 @@ class Member {
     required this.apiKeyConfigured,
     required this.nativeModel,
     this.headers = const {},
+    this.defaults = const {},
+    this.overrides = const {},
+    this.strip = const [],
     this.enabled = true,
     this.position = 0,
     this.createdAt,
@@ -102,6 +121,9 @@ class Member {
   final bool apiKeyConfigured;
   final String nativeModel;
   final Map<String, String> headers;
+  final Map<String, dynamic> defaults;
+  final Map<String, dynamic> overrides;
+  final List<String> strip;
   final bool enabled;
   final int position;
   final DateTime? createdAt;
@@ -116,6 +138,9 @@ class Member {
     apiKeyConfigured: _bool(json['api_key_configured']),
     nativeModel: _str(json['native_model']),
     headers: _headers(json['headers']),
+    defaults: _object(json['defaults']),
+    overrides: _object(json['overrides']),
+    strip: _strings(json['strip']),
     enabled: _bool(json['enabled']),
     position: _int(json['position']),
     createdAt: _time(json['created_at']),
@@ -136,6 +161,9 @@ class MemberDraft {
     required this.baseUrl,
     required this.nativeModel,
     this.headers = const {},
+    this.defaults = const {},
+    this.overrides = const {},
+    this.strip = const [],
     this.enabled = true,
     this.apiKey,
     this.apiKeyTouched = false,
@@ -149,6 +177,9 @@ class MemberDraft {
   final String baseUrl;
   final String nativeModel;
   final Map<String, String> headers;
+  final Map<String, dynamic> defaults;
+  final Map<String, dynamic> overrides;
+  final List<String> strip;
   final bool enabled;
   final String? apiKey;
   final bool apiKeyTouched;
@@ -162,6 +193,9 @@ class MemberDraft {
     baseUrl: member.baseUrl,
     nativeModel: member.nativeModel,
     headers: member.headers,
+    defaults: member.defaults,
+    overrides: member.overrides,
+    strip: member.strip,
     enabled: member.enabled,
     localKey: member.id,
   );
@@ -179,6 +213,9 @@ class MemberDraft {
     String? baseUrl,
     String? nativeModel,
     Map<String, String>? headers,
+    Map<String, dynamic>? defaults,
+    Map<String, dynamic>? overrides,
+    List<String>? strip,
     bool? enabled,
     String? apiKey,
     bool? apiKeyTouched,
@@ -190,6 +227,9 @@ class MemberDraft {
     baseUrl: baseUrl ?? this.baseUrl,
     nativeModel: nativeModel ?? this.nativeModel,
     headers: headers ?? this.headers,
+    defaults: defaults ?? this.defaults,
+    overrides: overrides ?? this.overrides,
+    strip: strip ?? this.strip,
     enabled: enabled ?? this.enabled,
     apiKey: apiKey ?? this.apiKey,
     apiKeyTouched: apiKeyTouched ?? this.apiKeyTouched,
@@ -205,6 +245,9 @@ class MemberDraft {
       'api_key': apiKey ?? '',
     'native_model': nativeModel,
     'headers': headers,
+    'defaults': defaults,
+    'overrides': overrides,
+    'strip': strip,
     'enabled': enabled,
   };
 }

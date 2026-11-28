@@ -103,6 +103,59 @@ void main() {
     expect(find.textContaining('有未保存改动'), findsNothing);
   });
 
+  testWidgets('旧编辑入口保存时保留 defaults/overrides/strip', (tester) async {
+    final requests = <http.Request>[];
+    final client = fakeClient((request) async {
+      requests.add(request);
+      return http.Response(
+        jsonEncode({
+          'members': [
+            memberJson(
+              id: 'm1',
+              name: 'Alpha changed',
+              defaults: const {'temperature': 0.2},
+              overrides: const {'stream': true},
+              strip: const ['metadata.user_id'],
+            ),
+          ],
+        }),
+        200,
+      );
+    });
+    await _pump(
+      tester,
+      client,
+      members: [
+        Member.fromJson(
+          memberJson(
+            id: 'm1',
+            name: 'Alpha',
+            defaults: const {'temperature': 0.2},
+            overrides: const {'stream': true},
+            strip: const ['metadata.user_id'],
+          ),
+        ),
+      ],
+    );
+    await tester.tap(find.byTooltip('编辑 Member'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('member-name-field')),
+      'Alpha changed',
+    );
+    await tester.tap(find.text('应用到草稿'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存整组'));
+    await tester.pumpAndSettle();
+
+    final body = jsonDecode(requests.single.body) as Map<String, dynamic>;
+    final member = (body['members'] as List).single;
+    expect(member['defaults'], {'temperature': 0.2});
+    expect(member['overrides'], {'stream': true});
+    expect(member['strip'], ['metadata.user_id']);
+    expect(member.containsKey('api_key'), isFalse);
+  });
+
   testWidgets('保存失败保留当前草稿并可重试', (tester) async {
     var calls = 0;
     final client = fakeClient((request) async {

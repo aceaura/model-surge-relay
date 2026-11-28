@@ -20,7 +20,7 @@ void main() {
     });
   });
 
-  test('Member 读 DTO 不持有 api_key，headers 保持字符串映射', () {
+  test('Member 读 DTO 不持有 api_key，并保留 headers 与参数契约', () {
     final member = Member.fromJson({
       'id': 'm1',
       'group_id': 'g1',
@@ -31,13 +31,25 @@ void main() {
       'api_key_configured': true,
       'native_model': 'claude-sonnet',
       'headers': {'X-Region': 'cn'},
+      'defaults': {'temperature': 0.2},
+      'overrides': {'stream': true},
+      'strip': ['metadata.user_id', 'thinking'],
       'enabled': true,
       'position': 2,
     });
     expect(member.apiKeyConfigured, isTrue);
     expect(member.headers, {'X-Region': 'cn'});
+    expect(member.defaults, {'temperature': 0.2});
+    expect(member.overrides, {'stream': true});
+    expect(member.strip, ['metadata.user_id', 'thinking']);
     expect(member.position, 2);
     expect(member.toString(), isNot(contains('must-not-be-retained')));
+
+    final write = MemberDraft.fromMember(member).toWriteJson();
+    expect(write['defaults'], {'temperature': 0.2});
+    expect(write['overrides'], {'stream': true});
+    expect(write['strip'], ['metadata.user_id', 'thinking']);
+    expect(write.containsKey('api_key'), isFalse);
   });
 
   group('MemberDraft api_key 三态', () {

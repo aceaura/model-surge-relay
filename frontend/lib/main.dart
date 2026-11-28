@@ -6,6 +6,7 @@ import 'models.dart';
 import 'pages/groups_page.dart';
 import 'pages/runtime_page.dart';
 import 'pages/settings_page.dart';
+import 'pages/upstreams_page.dart';
 import 'settings_store.dart';
 import 'theme.dart';
 import 'ui/draft_guard.dart';
@@ -44,7 +45,7 @@ class AdminApp extends StatelessWidget {
   );
 }
 
-/// 独立 Relay 三页外壳；连接变更后关闭旧 client 并强制重建页面。
+/// 独立 Relay 四页外壳；连接变更后关闭旧 client 并强制重建页面。
 class AdminShell extends StatefulWidget {
   const AdminShell({super.key, this.store, this.clientFactory});
 
@@ -105,10 +106,15 @@ class _AdminShellState extends State<AdminShell> {
   }
 
   Future<void> _openRuntime(RuntimeSeed seed) async {
-    if (!await _draftGuards.confirmLeave('groups', '查看 Member 运行态')) return;
+    if (!await _draftGuards.confirmLeave(_page, '查看 Member 运行态')) return;
     if (!mounted) return;
     _runtimeSeed.value = seed;
     setState(() => _page = 'runtime');
+  }
+
+  Future<bool> _confirmConnectionChange() async {
+    if (!await _draftGuards.confirmLeave('groups', '更换连接')) return false;
+    return _draftGuards.confirmLeave('upstreams', '更换连接');
   }
 
   @override
@@ -139,6 +145,7 @@ class _AdminShellState extends State<AdminShell> {
         : context.tokens.bg;
     final items = [
       _NavItem('groups', Icons.layers_outlined, '模型组'),
+      _NavItem('upstreams', Icons.hub_outlined, '上游管理'),
       _NavItem('runtime', Icons.monitor_heart_outlined, '运行态'),
       _NavItem('settings', Icons.settings_outlined, '连接设置'),
     ];
@@ -170,6 +177,16 @@ class _AdminShellState extends State<AdminShell> {
                         ),
                       ),
                       KeyedSubtree(
+                        key: ValueKey('upstreams-${identityHashCode(client)}'),
+                        child: UpstreamsPage(
+                          client: client,
+                          onOpenSettings: _openSettings,
+                          onOpenRuntime: _openRuntime,
+                          active: current.id == 'upstreams',
+                          draftRegistry: _draftGuards,
+                        ),
+                      ),
+                      KeyedSubtree(
                         key: ValueKey('runtime-${identityHashCode(client)}'),
                         child: RuntimePage(
                           client: client,
@@ -186,8 +203,7 @@ class _AdminShellState extends State<AdminShell> {
                           embedded: true,
                           clientFactory: widget.clientFactory,
                           draftRegistry: _draftGuards,
-                          beforeSave: () =>
-                              _draftGuards.confirmLeave('groups', '更换连接'),
+                          beforeSave: _confirmConnectionChange,
                         ),
                       ),
                     ],
@@ -255,7 +271,7 @@ class _AdminShellState extends State<AdminShell> {
           ),
         ),
         _sectionLabel('网关'),
-        for (final item in items.take(2))
+        for (final item in items.take(3))
           _navItem(t, item, currentId == item.id),
         _sectionLabel('系统'),
         _navItem(t, items.last, currentId == items.last.id),

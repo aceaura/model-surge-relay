@@ -119,14 +119,26 @@ func importRows(ctx context.Context, tx pgx.Tx, source, target *Snapshot) (Resul
 			result.MembersSkipped++
 			continue
 		}
-		headers, err := json.Marshal(member.Headers)
+		headers, err := json.Marshal(nonNil(member.Headers))
 		if err != nil {
 			return Result{}, errors.New("encode member headers for migration")
 		}
+		defaults, err := json.Marshal(nonNilObject(member.Defaults))
+		if err != nil {
+			return Result{}, errors.New("encode member defaults for migration")
+		}
+		overrides, err := json.Marshal(nonNilObject(member.Overrides))
+		if err != nil {
+			return Result{}, errors.New("encode member overrides for migration")
+		}
+		strip, err := json.Marshal(nonNilStrip(member.Strip))
+		if err != nil {
+			return Result{}, errors.New("encode member strip for migration")
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO members
-			(id, group_id, name, protocol, base_url, api_key, native_model, headers_json, enabled, position, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12)`, member.ID, member.GroupID,
-			member.Name, member.Protocol, member.BaseURL, member.APIKey, member.NativeModel, string(headers), member.Enabled,
+			(id, group_id, name, protocol, base_url, api_key, native_model, headers_json, defaults, overrides, strip, enabled, position, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13, $14, $15)`, member.ID, member.GroupID,
+			member.Name, member.Protocol, member.BaseURL, member.APIKey, member.NativeModel, string(headers), string(defaults), string(overrides), string(strip), member.Enabled,
 			member.Position, member.CreatedAt, member.UpdatedAt); err != nil {
 			return Result{}, errors.New("import PostgreSQL member")
 		}
@@ -244,6 +256,9 @@ func equalGroup(a, b domain.Group) bool {
 func equalMember(a, b domain.Member) bool {
 	return a.ID == b.ID && a.GroupID == b.GroupID && a.Name == b.Name && a.Protocol == b.Protocol && a.BaseURL == b.BaseURL &&
 		a.APIKey == b.APIKey && a.NativeModel == b.NativeModel && reflect.DeepEqual(nonNil(a.Headers), nonNil(b.Headers)) &&
+		reflect.DeepEqual(nonNilObject(a.Defaults), nonNilObject(b.Defaults)) &&
+		reflect.DeepEqual(nonNilObject(a.Overrides), nonNilObject(b.Overrides)) &&
+		reflect.DeepEqual(nonNilStrip(a.Strip), nonNilStrip(b.Strip)) &&
 		a.Enabled == b.Enabled && a.Position == b.Position && a.CreatedAt.Equal(b.CreatedAt) && a.UpdatedAt.Equal(b.UpdatedAt)
 }
 func equalRuntime(a, b domain.Runtime) bool {
@@ -258,6 +273,20 @@ func nonNil(headers map[string]string) map[string]string {
 		return map[string]string{}
 	}
 	return headers
+}
+
+func nonNilObject(object map[string]any) map[string]any {
+	if object == nil {
+		return map[string]any{}
+	}
+	return object
+}
+
+func nonNilStrip(strip []string) []string {
+	if strip == nil {
+		return []string{}
+	}
+	return strip
 }
 
 func readTarget(ctx context.Context, tx pgx.Tx) (*Snapshot, error) {
@@ -282,16 +311,16 @@ func readTarget(ctx context.Context, tx pgx.Tx) (*Snapshot, error) {
 	rows.Close()
 
 	rows, err = tx.Query(ctx, `SELECT id, group_id, name, protocol, base_url, api_key,
-		native_model, headers_json, enabled, position, created_at, updated_at FROM members ORDER BY id`)
+		native_model, headers_json, defaults, overrides, strip, enabled, position, created_at, updated_at FROM members ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var member domain.Member
 		var protocol string
-		var headers []byte
+		var headers, defaults, overrides, strip []byte
 		if err := rows.Scan(&member.ID, &member.GroupID, &member.Name, &protocol, &member.BaseURL, &member.APIKey,
-			&member.NativeModel, &headers, &member.Enabled, &member.Position, &member.CreatedAt, &member.UpdatedAt); err != nil {
+			&member.NativeModel, &headers, &defaults, &overrides, &strip, &member.Enabled, &member.Position, &member.CreatedAt, &member.UpdatedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -301,6 +330,20 @@ func readTarget(ctx context.Context, tx pgx.Tx) (*Snapshot, error) {
 			rows.Close()
 			return nil, errors.New("decode PostgreSQL member headers")
 		}
+		if err := decodeJSONUseNumber(defaults, &member.Defaults); err != nil {
+			rows.Close()
+			return nil, errors.New("decode PostgreSQL member defaults")
+		}
+		if err := decodeJSONUseNumber(overrides, &member.Overrides); err != nil {
+			rows.Close()
+			return nil, errors.New("decode PostgreSQL member overrides")
+		}
+		member.Strip = make([]string, 0)
+		if err := json.Unmarshal(strip, &member.Strip); err != nil {
+			rows.Close()
+			return nil, errors.New("decode PostgreSQL member strip")
+		}
+		member.Defaults, member.Overrides = nonNilObject(member.Defaults), nonNilObject(member.Overrides)
 		member.CreatedAt, member.UpdatedAt = member.CreatedAt.UTC(), member.UpdatedAt.UTC()
 		target.Members = append(target.Members, member)
 	}

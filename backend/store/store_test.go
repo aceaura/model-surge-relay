@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -94,6 +95,73 @@ func TestReplaceMembersOrderingKeySemanticsAndNameSwap(t *testing.T) {
 	}
 }
 
+func TestMemberParamsRoundTripUpdateAndEmptyDefaults(t *testing.T) {
+	ctx := context.Background()
+	st := openTest(t)
+	group := createGroup(t, st)
+	configured := input("configured", domain.OpenAIChat)
+	configured.Defaults = map[string]any{"temperature": json.Number("0.2"), "integer": json.Number("9007199254740993"), "nested": map[string]any{"items": []any{json.Number("1"), "two"}}}
+	configured.Overrides = map[string]any{"top_p": json.Number("0.8")}
+	configured.Strip = []string{"metadata.remove", "obsolete"}
+	empty := input("empty", domain.Anthropic)
+	created, err := st.ReplaceMembers(ctx, group.ID, []domain.MemberInput{configured, empty})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(created[0].Defaults, configured.Defaults) || !reflect.DeepEqual(created[0].Overrides, configured.Overrides) || !reflect.DeepEqual(created[0].Strip, configured.Strip) {
+		t.Fatalf("parameter round trip = %+v", created[0])
+	}
+	if created[1].Defaults == nil || created[1].Overrides == nil || created[1].Strip == nil || len(created[1].Defaults) != 0 || len(created[1].Overrides) != 0 || len(created[1].Strip) != 0 {
+		t.Fatalf("empty parameter defaults = %+v", created[1])
+	}
+	stored, err := st.GetMember(ctx, created[0].ID)
+	if err != nil || !reflect.DeepEqual(stored.Defaults, configured.Defaults) {
+		t.Fatalf("GetMember parameters = %+v, %v", stored, err)
+	}
+	locations, err := st.ListMembersWithGroups(ctx)
+	if err != nil || len(locations) != 2 || !reflect.DeepEqual(locations[0].Member.Defaults, configured.Defaults) {
+		t.Fatalf("ListMembersWithGroups parameters = %+v, %v", locations, err)
+	}
+
+	updatedInput := input("configured", domain.OpenAIResponses)
+	updatedInput.ID = created[0].ID
+	updatedInput.Defaults = map[string]any{"replacement": true}
+	updatedInput.Overrides = map[string]any{"integer": json.Number("7")}
+	updatedInput.Strip = []string{"new.path"}
+	emptyInput := input("empty", domain.Anthropic)
+	emptyInput.ID = created[1].ID
+	updated, err := st.ReplaceMembers(ctx, group.ID, []domain.MemberInput{updatedInput, emptyInput})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(updated[0].Defaults, updatedInput.Defaults) || !reflect.DeepEqual(updated[0].Overrides, updatedInput.Overrides) || !reflect.DeepEqual(updated[0].Strip, updatedInput.Strip) {
+		t.Fatalf("updated parameters = %+v", updated[0])
+	}
+}
+
+func TestOpenAddsMemberParamsColumnsToExistingSchema(t *testing.T) {
+	ctx := context.Background()
+	st := openTest(t)
+	group := createGroup(t, st)
+	created, err := st.ReplaceMembers(ctx, group.ID, []domain.MemberInput{input("legacy", domain.OpenAIChat)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `ALTER TABLE members DROP COLUMN defaults, DROP COLUMN overrides, DROP COLUMN strip`); err != nil {
+		t.Fatal(err)
+	}
+	reopened := testenv.Open(t)
+	member, err := reopened.GetMember(ctx, created[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if member.Defaults == nil || member.Overrides == nil || member.Strip == nil || len(member.Defaults) != 0 || len(member.Overrides) != 0 || len(member.Strip) != 0 {
+		t.Fatalf("legacy row did not receive empty parameters: %+v", member)
+	}
+	// A second startup proves CREATE plus ALTER remains idempotent.
+	_ = testenv.Open(t)
+}
+
 func TestReplaceValidationRollsBackWholeDraft(t *testing.T) {
 	ctx := context.Background()
 	st := openTest(t)
@@ -115,6 +183,25 @@ func TestReplaceValidationRollsBackWholeDraft(t *testing.T) {
 	bad.Headers = map[string]string{"aUtHoRiZaTiOn": "override"}
 	if _, err := st.ReplaceMembers(ctx, group.ID, []domain.MemberInput{bad}); apperr.From(err).Field != "members[0].headers" {
 		t.Fatalf("protected header error = %v", err)
+	}
+	for _, test := range []struct {
+		field  string
+		mutate func(*domain.MemberInput)
+	}{
+		{"defaults", func(m *domain.MemberInput) { m.Defaults = map[string]any{"bad": func() {}} }},
+		{"overrides", func(m *domain.MemberInput) { m.Overrides = map[string]any{"bad": make(chan int)} }},
+		{"strip", func(m *domain.MemberInput) { m.Strip = []string{"valid.path", "invalid..path"} }},
+		{"strip", func(m *domain.MemberInput) { m.Strip = []string{""} }},
+	} {
+		candidate := input("bad-params", domain.OpenAIChat)
+		test.mutate(&candidate)
+		if _, err := st.ReplaceMembers(ctx, group.ID, []domain.MemberInput{candidate}); apperr.From(err).Field != "members[0]."+test.field {
+			t.Fatalf("invalid %s error = %v", test.field, err)
+		}
+		members, _ := st.ListMembers(ctx, group.ID)
+		if len(members) != 1 || members[0].Name != "original" {
+			t.Fatalf("invalid %s changed the whole draft: %+v", test.field, members)
+		}
 	}
 	for _, mutate := range []func(*domain.MemberInput){
 		func(m *domain.MemberInput) { m.BaseURL = "ftp://example.test" },

@@ -63,6 +63,9 @@ type Member struct {
 	APIKey      string            `json:"-"`
 	NativeModel string            `json:"native_model"`
 	Headers     map[string]string `json:"headers"`
+	Defaults    map[string]any    `json:"defaults"`
+	Overrides   map[string]any    `json:"overrides"`
+	Strip       []string          `json:"strip"`
 	Enabled     bool              `json:"enabled"`
 	Position    int               `json:"position"`
 	CreatedAt   time.Time         `json:"created_at"`
@@ -79,6 +82,9 @@ type MemberInput struct {
 	APIKey      *string           `json:"api_key,omitempty"`
 	NativeModel string            `json:"native_model"`
 	Headers     map[string]string `json:"headers"`
+	Defaults    map[string]any    `json:"defaults"`
+	Overrides   map[string]any    `json:"overrides"`
+	Strip       []string          `json:"strip"`
 	Enabled     bool              `json:"enabled"`
 }
 
@@ -91,6 +97,9 @@ type MemberRead struct {
 	APIKeyConfigured bool              `json:"api_key_configured"`
 	NativeModel      string            `json:"native_model"`
 	Headers          map[string]string `json:"headers"`
+	Defaults         map[string]any    `json:"defaults"`
+	Overrides        map[string]any    `json:"overrides"`
+	Strip            []string          `json:"strip"`
 	Enabled          bool              `json:"enabled"`
 	Position         int               `json:"position"`
 	CreatedAt        time.Time         `json:"created_at"`
@@ -105,8 +114,32 @@ func (m Member) Read() MemberRead {
 	return MemberRead{
 		ID: m.ID, GroupID: m.GroupID, Name: m.Name, Protocol: m.Protocol,
 		BaseURL: m.BaseURL, APIKeyConfigured: m.APIKey != "",
-		NativeModel: m.NativeModel, Headers: headers, Enabled: m.Enabled,
+		NativeModel: m.NativeModel, Headers: headers, Defaults: cloneObject(m.Defaults),
+		Overrides: cloneObject(m.Overrides), Strip: append([]string{}, m.Strip...), Enabled: m.Enabled,
 		Position: m.Position, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt,
+	}
+}
+
+func cloneObject(object map[string]any) map[string]any {
+	cloned := make(map[string]any, len(object))
+	for key, value := range object {
+		cloned[key] = cloneJSONValue(value)
+	}
+	return cloned
+}
+
+func cloneJSONValue(value any) any {
+	switch value := value.(type) {
+	case map[string]any:
+		return cloneObject(value)
+	case []any:
+		cloned := make([]any, len(value))
+		for i, item := range value {
+			cloned[i] = cloneJSONValue(item)
+		}
+		return cloned
+	default:
+		return value
 	}
 }
 

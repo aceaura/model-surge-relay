@@ -49,12 +49,12 @@ curl http://127.0.0.1:8081/v1/chat/completions \
   -d '{"model":"my-group","messages":[{"role":"user","content":"hello"}],"stream":false}'
 ```
 
-Relay 只改写上游地址、认证头和真实 `model`，其余请求字段保持原样。`stream=true` 时逐块转发原生 SSE。`GET /v1/models` 返回已启用 Group 及其支持的协议。
+Relay 改写上游地址、认证头和真实 `model`，再按 defaults（缺失才填）→ overrides（强制覆盖）→ strip（点路径最后删除）处理参数。`stream=true` 时逐块转发原生 SSE。`GET /v1/models` 返回已启用 Group 及其支持的协议。
 
 ## Group 与 Member
 
 - **Group**：公开模型名、备注和启停状态。
-- **Member**：名称、协议、Base URL、可选 API Key、真实模型名、自定义 headers、启停和组内顺序。
+- **Member**：名称、协议、Base URL、可选 API Key、真实模型名、自定义 headers、默认参数、覆盖参数、点路径清除、启停和组内顺序。
 - **Runtime**：Member 级冷却、连续失败、请求次数、输入/输出/缓存 tokens 和更新时间。
 
 API Key 可空，以支持无认证上游。读取配置时永不返回 API Key 明文；已有密钥缺省保留，显式空串表示清除。
@@ -102,7 +102,7 @@ Redis 只缓存 Group 与路由快照。路由快照包含上游 API Key，因�
 
 ## 管理 UI
 
-`frontend/` 是独立 Flutter Windows 应用，包含「模型组」「运行态」「连接设置」三页。页面常驻，支持 Group 搜索、Member 协议/启停过滤、内联表单、脏草稿保护、dry-run 和 Member→Runtime 联动。
+`frontend/` 是独立 Flutter Windows 应用，包含「模型组」「上游管理」「运行态」「连接设置」四页。上游管理聚合全部 Member，支持搜索过滤、新建、编辑、拷贝、启停和删除；模型组页支持 Member 排序、dry-run 和 Member→Runtime 联动。页面常驻并带脏草稿保护。
 
 ```bash
 cd frontend

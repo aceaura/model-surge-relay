@@ -66,6 +66,10 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 	if err != nil {
 		return Result{Err: errors.New("rewrite native model")}
 	}
+	body, err = ApplyParams(body, member.Defaults, member.Overrides, member.Strip)
+	if err != nil {
+		return Result{Err: errors.New("apply member parameters")}
+	}
 	endpoint, err := a.Adapter.Endpoint(member.BaseURL)
 	if err != nil {
 		return Result{Err: errors.New("build upstream endpoint")}

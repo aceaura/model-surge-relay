@@ -1,11 +1,13 @@
 package sqlitemigrate
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -164,8 +166,18 @@ func readGroups(ctx context.Context, db *sql.DB, snapshot *Snapshot) error {
 }
 
 func readMembers(ctx context.Context, db *sql.DB, snapshot *Snapshot) error {
-	rows, err := db.QueryContext(ctx, `SELECT id, group_id, name, protocol, base_url, api_key,
-		native_model, headers_json, enabled, position, created_at, updated_at FROM members ORDER BY id`)
+	columns, err := sqliteMemberColumns(ctx, db)
+	if err != nil {
+		return err
+	}
+	selected := []string{"id", "group_id", "name", "protocol", "base_url", "api_key",
+		"native_model", "headers_json", "enabled", "position", "created_at", "updated_at"}
+	for _, column := range []string{"defaults", "overrides", "strip"} {
+		if columns[column] {
+			selected = append(selected, column)
+		}
+	}
+	rows, err := db.QueryContext(ctx, `SELECT `+strings.Join(selected, ", ")+` FROM members ORDER BY id`)
 	if err != nil {
 		return errors.New("read SQLite members")
 	}
@@ -174,8 +186,20 @@ func readMembers(ctx context.Context, db *sql.DB, snapshot *Snapshot) error {
 	for rows.Next() {
 		var member domain.Member
 		var protocol, headers, created, updated string
-		if err := rows.Scan(&member.ID, &member.GroupID, &member.Name, &protocol, &member.BaseURL, &member.APIKey,
-			&member.NativeModel, &headers, &member.Enabled, &member.Position, &created, &updated); err != nil {
+		var defaults, overrides, strip sql.NullString
+		member.Defaults, member.Overrides, member.Strip = make(map[string]any), make(map[string]any), make([]string, 0)
+		destinations := []any{&member.ID, &member.GroupID, &member.Name, &protocol, &member.BaseURL, &member.APIKey,
+			&member.NativeModel, &headers, &member.Enabled, &member.Position, &created, &updated}
+		if columns["defaults"] {
+			destinations = append(destinations, &defaults)
+		}
+		if columns["overrides"] {
+			destinations = append(destinations, &overrides)
+		}
+		if columns["strip"] {
+			destinations = append(destinations, &strip)
+		}
+		if err := rows.Scan(destinations...); err != nil {
 			return errors.New("scan SQLite member")
 		}
 		if _, exists := ids[member.ID]; exists {
@@ -190,6 +214,24 @@ func readMembers(ctx context.Context, db *sql.DB, snapshot *Snapshot) error {
 		if err != nil {
 			return err
 		}
+		if columns["defaults"] {
+			if !defaults.Valid || decodeJSONUseNumber([]byte(defaults.String), &member.Defaults) != nil {
+				return errors.New("invalid SQLite member defaults JSON")
+			}
+		}
+		if columns["overrides"] {
+			if !overrides.Valid || decodeJSONUseNumber([]byte(overrides.String), &member.Overrides) != nil {
+				return errors.New("invalid SQLite member overrides JSON")
+			}
+		}
+		if columns["strip"] {
+			if !strip.Valid || decodeJSONUseNumber([]byte(strip.String), &member.Strip) != nil {
+				return errors.New("invalid SQLite member strip JSON")
+			}
+		}
+		member.Defaults = nonNilObject(member.Defaults)
+		member.Overrides = nonNilObject(member.Overrides)
+		member.Strip = nonNilStrip(member.Strip)
 		if member.CreatedAt, err = sqliteTime(created); err != nil {
 			return fmt.Errorf("invalid SQLite member timestamp: %w", err)
 		}
@@ -199,6 +241,43 @@ func readMembers(ctx context.Context, db *sql.DB, snapshot *Snapshot) error {
 		snapshot.Members = append(snapshot.Members, member)
 	}
 	return rows.Err()
+}
+
+func sqliteMemberColumns(ctx context.Context, db *sql.DB) (map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(members)`)
+	if err != nil {
+		return nil, errors.New("read SQLite member columns")
+	}
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, kind string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return nil, errors.New("scan SQLite member columns")
+		}
+		columns[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	return columns, nil
+}
+
+func decodeJSONUseNumber(raw []byte, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.New("multiple JSON values")
+	}
+	return nil
 }
 
 func readRuntime(ctx context.Context, db *sql.DB, snapshot *Snapshot) error {

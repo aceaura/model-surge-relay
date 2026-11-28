@@ -3,7 +3,9 @@ package store_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -64,13 +66,23 @@ func TestCachePrivateRouteAndTwoStoreInvalidation(t *testing.T) {
 	}
 	secret := "route-secret"
 	members, err := st1.ReplaceMembers(ctx, group.ID, []domain.MemberInput{{Name: "one", Protocol: domain.OpenAIChat,
-		BaseURL: "https://example.test", APIKey: &secret, NativeModel: "native", Headers: map[string]string{"X-Team": "relay"}, Enabled: true}})
+		BaseURL: "https://example.test", APIKey: &secret, NativeModel: "native", Headers: map[string]string{"X-Team": "relay"},
+		Defaults:  map[string]any{"integer": json.Number("9007199254740993"), "nested": map[string]any{"default": true}},
+		Overrides: map[string]any{"top_p": json.Number("0.8")}, Strip: []string{"metadata.remove", "obsolete"}, Enabled: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	route, err := st2.Route(ctx, group.ID)
 	if err != nil || len(route) != 1 || route[0].APIKey != secret || route[0].Headers["X-Team"] != "relay" {
 		t.Fatalf("private route round trip failed: %+v, %v", route, err)
+	}
+	if !reflect.DeepEqual(route[0].Defaults, members[0].Defaults) || !reflect.DeepEqual(route[0].Overrides, members[0].Overrides) || !reflect.DeepEqual(route[0].Strip, members[0].Strip) {
+		t.Fatalf("route lost member parameters: %+v", route[0])
+	}
+	cached, err := st2.Route(ctx, group.ID)
+	if err != nil || len(cached) != 1 || !reflect.DeepEqual(cached[0].Defaults, members[0].Defaults) ||
+		!reflect.DeepEqual(cached[0].Overrides, members[0].Overrides) || !reflect.DeepEqual(cached[0].Strip, members[0].Strip) {
+		t.Fatalf("cache hit lost member parameters: %+v, %v", cached, err)
 	}
 	raw, _ := backend.Get(ctx, cache.RouteKey(group.ID))
 	if !bytes.Contains(raw, []byte(secret)) || !bytes.Contains(raw, []byte(`"api_key"`)) {
@@ -92,13 +104,15 @@ func TestCachePrivateRouteAndTwoStoreInvalidation(t *testing.T) {
 
 	newSecret := "new-route-secret"
 	replacement := domain.MemberInput{ID: members[0].ID, Name: "one", Protocol: domain.OpenAIChat, BaseURL: "https://new.example.test",
-		APIKey: &newSecret, NativeModel: "new-native", Headers: map[string]string{}, Enabled: true}
+		APIKey: &newSecret, NativeModel: "new-native", Headers: map[string]string{}, Defaults: map[string]any{"new": true},
+		Overrides: map[string]any{"replacement": json.Number("2")}, Strip: []string{"new.strip"}, Enabled: true}
 	if _, err := st1.ReplaceMembers(ctx, group.ID, []domain.MemberInput{replacement}); err != nil {
 		t.Fatal(err)
 	}
 	route, err = st2.Route(ctx, group.ID)
-	if err != nil || route[0].APIKey != newSecret || route[0].BaseURL != "https://new.example.test" {
-		t.Fatal("second Store saw stale route after member replacement")
+	if err != nil || route[0].APIKey != newSecret || route[0].BaseURL != "https://new.example.test" ||
+		!reflect.DeepEqual(route[0].Defaults, replacement.Defaults) || !reflect.DeepEqual(route[0].Overrides, replacement.Overrides) || !reflect.DeepEqual(route[0].Strip, replacement.Strip) {
+		t.Fatalf("second Store saw stale route after member replacement: %+v, %v", route, err)
 	}
 	manager := runtimepkg.New(st1, 2, time.Minute)
 	if err := manager.RecordFailure(ctx, members[0].ID, nil, true); err != nil {

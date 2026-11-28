@@ -85,6 +85,9 @@ void main() {
       nativeModel: 'claude',
       apiKey: '',
       apiKeyTouched: true,
+      defaults: const {'temperature': 0.2},
+      overrides: const {'stream': true},
+      strip: const ['metadata.user_id'],
       enabled: false,
     );
     final result = await client.replaceMembers('g1', [created, retained]);
@@ -92,6 +95,9 @@ void main() {
     final sent = (body['members'] as List).cast<Map<String, dynamic>>();
     expect(requests.last.url.path, '/admin/groups/g1/members');
     expect(sent[0]['api_key'], '');
+    expect(sent[0]['defaults'], {'temperature': 0.2});
+    expect(sent[0]['overrides'], {'stream': true});
+    expect(sent[0]['strip'], ['metadata.user_id']);
     expect(sent[0].containsKey('position'), isFalse, reason: '数组顺序就是 position');
     expect(sent[1].containsKey('api_key'), isFalse);
     expect(sent[1]['id'], 'm1');

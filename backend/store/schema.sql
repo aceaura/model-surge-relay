@@ -16,12 +16,19 @@ CREATE TABLE IF NOT EXISTS members (
     api_key      TEXT NOT NULL DEFAULT '',
     native_model TEXT NOT NULL,
     headers_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    defaults     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    overrides    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    strip        JSONB NOT NULL DEFAULT '[]'::jsonb,
     enabled      BOOLEAN NOT NULL,
     position     INTEGER NOT NULL,
     created_at   TIMESTAMPTZ NOT NULL,
     updated_at   TIMESTAMPTZ NOT NULL,
     UNIQUE(group_id, name)
 );
+
+ALTER TABLE members ADD COLUMN IF NOT EXISTS defaults JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS overrides JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS strip JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE INDEX IF NOT EXISTS members_group_position_idx ON members(group_id, position);
 

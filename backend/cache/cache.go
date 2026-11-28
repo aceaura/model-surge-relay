@@ -2,9 +2,11 @@
 package cache
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"time"
 )
 
@@ -70,8 +72,13 @@ func ReadThrough[T any](ctx context.Context, c *Cache, key string, load func() (
 	var zero T
 	if raw, err := c.get(ctx, key); err == nil {
 		var value T
-		if json.Unmarshal(raw, &value) == nil {
-			return value, nil
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if decoder.Decode(&value) == nil {
+			var extra any
+			if err := decoder.Decode(&extra); errors.Is(err, io.EOF) {
+				return value, nil
+			}
 		}
 		c.Invalidate(ctx, key)
 	}

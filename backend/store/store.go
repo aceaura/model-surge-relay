@@ -3,6 +3,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
@@ -224,7 +225,7 @@ func scanGroup(row scanner) (domain.Group, error) {
 }
 
 const memberColumns = `id, group_id, name, protocol, base_url, api_key,
-	native_model, headers_json, enabled, position, created_at, updated_at`
+	native_model, headers_json, defaults, overrides, strip, enabled, position, created_at, updated_at`
 
 func (s *Store) ListMembers(ctx context.Context, groupID string) ([]domain.Member, error) {
 	if _, err := s.GetGroup(ctx, groupID); err != nil {
@@ -258,9 +259,9 @@ func scanMembers(rows pgx.Rows) ([]domain.Member, error) {
 func scanMember(row scanner) (domain.Member, error) {
 	var m domain.Member
 	var protocol string
-	var headers []byte
+	var headers, defaults, overrides, strip []byte
 	if err := row.Scan(&m.ID, &m.GroupID, &m.Name, &protocol, &m.BaseURL, &m.APIKey,
-		&m.NativeModel, &headers, &m.Enabled, &m.Position, &m.CreatedAt, &m.UpdatedAt); err != nil {
+		&m.NativeModel, &headers, &defaults, &overrides, &strip, &m.Enabled, &m.Position, &m.CreatedAt, &m.UpdatedAt); err != nil {
 		return domain.Member{}, err
 	}
 	m.Protocol = domain.Protocol(protocol)
@@ -268,9 +269,38 @@ func scanMember(row scanner) (domain.Member, error) {
 	if err := json.Unmarshal(headers, &m.Headers); err != nil {
 		return domain.Member{}, errors.New("decode member headers")
 	}
+	if err := decodeMemberParams(&m, defaults, overrides, strip); err != nil {
+		return domain.Member{}, err
+	}
 	m.CreatedAt = m.CreatedAt.UTC()
 	m.UpdatedAt = m.UpdatedAt.UTC()
 	return m, nil
+}
+
+func decodeMemberParams(m *domain.Member, defaults, overrides, strip []byte) error {
+	if err := decodeJSONObject(defaults, &m.Defaults); err != nil {
+		return errors.New("decode member defaults")
+	}
+	if err := decodeJSONObject(overrides, &m.Overrides); err != nil {
+		return errors.New("decode member overrides")
+	}
+	m.Strip = make([]string, 0)
+	if err := json.Unmarshal(strip, &m.Strip); err != nil {
+		return errors.New("decode member strip")
+	}
+	return nil
+}
+
+func decodeJSONObject(raw []byte, target *map[string]any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if *target == nil {
+		*target = make(map[string]any)
+	}
+	return nil
 }
 
 func (s *Store) GetMember(ctx context.Context, id string) (domain.Member, error) {
@@ -283,7 +313,7 @@ func (s *Store) GetMember(ctx context.Context, id string) (domain.Member, error)
 
 func (s *Store) ListMembersWithGroups(ctx context.Context) ([]domain.MemberLocation, error) {
 	rows, err := s.pool.Query(ctx, `SELECT m.id, m.group_id, m.name, m.protocol, m.base_url, m.api_key,
-		m.native_model, m.headers_json, m.enabled, m.position, m.created_at, m.updated_at, g.name
+		m.native_model, m.headers_json, m.defaults, m.overrides, m.strip, m.enabled, m.position, m.created_at, m.updated_at, g.name
 		FROM members m JOIN groups g ON g.id = m.group_id
 		ORDER BY lower(g.name), m.position, translate(m.name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), m.id`)
 	if err != nil {
@@ -294,15 +324,18 @@ func (s *Store) ListMembersWithGroups(ctx context.Context) ([]domain.MemberLocat
 	for rows.Next() {
 		var m domain.Member
 		var protocol, groupName string
-		var headers []byte
+		var headers, defaults, overrides, strip []byte
 		if err := rows.Scan(&m.ID, &m.GroupID, &m.Name, &protocol, &m.BaseURL, &m.APIKey,
-			&m.NativeModel, &headers, &m.Enabled, &m.Position, &m.CreatedAt, &m.UpdatedAt, &groupName); err != nil {
+			&m.NativeModel, &headers, &defaults, &overrides, &strip, &m.Enabled, &m.Position, &m.CreatedAt, &m.UpdatedAt, &groupName); err != nil {
 			return nil, err
 		}
 		m.Protocol = domain.Protocol(protocol)
 		m.Headers = make(map[string]string)
 		if err := json.Unmarshal(headers, &m.Headers); err != nil {
 			return nil, errors.New("decode member headers")
+		}
+		if err := decodeMemberParams(&m, defaults, overrides, strip); err != nil {
+			return nil, err
 		}
 		m.CreatedAt, m.UpdatedAt = m.CreatedAt.UTC(), m.UpdatedAt.UTC()
 		out = append(out, domain.MemberLocation{Member: m, GroupName: groupName})
@@ -321,6 +354,9 @@ type routeMember struct {
 	APIKey      string            `json:"api_key"`
 	NativeModel string            `json:"native_model"`
 	Headers     map[string]string `json:"headers"`
+	Defaults    map[string]any    `json:"defaults"`
+	Overrides   map[string]any    `json:"overrides"`
+	Strip       []string          `json:"strip"`
 	Enabled     bool              `json:"enabled"`
 	Position    int               `json:"position"`
 	CreatedAt   time.Time         `json:"created_at"`
@@ -330,12 +366,14 @@ type routeMember struct {
 func toRouteMember(m domain.Member) routeMember {
 	return routeMember{ID: m.ID, GroupID: m.GroupID, Name: m.Name, Protocol: m.Protocol,
 		BaseURL: m.BaseURL, APIKey: m.APIKey, NativeModel: m.NativeModel, Headers: nonNilHeaders(m.Headers),
+		Defaults: nonNilObject(m.Defaults), Overrides: nonNilObject(m.Overrides), Strip: nonNilStrip(m.Strip),
 		Enabled: m.Enabled, Position: m.Position, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt}
 }
 
 func (m routeMember) member() domain.Member {
 	return domain.Member{ID: m.ID, GroupID: m.GroupID, Name: m.Name, Protocol: m.Protocol,
 		BaseURL: m.BaseURL, APIKey: m.APIKey, NativeModel: m.NativeModel, Headers: nonNilHeaders(m.Headers),
+		Defaults: nonNilObject(m.Defaults), Overrides: nonNilObject(m.Overrides), Strip: nonNilStrip(m.Strip),
 		Enabled: m.Enabled, Position: m.Position, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt}
 }
 
@@ -447,6 +485,9 @@ func (s *Store) ReplaceMembers(ctx context.Context, groupID string, inputs []dom
 	now := pgTime(time.Now())
 	for position, input := range inputs {
 		headers, _ := json.Marshal(nonNilHeaders(input.Headers))
+		defaults, _ := json.Marshal(nonNilObject(input.Defaults))
+		overrides, _ := json.Marshal(nonNilObject(input.Overrides))
+		strip, _ := json.Marshal(nonNilStrip(input.Strip))
 		baseURL := strings.TrimRight(strings.TrimSpace(input.BaseURL), "/")
 		if input.ID == "" {
 			id, err := domain.NewID()
@@ -458,9 +499,9 @@ func (s *Store) ReplaceMembers(ctx context.Context, groupID string, inputs []dom
 				key = *input.APIKey
 			}
 			_, err = tx.Exec(ctx, `INSERT INTO members
-				(id, group_id, name, protocol, base_url, api_key, native_model, headers_json, enabled, position, created_at, updated_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12)`,
-				id, groupID, input.Name, input.Protocol, baseURL, key, input.NativeModel, string(headers), input.Enabled, position, now, now)
+				(id, group_id, name, protocol, base_url, api_key, native_model, headers_json, defaults, overrides, strip, enabled, position, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13, $14, $15)`,
+				id, groupID, input.Name, input.Protocol, baseURL, key, input.NativeModel, string(headers), string(defaults), string(overrides), string(strip), input.Enabled, position, now, now)
 			if isUnique(err) {
 				return nil, apperr.Field(apperr.Conflict, fmt.Sprintf("members[%d].name", position), "member names must be unique within a group")
 			}
@@ -475,8 +516,9 @@ func (s *Store) ReplaceMembers(ctx context.Context, groupID string, inputs []dom
 			key = *input.APIKey
 		}
 		_, err := tx.Exec(ctx, `UPDATE members SET name = $1, protocol = $2, base_url = $3, api_key = $4,
-			native_model = $5, headers_json = $6::jsonb, enabled = $7, position = $8, updated_at = $9 WHERE id = $10 AND group_id = $11`,
-			input.Name, input.Protocol, baseURL, key, input.NativeModel, string(headers), input.Enabled, position, now, input.ID, groupID)
+			native_model = $5, headers_json = $6::jsonb, defaults = $7::jsonb, overrides = $8::jsonb, strip = $9::jsonb,
+			enabled = $10, position = $11, updated_at = $12 WHERE id = $13 AND group_id = $14`,
+			input.Name, input.Protocol, baseURL, key, input.NativeModel, string(headers), string(defaults), string(overrides), string(strip), input.Enabled, position, now, input.ID, groupID)
 		if isUnique(err) {
 			return nil, apperr.Field(apperr.Conflict, fmt.Sprintf("members[%d].name", position), "member names must be unique within a group")
 		}
@@ -518,7 +560,30 @@ func validateMember(input domain.MemberInput) error {
 			return apperr.Field(apperr.InvalidRequest, "headers", "invalid custom header")
 		}
 	}
+	if _, err := json.Marshal(nonNilObject(input.Defaults)); err != nil {
+		return apperr.Field(apperr.InvalidRequest, "defaults", "defaults must contain only JSON values")
+	}
+	if _, err := json.Marshal(nonNilObject(input.Overrides)); err != nil {
+		return apperr.Field(apperr.InvalidRequest, "overrides", "overrides must contain only JSON values")
+	}
+	for _, path := range input.Strip {
+		if !validStripPath(path) {
+			return apperr.Field(apperr.InvalidRequest, "strip", "strip paths must have non-empty dot-separated segments")
+		}
+	}
 	return nil
+}
+
+func validStripPath(path string) bool {
+	if path == "" {
+		return false
+	}
+	for _, segment := range strings.Split(path, ".") {
+		if segment == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func validHeaderName(name string) bool {
@@ -539,6 +604,20 @@ func nonNilHeaders(headers map[string]string) map[string]string {
 		return map[string]string{}
 	}
 	return headers
+}
+
+func nonNilObject(object map[string]any) map[string]any {
+	if object == nil {
+		return map[string]any{}
+	}
+	return object
+}
+
+func nonNilStrip(strip []string) []string {
+	if strip == nil {
+		return []string{}
+	}
+	return strip
 }
 
 func pgTime(value time.Time) time.Time { return value.UTC().Truncate(time.Microsecond) }

@@ -117,6 +117,51 @@ func TestThreeProtocolsNativeNonStreamAndUsage(t *testing.T) {
 	}
 }
 
+func TestThreeProtocolsApplyMemberParams(t *testing.T) {
+	for _, p := range domain.Protocols() {
+		t.Run(string(p), func(t *testing.T) {
+			f := newFixture(t, 3)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				decoder := json.NewDecoder(r.Body)
+				decoder.UseNumber()
+				var body map[string]any
+				if err := decoder.Decode(&body); err != nil {
+					t.Errorf("decode upstream body: %v", err)
+				}
+				nested, _ := body["nested"].(map[string]any)
+				if body["model"] != "native-member" || body["temperature"] != json.Number("0.7") ||
+					body["max_tokens"] != json.Number("9007199254740993") || body["unknown"] != "preserved" {
+					t.Errorf("%s defaults/overrides/model = %#v", p, body)
+				}
+				if _, exists := body["remove_after_override"]; exists {
+					t.Errorf("%s strip did not run after overrides: %#v", p, body)
+				}
+				if _, exists := body["remove_root"]; exists {
+					t.Errorf("%s root strip failed: %#v", p, body)
+				}
+				if nested["keep"] != true {
+					t.Errorf("%s nested value was not retained: %#v", p, body)
+				}
+				if _, exists := nested["remove"]; exists {
+					t.Errorf("%s nested strip failed: %#v", p, body)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, nativeResponse(p))
+			}))
+			defer upstream.Close()
+			member := draft("member", upstream.URL, p)
+			member.Defaults = map[string]any{"temperature": json.Number("0.2"), "max_tokens": json.Number("9007199254740993"), "model": "default-must-not-win"}
+			member.Overrides = map[string]any{"temperature": json.Number("0.7"), "remove_after_override": true}
+			member.Strip = []string{"nested.remove", "remove_root", "remove_after_override"}
+			f.group(t, member)
+			response := f.call(t, p.Path(), `{"model":"public","unknown":"preserved","nested":{"remove":1,"keep":true},"remove_root":true}`)
+			if response.Code != 200 || response.Body.String() != nativeResponse(p) {
+				t.Fatalf("%s response = %d %q", p, response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
 func TestRetryableFailureFailoverRetryAfterAndNoSecretLeak(t *testing.T) {
 	f := newFixture(t, 3)
 	var firstCalls atomic.Int32

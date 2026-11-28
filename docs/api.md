@@ -43,7 +43,7 @@ Authorization: Bearer <gateway-key>
 | `POST /v1/responses` | OpenAI Responses | `openai_responses` |
 | `POST /v1/messages` | Anthropic Messages | `anthropic` |
 
-body 必须为对应协议的原生 JSON，`model` 为 Group 名。Relay 将 body 中的 `model` 改为选中 Member 的 `native_model`，其余字段原样保留。
+body 必须为对应协议的原生 JSON，`model` 为 Group 名。Relay 将 body 中的 `model` 改为选中 Member 的 `native_model`，随后依次应用 `defaults`（根键缺失才填）、`overrides`（根键强制覆盖）与 `strip`（按点路径最后删除）。其余未显式配置的请求字段保持原样。
 
 OpenAI Chat 示例：
 
@@ -145,6 +145,9 @@ GET /admin/groups/{id}/members
 | `api_key_configured` | bool | 是否已保存密钥；读响应永不返回 `api_key` |
 | `native_model` | string | 转发给上游的真实模型名 |
 | `headers` | object | 非认证自定义请求头 |
+| `defaults` | object | 默认参数，仅根键在客户端 body 中缺失时填入；恒为 `{}` 或对象 |
+| `overrides` | object | 覆盖参数，强制覆盖对应根键；在 defaults 之后执行 |
+| `strip` | array<string> | 点路径清除列表，在 defaults/overrides 之后最后执行 |
 | `enabled` | bool | 是否参与路由 |
 | `position` | int | 组内优先级，由数组顺序生成 |
 | `created_at` / `updated_at` | time | 时间戳 |
@@ -166,6 +169,9 @@ Content-Type: application/json
       "base_url": "https://api.example.com",
       "native_model": "gpt-5.2",
       "headers": {"x-tenant":"demo"},
+      "defaults": {"temperature":0.6},
+      "overrides": {"max_tokens":4096},
+      "strip": ["metadata.internal_trace"],
       "enabled": true
     },
     {

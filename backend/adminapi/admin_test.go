@@ -124,6 +124,9 @@ func TestMemberContractKeyRetentionClearAndNoSecret(t *testing.T) {
 	secret := "member-super-secret"
 	first := memberDraft("first", domain.OpenAIChat)
 	first.APIKey = &secret
+	first.Defaults = map[string]any{"temperature": json.Number("0.2")}
+	first.Overrides = map[string]any{"top_p": json.Number("0.8")}
+	first.Strip = []string{"metadata.remove"}
 	second := memberDraft("second", domain.Anthropic)
 	created := f.request(t, http.MethodPut, "/admin/groups/"+group.ID+"/members", map[string]any{"members": []domain.MemberInput{first, second}})
 	if created.Code != 200 {
@@ -140,6 +143,12 @@ func TestMemberContractKeyRetentionClearAndNoSecret(t *testing.T) {
 	}](t, created)
 	if len(list.Members) != 2 || !list.Members[0].APIKeyConfigured || list.Members[1].APIKeyConfigured || list.Members[0].Position != 0 || list.Members[1].Position != 1 {
 		t.Fatalf("member read = %+v", list.Members)
+	}
+	if list.Members[0].Defaults["temperature"] != 0.2 || list.Members[0].Overrides["top_p"] != 0.8 || len(list.Members[0].Strip) != 1 || list.Members[0].Strip[0] != "metadata.remove" {
+		t.Fatalf("member parameters missing from read: %+v", list.Members[0])
+	}
+	if list.Members[1].Defaults == nil || list.Members[1].Overrides == nil || list.Members[1].Strip == nil {
+		t.Fatalf("absent member parameters were not empty objects/array: %+v", list.Members[1])
 	}
 	// Reorder and omit the existing key: it must be retained.
 	second.ID = list.Members[1].ID
@@ -167,6 +176,11 @@ func TestMemberContractKeyRetentionClearAndNoSecret(t *testing.T) {
 	bad.Headers = map[string]string{"X-API-KEY": "override"}
 	if got := f.request(t, http.MethodPut, "/admin/groups/"+group.ID+"/members", map[string]any{"members": []domain.MemberInput{bad}}); got.Code != 400 || !strings.Contains(got.Body.String(), "members[0].headers") {
 		t.Fatalf("protected headers = %d %s", got.Code, got.Body.String())
+	}
+	bad = memberDraft("bad-strip", domain.OpenAIChat)
+	bad.Strip = []string{"metadata..remove"}
+	if got := f.request(t, http.MethodPut, "/admin/groups/"+group.ID+"/members", map[string]any{"members": []domain.MemberInput{bad}}); got.Code != 400 || !strings.Contains(got.Body.String(), "members[0].strip") {
+		t.Fatalf("invalid strip = %d %s", got.Code, got.Body.String())
 	}
 }
 

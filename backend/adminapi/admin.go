@@ -227,6 +227,7 @@ func (s *Server) resetRuntime(w http.ResponseWriter, r *http.Request) {
 func decode(w http.ResponseWriter, r *http.Request, out any) bool {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
 	decoder.DisallowUnknownFields()
+	decoder.UseNumber()
 	if err := decoder.Decode(out); err != nil {
 		writeError(w, apperr.Field(apperr.InvalidRequest, "body", "malformed or invalid JSON body"))
 		return false

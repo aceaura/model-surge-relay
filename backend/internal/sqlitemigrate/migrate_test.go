@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -94,6 +95,10 @@ func TestBackupAndReadSnapshotAllFields(t *testing.T) {
 	if snapshot.Members[0].Position != 7 || snapshot.Members[1].Position != 19 || snapshot.Members[0].APIKey != "one-secret" || snapshot.Members[0].Headers["X-A"] != "first" {
 		t.Fatalf("snapshot did not retain positions, key or headers")
 	}
+	if snapshot.Members[0].Defaults == nil || snapshot.Members[0].Overrides == nil || snapshot.Members[0].Strip == nil ||
+		len(snapshot.Members[0].Defaults) != 0 || len(snapshot.Members[0].Overrides) != 0 || len(snapshot.Members[0].Strip) != 0 {
+		t.Fatalf("legacy SQLite parameters were not empty: %+v", snapshot.Members[0])
+	}
 	if snapshot.Runtime[0].CoolingUntil == nil || snapshot.Runtime[1].CoolingUntil != nil {
 		t.Fatal("cooling nullability changed")
 	}
@@ -173,6 +178,9 @@ func TestMigrateAllFieldsSumsAndIdempotence(t *testing.T) {
 	if err != nil || first.APIKey != "one-secret" || first.Position != 7 || first.BaseURL != "https://one.example/prefix/" || first.Headers["X-Z"] != "last" {
 		t.Fatalf("member migration lost fields: %+v, %v", first, err)
 	}
+	if first.Defaults == nil || first.Overrides == nil || first.Strip == nil || len(first.Defaults) != 0 || len(first.Overrides) != 0 || len(first.Strip) != 0 {
+		t.Fatalf("legacy SQLite migration did not default parameters: %+v", first)
+	}
 	second, _ := target.GetMember(ctx, memberTwo)
 	if second.Position != 19 || second.Enabled {
 		t.Fatalf("non-contiguous position or enabled changed: %+v", second)
@@ -190,6 +198,43 @@ func TestMigrateAllFieldsSumsAndIdempotence(t *testing.T) {
 	}
 	if result.GroupsInserted != 0 || result.MembersInserted != 0 || result.RuntimeInserted != 0 || result.GroupsSkipped != 1 || result.MembersSkipped != 2 || result.RuntimeSkipped != 2 || result.Modified != 0 {
 		t.Fatalf("idempotent result = %+v", result)
+	}
+}
+
+func TestMigrateExtendedMemberParamsAndComparison(t *testing.T) {
+	path, db := newSQLite(t)
+	seedSQLite(t, db)
+	if _, err := db.Exec(`ALTER TABLE members ADD COLUMN defaults TEXT NOT NULL DEFAULT '{}';
+		ALTER TABLE members ADD COLUMN overrides TEXT NOT NULL DEFAULT '{}';
+		ALTER TABLE members ADD COLUMN strip TEXT NOT NULL DEFAULT '[]';`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE members SET defaults = ?, overrides = ?, strip = ? WHERE id = ?`,
+		`{"temperature":0.2,"integer":9007199254740993}`, `{"metadata":{"forced":true}}`, `["metadata.remove","obsolete"]`, memberOne); err != nil {
+		t.Fatal(err)
+	}
+	target := testenv.Store(t)
+	ctx := context.Background()
+	if _, err := Migrate(ctx, path, testenv.DSN(t)); err != nil {
+		t.Fatal(err)
+	}
+	member, err := target.GetMember(ctx, memberOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if member.Defaults["temperature"] != json.Number("0.2") || member.Defaults["integer"] != json.Number("9007199254740993") ||
+		member.Overrides["metadata"].(map[string]any)["forced"] != true || len(member.Strip) != 2 || member.Strip[0] != "metadata.remove" {
+		t.Fatalf("extended SQLite parameters changed during migration: %+v", member)
+	}
+	result, err := Migrate(ctx, path, testenv.DSN(t))
+	if err != nil || result.MembersSkipped != 2 || result.MembersInserted != 0 {
+		t.Fatalf("extended migration was not idempotent: %+v, %v", result, err)
+	}
+	if _, err := db.Exec(`UPDATE members SET overrides = '{"changed":true}' WHERE id = ?`, memberOne); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Migrate(ctx, path, testenv.DSN(t)); err == nil {
+		t.Fatal("member parameter conflict was not detected")
 	}
 }
 
@@ -222,7 +267,9 @@ func TestMigrateConflictAndExtraTargetRollBack(t *testing.T) {
 		if _, err := target.Pool().Exec(ctx, `INSERT INTO groups VALUES ($1, $2, $3, $4, $5, $6)`, groupID, "public.model", "note with unicode 世界", true, created, updated); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := target.Pool().Exec(ctx, `INSERT INTO members VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12)`,
+		if _, err := target.Pool().Exec(ctx, `INSERT INTO members
+			(id, group_id, name, protocol, base_url, api_key, native_model, headers_json, enabled, position, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12)`,
 			memberTwo, groupID, "second", "anthropic", "https://two.example", "target-newer", "native-two", `{}`, false, 19, created, updated); err != nil {
 			t.Fatal(err)
 		}
