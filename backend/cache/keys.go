@@ -1,8 +1,8 @@
 package cache
 
-// All Relay cache keys share a versioned prefix. No runtime keys are defined.
-const keyPrefix = "msr:v1:"
+// All Relay cache keys share a versioned prefix. Runtime state never uses Redis.
+const keyPrefix = "msr:v2:"
 
-func GroupIDKey(id string) string     { return keyPrefix + "group:id:" + id }
-func GroupNameKey(name string) string { return keyPrefix + "group:name:" + name }
-func RouteKey(groupID string) string  { return keyPrefix + "route:" + groupID }
+// RoutesKey stores the complete trusted Downstream → Group → Upstream snapshot.
+// Every configuration write invalidates this single key.
+func RoutesKey() string { return keyPrefix + "routes" }

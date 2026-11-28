@@ -1,4 +1,4 @@
-/// Relay 管理 API 的 JSON 模型。Member 读模型 deliberately 不含 API Key。
+/// Relay 管理 API 的 JSON 模型。Upstream 读模型 deliberately 不含 API Key。
 library;
 
 const protocols = <String>['openai_chat', 'openai_responses', 'anthropic'];
@@ -11,9 +11,11 @@ String protocolLabel(String protocol) => switch (protocol) {
 };
 
 String exclusionReasonLabel(String reason) => switch (reason) {
-  'disabled' => '成员已禁用',
+  'disabled' => '上游已禁用',
+  'group_disabled' => '组已禁用',
+  'binding_disabled' => '绑定已禁用',
   'protocol_mismatch' => '协议不匹配',
-  'cooling' => '成员冷却中',
+  'cooling' => '上游冷却中',
   'already_tried' => '本次已尝试',
   _ => reason,
 };
@@ -94,10 +96,9 @@ class Group {
   );
 }
 
-class Member {
-  const Member({
+class Upstream {
+  const Upstream({
     required this.id,
-    required this.groupId,
     required this.name,
     required this.protocol,
     required this.baseUrl,
@@ -108,13 +109,11 @@ class Member {
     this.overrides = const {},
     this.strip = const [],
     this.enabled = true,
-    this.position = 0,
     this.createdAt,
     this.updatedAt,
   });
 
   final String id;
-  final String groupId;
   final String name;
   final String protocol;
   final String baseUrl;
@@ -125,13 +124,11 @@ class Member {
   final Map<String, dynamic> overrides;
   final List<String> strip;
   final bool enabled;
-  final int position;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
-  factory Member.fromJson(Map<String, dynamic> json) => Member(
+  factory Upstream.fromJson(Map<String, dynamic> json) => Upstream(
     id: _str(json['id']),
-    groupId: _str(json['group_id']),
     name: _str(json['name']),
     protocol: _str(json['protocol']),
     baseUrl: _str(json['base_url']),
@@ -142,20 +139,16 @@ class Member {
     overrides: _object(json['overrides']),
     strip: _strings(json['strip']),
     enabled: _bool(json['enabled']),
-    position: _int(json['position']),
     createdAt: _time(json['created_at']),
     updatedAt: _time(json['updated_at']),
   );
 }
 
-int _draftSeed = 0;
-
-/// 本地整组草稿。apiKeyTouched=false 且已有 id 时序列化会缺省 api_key，
-/// 服务端据此保留密钥；显式空串配合 touched=true 表示清除。
-class MemberDraft {
-  MemberDraft({
+/// 独立上游写草稿。apiKeyTouched=false 且已有 id 时缺省 api_key，服务端保留
+/// 原密钥；显式空串配合 touched=true 表示清除。绑定关系不在此草稿中。
+class UpstreamDraft {
+  UpstreamDraft({
     this.id = '',
-    this.groupId = '',
     required this.name,
     required this.protocol,
     required this.baseUrl,
@@ -167,11 +160,9 @@ class MemberDraft {
     this.enabled = true,
     this.apiKey,
     this.apiKeyTouched = false,
-    String? localKey,
-  }) : localKey = localKey ?? (id.isNotEmpty ? id : 'draft-${_draftSeed++}');
+  });
 
   final String id;
-  final String groupId;
   final String name;
   final String protocol;
   final String baseUrl;
@@ -183,31 +174,21 @@ class MemberDraft {
   final bool enabled;
   final String? apiKey;
   final bool apiKeyTouched;
-  final String localKey;
 
-  factory MemberDraft.fromMember(Member member) => MemberDraft(
-    id: member.id,
-    groupId: member.groupId,
-    name: member.name,
-    protocol: member.protocol,
-    baseUrl: member.baseUrl,
-    nativeModel: member.nativeModel,
-    headers: member.headers,
-    defaults: member.defaults,
-    overrides: member.overrides,
-    strip: member.strip,
-    enabled: member.enabled,
-    localKey: member.id,
+  factory UpstreamDraft.fromUpstream(Upstream upstream) => UpstreamDraft(
+    id: upstream.id,
+    name: upstream.name,
+    protocol: upstream.protocol,
+    baseUrl: upstream.baseUrl,
+    nativeModel: upstream.nativeModel,
+    headers: upstream.headers,
+    defaults: upstream.defaults,
+    overrides: upstream.overrides,
+    strip: upstream.strip,
+    enabled: upstream.enabled,
   );
 
-  factory MemberDraft.blank() => MemberDraft(
-    name: '',
-    protocol: protocols.first,
-    baseUrl: '',
-    nativeModel: '',
-  );
-
-  MemberDraft copyWith({
+  UpstreamDraft copyWith({
     String? name,
     String? protocol,
     String? baseUrl,
@@ -219,9 +200,8 @@ class MemberDraft {
     bool? enabled,
     String? apiKey,
     bool? apiKeyTouched,
-  }) => MemberDraft(
+  }) => UpstreamDraft(
     id: id,
-    groupId: groupId,
     name: name ?? this.name,
     protocol: protocol ?? this.protocol,
     baseUrl: baseUrl ?? this.baseUrl,
@@ -233,7 +213,6 @@ class MemberDraft {
     enabled: enabled ?? this.enabled,
     apiKey: apiKey ?? this.apiKey,
     apiKeyTouched: apiKeyTouched ?? this.apiKeyTouched,
-    localKey: localKey,
   );
 
   Map<String, dynamic> toWriteJson() => {
@@ -252,6 +231,121 @@ class MemberDraft {
   };
 }
 
+class GroupUpstreamBinding {
+  const GroupUpstreamBinding({
+    required this.upstreamId,
+    required this.upstream,
+    this.enabled = true,
+    this.position = 0,
+  });
+
+  final String upstreamId;
+  final Upstream upstream;
+  final bool enabled;
+  final int position;
+
+  factory GroupUpstreamBinding.fromJson(Map<String, dynamic> json) =>
+      GroupUpstreamBinding(
+        upstreamId: _str(json['upstream_id']),
+        upstream: Upstream.fromJson(
+          json['upstream'] as Map<String, dynamic>? ?? const {},
+        ),
+        enabled: _bool(json['enabled']),
+        position: _int(json['position']),
+      );
+
+  Map<String, dynamic> toWriteJson() => {
+    'upstream_id': upstreamId,
+    'enabled': enabled,
+  };
+
+  GroupUpstreamBinding copyWith({bool? enabled}) => GroupUpstreamBinding(
+    upstreamId: upstreamId,
+    upstream: upstream,
+    enabled: enabled ?? this.enabled,
+    position: position,
+  );
+}
+
+class Downstream {
+  const Downstream({
+    required this.id,
+    required this.name,
+    this.note = '',
+    this.enabled = true,
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  final String id;
+  final String name;
+  final String note;
+  final bool enabled;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
+
+  factory Downstream.fromJson(Map<String, dynamic> json) => Downstream(
+    id: _str(json['id']),
+    name: _str(json['name']),
+    note: _str(json['note']),
+    enabled: _bool(json['enabled']),
+    createdAt: _time(json['created_at']),
+    updatedAt: _time(json['updated_at']),
+  );
+
+  Map<String, dynamic> toWriteJson() => {
+    'name': name,
+    'note': note,
+    'enabled': enabled,
+  };
+
+  Downstream copyWith({String? name, String? note, bool? enabled}) =>
+      Downstream(
+        id: id,
+        name: name ?? this.name,
+        note: note ?? this.note,
+        enabled: enabled ?? this.enabled,
+        createdAt: createdAt,
+        updatedAt: updatedAt,
+      );
+}
+
+class DownstreamGroupBinding {
+  const DownstreamGroupBinding({
+    required this.groupId,
+    required this.group,
+    this.enabled = true,
+    this.position = 0,
+  });
+
+  final String groupId;
+  final Group group;
+  final bool enabled;
+  final int position;
+
+  factory DownstreamGroupBinding.fromJson(Map<String, dynamic> json) =>
+      DownstreamGroupBinding(
+        groupId: _str(json['group_id']),
+        group: Group.fromJson(
+          json['group'] as Map<String, dynamic>? ?? const {},
+        ),
+        enabled: _bool(json['enabled']),
+        position: _int(json['position']),
+      );
+
+  Map<String, dynamic> toWriteJson() => {
+    'group_id': groupId,
+    'enabled': enabled,
+  };
+
+  DownstreamGroupBinding copyWith({bool? enabled}) => DownstreamGroupBinding(
+    groupId: groupId,
+    group: group,
+    enabled: enabled ?? this.enabled,
+    position: position,
+  );
+}
+
 class Candidate {
   const Candidate({
     required this.id,
@@ -259,6 +353,10 @@ class Candidate {
     required this.protocol,
     required this.nativeModel,
     required this.position,
+    this.groupId = '',
+    this.groupName = '',
+    this.groupPosition = 0,
+    this.upstreamPosition = 0,
   });
 
   final String id;
@@ -266,6 +364,10 @@ class Candidate {
   final String protocol;
   final String nativeModel;
   final int position;
+  final String groupId;
+  final String groupName;
+  final int groupPosition;
+  final int upstreamPosition;
 
   factory Candidate.fromJson(Map<String, dynamic> json) => Candidate(
     id: _str(json['id']),
@@ -273,39 +375,50 @@ class Candidate {
     protocol: _str(json['protocol']),
     nativeModel: _str(json['native_model']),
     position: _int(json['position']),
+    groupId: _str(json['group_id']),
+    groupName: _str(json['group_name']),
+    groupPosition: _int(json['group_position']),
+    upstreamPosition: _int(json['upstream_position']),
   );
 }
 
-class ExcludedMember {
-  const ExcludedMember({
-    required this.memberId,
+class ExcludedUpstream {
+  const ExcludedUpstream({
+    required this.upstreamId,
     required this.name,
     required this.reason,
+    this.groupId = '',
+    this.groupName = '',
   });
 
-  final String memberId;
+  final String upstreamId;
   final String name;
   final String reason;
+  final String groupId;
+  final String groupName;
 
-  factory ExcludedMember.fromJson(Map<String, dynamic> json) => ExcludedMember(
-    memberId: _str(json['member_id']),
-    name: _str(json['name']),
-    reason: _str(json['reason']),
-  );
+  factory ExcludedUpstream.fromJson(Map<String, dynamic> json) =>
+      ExcludedUpstream(
+        upstreamId: _str(json['upstream_id']),
+        name: _str(json['name']),
+        reason: _str(json['reason']),
+        groupId: _str(json['group_id']),
+        groupName: _str(json['group_name']),
+      );
 }
 
 class Selection {
   const Selection({this.candidates = const [], this.excluded = const []});
 
   final List<Candidate> candidates;
-  final List<ExcludedMember> excluded;
+  final List<ExcludedUpstream> excluded;
 
   factory Selection.fromJson(Map<String, dynamic> json) => Selection(
     candidates: (json['candidates'] as List<dynamic>? ?? const [])
         .map((e) => Candidate.fromJson(e as Map<String, dynamic>))
         .toList(),
     excluded: (json['excluded'] as List<dynamic>? ?? const [])
-        .map((e) => ExcludedMember.fromJson(e as Map<String, dynamic>))
+        .map((e) => ExcludedUpstream.fromJson(e as Map<String, dynamic>))
         .toList(),
   );
 }
@@ -331,33 +444,31 @@ class Usage {
   );
 }
 
-/// 从已保存 Member 跳转运行态时使用的稳定主键种子。
+/// 从已保存上游跳转运行态时使用的稳定主键种子。
 class RuntimeSeed {
-  const RuntimeSeed({required this.groupId, required this.memberId});
-
-  final String groupId;
-  final String memberId;
+  const RuntimeSeed({required this.upstreamId});
+  final String upstreamId;
 }
 
 class RuntimeState {
   const RuntimeState({
-    required this.memberId,
-    required this.memberName,
-    required this.groupId,
-    required this.groupName,
+    required this.upstreamId,
+    required this.upstreamName,
     required this.enabled,
     required this.hasRecord,
     required this.cooling,
+    this.groupIds = const [],
+    this.groupNames = const [],
     this.coolingUntil,
     this.consecutiveFailures = 0,
     this.usage = const Usage(),
     this.updatedAt,
   });
 
-  final String memberId;
-  final String memberName;
-  final String groupId;
-  final String groupName;
+  final String upstreamId;
+  final String upstreamName;
+  final List<String> groupIds;
+  final List<String> groupNames;
   final bool enabled;
   final bool hasRecord;
   final bool cooling;
@@ -367,10 +478,10 @@ class RuntimeState {
   final DateTime? updatedAt;
 
   factory RuntimeState.fromJson(Map<String, dynamic> json) => RuntimeState(
-    memberId: _str(json['member_id']),
-    memberName: _str(json['member_name']),
-    groupId: _str(json['group_id']),
-    groupName: _str(json['group_name']),
+    upstreamId: _str(json['upstream_id']),
+    upstreamName: _str(json['upstream_name']),
+    groupIds: _strings(json['group_ids']),
+    groupNames: _strings(json['group_names']),
     enabled: _bool(json['enabled']),
     hasRecord: _bool(json['has_record']),
     cooling: _bool(json['cooling']),

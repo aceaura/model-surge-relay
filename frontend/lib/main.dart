@@ -3,6 +3,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'api_client.dart';
 import 'models.dart';
+import 'pages/downstreams_page.dart';
 import 'pages/groups_page.dart';
 import 'pages/runtime_page.dart';
 import 'pages/settings_page.dart';
@@ -45,7 +46,7 @@ class AdminApp extends StatelessWidget {
   );
 }
 
-/// 独立 Relay 四页外壳；连接变更后关闭旧 client 并强制重建页面。
+/// 独立 Relay 五页外壳；连接变更后关闭旧 client 并强制重建页面。
 class AdminShell extends StatefulWidget {
   const AdminShell({super.key, this.store, this.clientFactory});
 
@@ -60,7 +61,7 @@ class _AdminShellState extends State<AdminShell> {
   late final SettingsStore _store = widget.store ?? SettingsStore();
   Settings? _settings;
   ApiClient? _client;
-  String _page = 'groups';
+  String _page = 'upstreams';
   final DraftGuardRegistry _draftGuards = DraftGuardRegistry();
   final ValueNotifier<RuntimeSeed?> _runtimeSeed = ValueNotifier(null);
 
@@ -106,15 +107,16 @@ class _AdminShellState extends State<AdminShell> {
   }
 
   Future<void> _openRuntime(RuntimeSeed seed) async {
-    if (!await _draftGuards.confirmLeave(_page, '查看 Member 运行态')) return;
+    if (!await _draftGuards.confirmLeave(_page, '查看上游运行态')) return;
     if (!mounted) return;
     _runtimeSeed.value = seed;
     setState(() => _page = 'runtime');
   }
 
   Future<bool> _confirmConnectionChange() async {
+    if (!await _draftGuards.confirmLeave('upstreams', '更换连接')) return false;
     if (!await _draftGuards.confirmLeave('groups', '更换连接')) return false;
-    return _draftGuards.confirmLeave('upstreams', '更换连接');
+    return _draftGuards.confirmLeave('downstreams', '更换连接');
   }
 
   @override
@@ -144,8 +146,9 @@ class _AdminShellState extends State<AdminShell> {
         ? Colors.white
         : context.tokens.bg;
     final items = [
-      _NavItem('groups', Icons.layers_outlined, '模型组'),
       _NavItem('upstreams', Icons.hub_outlined, '上游管理'),
+      _NavItem('groups', Icons.layers_outlined, '组管理'),
+      _NavItem('downstreams', Icons.public_outlined, '下游管理'),
       _NavItem('runtime', Icons.monitor_heart_outlined, '运行态'),
       _NavItem('settings', Icons.settings_outlined, '连接设置'),
     ];
@@ -167,22 +170,32 @@ class _AdminShellState extends State<AdminShell> {
                     index: items.indexOf(current),
                     children: [
                       KeyedSubtree(
-                        key: ValueKey('groups-${identityHashCode(client)}'),
-                        child: GroupsPage(
-                          client: client,
-                          onOpenSettings: _openSettings,
-                          onOpenRuntime: _openRuntime,
-                          active: current.id == 'groups',
-                          draftRegistry: _draftGuards,
-                        ),
-                      ),
-                      KeyedSubtree(
                         key: ValueKey('upstreams-${identityHashCode(client)}'),
                         child: UpstreamsPage(
                           client: client,
                           onOpenSettings: _openSettings,
                           onOpenRuntime: _openRuntime,
                           active: current.id == 'upstreams',
+                          draftRegistry: _draftGuards,
+                        ),
+                      ),
+                      KeyedSubtree(
+                        key: ValueKey('groups-${identityHashCode(client)}'),
+                        child: GroupsPage(
+                          client: client,
+                          onOpenSettings: _openSettings,
+                          active: current.id == 'groups',
+                          draftRegistry: _draftGuards,
+                        ),
+                      ),
+                      KeyedSubtree(
+                        key: ValueKey(
+                          'downstreams-${identityHashCode(client)}',
+                        ),
+                        child: DownstreamsPage(
+                          client: client,
+                          onOpenSettings: _openSettings,
+                          active: current.id == 'downstreams',
                           draftRegistry: _draftGuards,
                         ),
                       ),
@@ -271,7 +284,7 @@ class _AdminShellState extends State<AdminShell> {
           ),
         ),
         _sectionLabel('网关'),
-        for (final item in items.take(3))
+        for (final item in items.take(4))
           _navItem(t, item, currentId == item.id),
         _sectionLabel('系统'),
         _navItem(t, items.last, currentId == items.last.id),

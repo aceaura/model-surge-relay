@@ -10,10 +10,10 @@ import (
 
 type openAIAdapter struct{ adapter }
 
-func (a *openAIAdapter) ApplyAuth(header http.Header, member domain.Member) error {
+func (a *openAIAdapter) ApplyAuth(header http.Header, upstream domain.Upstream) error {
 	clearInboundAuth(header)
-	if member.APIKey != "" {
-		header.Set("Authorization", "Bearer "+member.APIKey)
+	if upstream.APIKey != "" {
+		header.Set("Authorization", "Bearer "+upstream.APIKey)
 	}
 	return nil
 }

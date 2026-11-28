@@ -4,10 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:msr_admin/models.dart';
 
 void main() {
-  test('Member.fromJson 忽略误传的 api_key 明文', () {
-    final member = Member.fromJson({
-      'id': 'm1',
-      'group_id': 'g1',
+  test('Upstream.fromJson 忽略误传的 api_key 明文', () {
+    final upstream = Upstream.fromJson({
+      'id': 'u1',
       'name': 'pool',
       'protocol': 'anthropic',
       'base_url': 'https://example.com',
@@ -16,9 +15,8 @@ void main() {
       'native_model': 'claude',
       'headers': {},
       'enabled': true,
-      'position': 0,
     });
-    expect(member.toString(), isNot(contains('sk-should-be-ignored')));
+    expect(upstream.toString(), isNot(contains('sk-should-be-ignored')));
   });
 
   test('api_client.dart 不含任何日志调用', () {

@@ -43,6 +43,7 @@ func Protocols() []Protocol {
 	return []Protocol{OpenAIChat, OpenAIResponses, Anthropic}
 }
 
+// Group is an internal, reusable routing layer. Its name is not a public model.
 type Group struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
@@ -52,11 +53,10 @@ type Group struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// Member is the internal representation. APIKey must never be serialized by a
-// read API; admin responses use MemberRead instead.
-type Member struct {
+// Upstream is an independently managed native endpoint. APIKey must never be
+// serialized by a read API; admin responses use UpstreamRead instead.
+type Upstream struct {
 	ID          string            `json:"id"`
-	GroupID     string            `json:"group_id"`
 	Name        string            `json:"name"`
 	Protocol    Protocol          `json:"protocol"`
 	BaseURL     string            `json:"base_url"`
@@ -67,14 +67,14 @@ type Member struct {
 	Overrides   map[string]any    `json:"overrides"`
 	Strip       []string          `json:"strip"`
 	Enabled     bool              `json:"enabled"`
-	Position    int               `json:"position"`
 	CreatedAt   time.Time         `json:"created_at"`
 	UpdatedAt   time.Time         `json:"updated_at"`
 }
 
-// MemberInput is one item in an ordered whole-group replacement. A nil APIKey
-// retains an existing member's key; a pointer to "" explicitly clears it.
-type MemberInput struct {
+// UpstreamInput is an upstream write. A nil APIKey retains an existing key; a
+// pointer to "" explicitly clears it. Position and group ownership live only
+// on GroupUpstreamBindingInput.
+type UpstreamInput struct {
 	ID          string            `json:"id,omitempty"`
 	Name        string            `json:"name"`
 	Protocol    Protocol          `json:"protocol"`
@@ -88,9 +88,8 @@ type MemberInput struct {
 	Enabled     bool              `json:"enabled"`
 }
 
-type MemberRead struct {
+type UpstreamRead struct {
 	ID               string            `json:"id"`
-	GroupID          string            `json:"group_id"`
 	Name             string            `json:"name"`
 	Protocol         Protocol          `json:"protocol"`
 	BaseURL          string            `json:"base_url"`
@@ -101,23 +100,88 @@ type MemberRead struct {
 	Overrides        map[string]any    `json:"overrides"`
 	Strip            []string          `json:"strip"`
 	Enabled          bool              `json:"enabled"`
-	Position         int               `json:"position"`
 	CreatedAt        time.Time         `json:"created_at"`
 	UpdatedAt        time.Time         `json:"updated_at"`
 }
 
-func (m Member) Read() MemberRead {
-	headers := make(map[string]string, len(m.Headers))
-	for k, v := range m.Headers {
-		headers[k] = v
+func (u Upstream) Read() UpstreamRead {
+	headers := make(map[string]string, len(u.Headers))
+	for key, value := range u.Headers {
+		headers[key] = value
 	}
-	return MemberRead{
-		ID: m.ID, GroupID: m.GroupID, Name: m.Name, Protocol: m.Protocol,
-		BaseURL: m.BaseURL, APIKeyConfigured: m.APIKey != "",
-		NativeModel: m.NativeModel, Headers: headers, Defaults: cloneObject(m.Defaults),
-		Overrides: cloneObject(m.Overrides), Strip: append([]string{}, m.Strip...), Enabled: m.Enabled,
-		Position: m.Position, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt,
+	return UpstreamRead{
+		ID: u.ID, Name: u.Name, Protocol: u.Protocol, BaseURL: u.BaseURL,
+		APIKeyConfigured: u.APIKey != "", NativeModel: u.NativeModel, Headers: headers,
+		Defaults: cloneObject(u.Defaults), Overrides: cloneObject(u.Overrides),
+		Strip: append([]string{}, u.Strip...), Enabled: u.Enabled,
+		CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 	}
+}
+
+// GroupUpstreamBinding is one edge in the Group ↔ Upstream N:N relation.
+type GroupUpstreamBinding struct {
+	UpstreamID string   `json:"upstream_id"`
+	Enabled    bool     `json:"enabled"`
+	Position   int      `json:"position"`
+	Upstream   Upstream `json:"-"`
+}
+
+type GroupUpstreamBindingInput struct {
+	UpstreamID string `json:"upstream_id"`
+	Enabled    bool   `json:"enabled"`
+}
+
+type GroupUpstreamBindingRead struct {
+	UpstreamID string       `json:"upstream_id"`
+	Enabled    bool         `json:"enabled"`
+	Position   int          `json:"position"`
+	Upstream   UpstreamRead `json:"upstream"`
+}
+
+func (b GroupUpstreamBinding) Read() GroupUpstreamBindingRead {
+	return GroupUpstreamBindingRead{UpstreamID: b.UpstreamID, Enabled: b.Enabled, Position: b.Position, Upstream: b.Upstream.Read()}
+}
+
+// Downstream owns the public model name used by clients.
+type Downstream struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Note      string    `json:"note"`
+	Enabled   bool      `json:"enabled"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// DownstreamGroupBinding is one edge in the Downstream ↔ Group N:N relation.
+type DownstreamGroupBinding struct {
+	GroupID  string `json:"group_id"`
+	Enabled  bool   `json:"enabled"`
+	Position int    `json:"position"`
+	Group    Group  `json:"group"`
+}
+
+type DownstreamGroupBindingInput struct {
+	GroupID string `json:"group_id"`
+	Enabled bool   `json:"enabled"`
+}
+
+// Route is a fully resolved downstream snapshot in deterministic failover order.
+type Route struct {
+	Downstream Downstream   `json:"downstream"`
+	Groups     []RouteGroup `json:"groups"`
+}
+
+type RouteGroup struct {
+	Group     Group           `json:"group"`
+	Enabled   bool            `json:"enabled"`
+	Position  int             `json:"position"`
+	Upstreams []RouteUpstream `json:"upstreams"`
+}
+
+type RouteUpstream struct {
+	Upstream Upstream `json:"upstream"`
+	Enabled  bool     `json:"enabled"`
+	Position int      `json:"position"`
 }
 
 func cloneObject(object map[string]any) map[string]any {
@@ -134,8 +198,8 @@ func cloneJSONValue(value any) any {
 		return cloneObject(value)
 	case []any:
 		cloned := make([]any, len(value))
-		for i, item := range value {
-			cloned[i] = cloneJSONValue(item)
+		for index, item := range value {
+			cloned[index] = cloneJSONValue(item)
 		}
 		return cloned
 	default:
@@ -151,23 +215,20 @@ type Usage struct {
 }
 
 type Runtime struct {
-	MemberID            string
+	UpstreamID          string
 	CoolingUntil        *time.Time
 	ConsecutiveFailures int
 	Usage               Usage
 	UpdatedAt           time.Time
 }
 
-type MemberLocation struct {
-	Member    Member
-	GroupName string
-}
-
+// RuntimeView is upstream-centric because health and usage are shared by every
+// group binding. Group arrays contain all currently bound groups.
 type RuntimeView struct {
-	MemberID            string     `json:"member_id"`
-	MemberName          string     `json:"member_name"`
-	GroupID             string     `json:"group_id"`
-	GroupName           string     `json:"group_name"`
+	UpstreamID          string     `json:"upstream_id"`
+	UpstreamName        string     `json:"upstream_name"`
+	GroupIDs            []string   `json:"group_ids"`
+	GroupNames          []string   `json:"group_names"`
 	Enabled             bool       `json:"enabled"`
 	HasRecord           bool       `json:"has_record"`
 	Cooling             bool       `json:"cooling"`
@@ -175,6 +236,15 @@ type RuntimeView struct {
 	ConsecutiveFailures int        `json:"consecutive_failures"`
 	Usage               Usage      `json:"usage"`
 	UpdatedAt           *time.Time `json:"updated_at,omitempty"`
+}
+
+// LegacyMember is used only by the offline SQLite migrator. Runtime and the
+// gateway never consume this 1:N shape.
+type LegacyMember struct {
+	ID       string
+	GroupID  string
+	Upstream Upstream
+	Position int
 }
 
 // NewID returns a random RFC 4122 version 4 UUID without another dependency.

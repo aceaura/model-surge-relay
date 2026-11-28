@@ -12,12 +12,12 @@ class DryRunPanel extends StatefulWidget {
   const DryRunPanel({
     super.key,
     required this.client,
-    required this.groupId,
+    required this.downstreamId,
     this.initiallyExpanded = true,
   });
 
   final ApiClient client;
-  final String groupId;
+  final String downstreamId;
   final bool initiallyExpanded;
 
   @override
@@ -36,7 +36,10 @@ class _DryRunPanelState extends State<DryRunPanel> {
       _error = null;
     });
     try {
-      final selection = await widget.client.dryRun(widget.groupId, _protocol);
+      final selection = await widget.client.dryRun(
+        widget.downstreamId,
+        _protocol,
+      );
       if (!mounted) return;
       setState(() => _selection = selection);
     } catch (error) {
@@ -151,7 +154,7 @@ class _DryRunPanelState extends State<DryRunPanel> {
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
               child: Text(
-                '没有可用候选。请检查 Member 协议、启用状态与冷却状态。',
+                '没有可用候选。请检查 Upstream 协议、启用状态与冷却状态。',
                 style: TextStyle(fontSize: 12, color: t.faint),
               ),
             )
@@ -161,7 +164,7 @@ class _DryRunPanelState extends State<DryRunPanel> {
           if (selection.excluded.isNotEmpty) ...[
             const Divider(height: 22),
             Text(
-              '排除成员',
+              '排除上游',
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w600,
@@ -176,7 +179,9 @@ class _DryRunPanelState extends State<DryRunPanel> {
                   children: [
                     Expanded(
                       child: Text(
-                        excluded.name,
+                        excluded.groupName.isEmpty
+                            ? excluded.name
+                            : '${excluded.groupName} / ${excluded.name}',
                         style: TextStyle(fontSize: 12, color: t.dim),
                       ),
                     ),
@@ -211,7 +216,7 @@ class _DryRunPanelState extends State<DryRunPanel> {
           const SizedBox(width: 9),
           Expanded(
             child: Text(
-              '${candidate.name} · ${candidate.nativeModel}',
+              '${candidate.groupName} / ${candidate.name} · ${candidate.nativeModel}',
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w500,
@@ -220,7 +225,7 @@ class _DryRunPanelState extends State<DryRunPanel> {
             ),
           ),
           Text(
-            'position ${candidate.position}',
+            '组优先级 ${candidate.groupPosition} · 上游优先级 ${candidate.upstreamPosition}',
             style: TextStyle(fontSize: 11, color: t.faint),
           ),
         ],

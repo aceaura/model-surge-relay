@@ -23,11 +23,11 @@ import (
 
 const redisDBCount = 16
 
-// Store opens this test binary's private schema and clears all three tables.
+// Store opens this test binary's private schema and clears all configuration tables.
 func Store(t *testing.T, caches ...*cache.Cache) *store.Store {
 	t.Helper()
 	s := open(t, caches...)
-	if _, err := s.Pool().Exec(context.Background(), `TRUNCATE member_runtime, members, groups CASCADE`); err != nil {
+	if _, err := s.Pool().Exec(context.Background(), `TRUNCATE upstream_runtime, downstream_groups, group_upstreams, downstreams, upstreams, groups CASCADE`); err != nil {
 		t.Fatalf("truncate test tables: %v", err)
 	}
 	return s
@@ -101,7 +101,7 @@ func clearRedis(t *testing.T, addr string, db int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	// Only the Relay versioned test prefix is removed, never an entire Redis DB.
-	iter := client.Scan(ctx, 0, "msr:v1:*", 100).Iterator()
+	iter := client.Scan(ctx, 0, "msr:v2:*", 100).Iterator()
 	for iter.Next(ctx) {
 		if err := client.Del(ctx, iter.Val()).Err(); err != nil {
 			t.Fatalf("clear Redis test key: %v", err)

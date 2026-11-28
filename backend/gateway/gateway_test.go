@@ -34,21 +34,37 @@ func newFixture(t *testing.T, threshold int) *fixture {
 	return &fixture{store: st, runtime: states, handler: server.Handler()}
 }
 
-func (f *fixture) group(t *testing.T, inputs ...domain.MemberInput) (domain.Group, []domain.Member) {
+func (f *fixture) group(t *testing.T, inputs ...domain.UpstreamInput) (domain.Downstream, []domain.Upstream) {
 	t.Helper()
-	group, err := f.store.CreateGroup(context.Background(), "public", "", true)
+	group, err := f.store.CreateGroup(context.Background(), "internal", "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	members, err := f.store.ReplaceMembers(context.Background(), group.ID, inputs)
+	downstream, err := f.store.CreateDownstream(context.Background(), "public", "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return group, members
+	upstreams := make([]domain.Upstream, 0, len(inputs))
+	bindings := make([]domain.GroupUpstreamBindingInput, 0, len(inputs))
+	for _, input := range inputs {
+		upstream, err := f.store.CreateUpstream(context.Background(), input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		upstreams = append(upstreams, upstream)
+		bindings = append(bindings, domain.GroupUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true})
+	}
+	if _, err := f.store.ReplaceGroupUpstreams(context.Background(), group.ID, bindings); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.ReplaceDownstreamGroups(context.Background(), downstream.ID, []domain.DownstreamGroupBindingInput{{GroupID: group.ID, Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	return downstream, upstreams
 }
 
-func draft(name, baseURL string, protocol domain.Protocol) domain.MemberInput {
-	return domain.MemberInput{Name: name, BaseURL: baseURL, Protocol: protocol, APIKey: stringPointer("member-secret"), NativeModel: "native-" + name, Headers: map[string]string{}, Enabled: true}
+func draft(name, baseURL string, protocol domain.Protocol) domain.UpstreamInput {
+	return domain.UpstreamInput{Name: name, BaseURL: baseURL, Protocol: protocol, APIKey: stringPointer("member-secret"), NativeModel: "native-" + name, Headers: map[string]string{}, Enabled: true}
 }
 
 func stringPointer(value string) *string { return &value }
@@ -197,6 +213,70 @@ func TestRetryableFailureFailoverRetryAfterAndNoSecretLeak(t *testing.T) {
 	}
 }
 
+func TestNNRouteOrderSharedUpstreamOncePerRequestAndSharedGroup(t *testing.T) {
+	f := newFixture(t, 10)
+	var firstCalls, sharedCalls, backupCalls atomic.Int32
+	newServer := func(calls *atomic.Int32, status int) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(status)
+			if status == 200 {
+				_, _ = io.WriteString(w, nativeResponse(domain.OpenAIChat))
+			}
+		}))
+	}
+	firstServer := newServer(&firstCalls, 500)
+	defer firstServer.Close()
+	sharedServer := newServer(&sharedCalls, 500)
+	defer sharedServer.Close()
+	backupServer := newServer(&backupCalls, 200)
+	defer backupServer.Close()
+	create := func(name, url string) domain.Upstream {
+		upstream, err := f.store.CreateUpstream(context.Background(), draft(name, url, domain.OpenAIChat))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return upstream
+	}
+	first := create("first", firstServer.URL)
+	shared := create("shared", sharedServer.URL)
+	backup := create("backup", backupServer.URL)
+	groupA, _ := f.store.CreateGroup(context.Background(), "group-a", "", true)
+	groupB, _ := f.store.CreateGroup(context.Background(), "group-b", "", true)
+	_, err := f.store.ReplaceGroupUpstreams(context.Background(), groupA.ID, []domain.GroupUpstreamBindingInput{
+		{UpstreamID: first.ID, Enabled: true}, {UpstreamID: shared.ID, Enabled: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.store.ReplaceGroupUpstreams(context.Background(), groupB.ID, []domain.GroupUpstreamBindingInput{
+		{UpstreamID: shared.ID, Enabled: true}, {UpstreamID: backup.ID, Enabled: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, _ := f.store.CreateDownstream(context.Background(), "public-one", "", true)
+	two, _ := f.store.CreateDownstream(context.Background(), "public-two", "", true)
+	if _, err := f.store.ReplaceDownstreamGroups(context.Background(), one.ID, []domain.DownstreamGroupBindingInput{
+		{GroupID: groupA.ID, Enabled: true}, {GroupID: groupB.ID, Enabled: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.ReplaceDownstreamGroups(context.Background(), two.ID, []domain.DownstreamGroupBindingInput{
+		{GroupID: groupB.ID, Enabled: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public-one"}`)
+	if response.Code != 200 || firstCalls.Load() != 1 || sharedCalls.Load() != 1 || backupCalls.Load() != 1 {
+		t.Fatalf("first N:N route = %d %s calls=%d/%d/%d", response.Code, response.Body.String(), firstCalls.Load(), sharedCalls.Load(), backupCalls.Load())
+	}
+	response = f.call(t, domain.OpenAIChat.Path(), `{"model":"public-two"}`)
+	if response.Code != 200 || firstCalls.Load() != 1 || sharedCalls.Load() != 2 || backupCalls.Load() != 2 {
+		t.Fatalf("shared group route = %d %s calls=%d/%d/%d", response.Code, response.Body.String(), firstCalls.Load(), sharedCalls.Load(), backupCalls.Load())
+	}
+}
+
 func TestOrdinary4xxPassesThroughWithoutRetryOrCooldown(t *testing.T) {
 	f := newFixture(t, 1)
 	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -244,9 +324,9 @@ func TestSameProtocolRequiredAndNativeErrors(t *testing.T) {
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
 	defer upstream.Close()
-	f.group(t, draft("anthropic", upstream.URL, domain.Anthropic))
+	downstream, _ := f.group(t, draft("anthropic", upstream.URL, domain.Anthropic))
 	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
-	if response.Code != 503 || calls.Load() != 0 || !strings.Contains(response.Body.String(), "no_available_member") {
+	if response.Code != 503 || calls.Load() != 0 || !strings.Contains(response.Body.String(), "no_available_upstream") {
 		t.Fatalf("cross-protocol = %d %s calls=%d", response.Code, response.Body.String(), calls.Load())
 	}
 	response = f.call(t, domain.Anthropic.Path(), `{"model":"missing"}`)
@@ -264,8 +344,7 @@ func TestSameProtocolRequiredAndNativeErrors(t *testing.T) {
 	if recorder.Code != 401 || strings.Contains(recorder.Body.String(), "gateway-secret") {
 		t.Fatalf("auth = %d %s", recorder.Code, recorder.Body.String())
 	}
-	group, _ := f.store.GetGroupByName(context.Background(), "public")
-	if _, err := f.store.UpdateGroup(context.Background(), group.ID, group.Name, group.Note, false); err != nil {
+	if _, err := f.store.UpdateDownstream(context.Background(), downstream.ID, downstream.Name, downstream.Note, false); err != nil {
 		t.Fatal(err)
 	}
 	response = f.call(t, domain.Anthropic.Path(), `{"model":"public"}`)
@@ -288,7 +367,7 @@ func TestAllRetryableCandidatesExhaustedReturnsSafe503(t *testing.T) {
 			t.Fatalf("503 leaks %q: %s", banned, response.Body.String())
 		}
 	}
-	if response.Code != 503 || !strings.Contains(response.Body.String(), "no_available_member") {
+	if response.Code != 503 || !strings.Contains(response.Body.String(), "no_available_upstream") {
 		t.Fatalf("exhausted = %d %s", response.Code, response.Body.String())
 	}
 }

@@ -1,4 +1,4 @@
-// Package runtime owns persistent health and cumulative member usage.
+// Package runtime owns persistent health and cumulative upstream usage.
 package runtime
 
 import (
@@ -31,8 +31,8 @@ func (m *Manager) now() time.Time {
 }
 
 func (m *Manager) States(ctx context.Context) (map[string]domain.Runtime, error) {
-	rows, err := m.Store.Pool().Query(ctx, `SELECT member_id, cooling_until, consecutive_failures,
-		input_tokens, output_tokens, cache_read_tokens, request_count, updated_at FROM member_runtime`)
+	rows, err := m.Store.Pool().Query(ctx, `SELECT upstream_id, cooling_until, consecutive_failures,
+		input_tokens, output_tokens, cache_read_tokens, request_count, updated_at FROM upstream_runtime`)
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +40,7 @@ func (m *Manager) States(ctx context.Context) (map[string]domain.Runtime, error)
 	states := make(map[string]domain.Runtime)
 	for rows.Next() {
 		var state domain.Runtime
-		if err := rows.Scan(&state.MemberID, &state.CoolingUntil, &state.ConsecutiveFailures, &state.Usage.InputTokens,
+		if err := rows.Scan(&state.UpstreamID, &state.CoolingUntil, &state.ConsecutiveFailures, &state.Usage.InputTokens,
 			&state.Usage.OutputTokens, &state.Usage.CacheReadTokens, &state.Usage.RequestCount, &state.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -49,62 +49,62 @@ func (m *Manager) States(ctx context.Context) (map[string]domain.Runtime, error)
 			cooling := state.CoolingUntil.UTC()
 			state.CoolingUntil = &cooling
 		}
-		states[state.MemberID] = state
+		states[state.UpstreamID] = state
 	}
 	return states, rows.Err()
 }
 
 // RecordSuccess records one completed upstream response, accumulates its usage,
-// and restores only that member's health. All counters are atomically adjusted
+// and restores only that upstream's health. All counters are atomically adjusted
 // by PostgreSQL, never replaced from a stale Go snapshot.
-func (m *Manager) RecordSuccess(ctx context.Context, memberID string, usage domain.Usage) error {
+func (m *Manager) RecordSuccess(ctx context.Context, upstreamID string, usage domain.Usage) error {
 	usage = cleanUsage(usage)
 	now := m.now()
-	_, err := m.Store.Pool().Exec(ctx, `INSERT INTO member_runtime
-		(member_id, cooling_until, consecutive_failures, input_tokens, output_tokens, cache_read_tokens, request_count, updated_at)
+	_, err := m.Store.Pool().Exec(ctx, `INSERT INTO upstream_runtime
+		(upstream_id, cooling_until, consecutive_failures, input_tokens, output_tokens, cache_read_tokens, request_count, updated_at)
 		VALUES ($1, NULL, 0, $2, $3, $4, 1, $5)
-		ON CONFLICT(member_id) DO UPDATE SET cooling_until = NULL, consecutive_failures = 0,
-		input_tokens = member_runtime.input_tokens + excluded.input_tokens,
-		output_tokens = member_runtime.output_tokens + excluded.output_tokens,
-		cache_read_tokens = member_runtime.cache_read_tokens + excluded.cache_read_tokens,
-		request_count = member_runtime.request_count + excluded.request_count, updated_at = excluded.updated_at`,
-		memberID, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, now)
+		ON CONFLICT(upstream_id) DO UPDATE SET cooling_until = NULL, consecutive_failures = 0,
+		input_tokens = upstream_runtime.input_tokens + excluded.input_tokens,
+		output_tokens = upstream_runtime.output_tokens + excluded.output_tokens,
+		cache_read_tokens = upstream_runtime.cache_read_tokens + excluded.cache_read_tokens,
+		request_count = upstream_runtime.request_count + excluded.request_count, updated_at = excluded.updated_at`,
+		upstreamID, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, now)
 	return err
 }
 
 // RecordFinal records a final response that is neither a health success nor a
 // retryable failure (ordinary 4xx, redirects, or an interrupted 2xx stream).
-func (m *Manager) RecordFinal(ctx context.Context, memberID string, usage domain.Usage) error {
+func (m *Manager) RecordFinal(ctx context.Context, upstreamID string, usage domain.Usage) error {
 	usage = cleanUsage(usage)
 	now := m.now()
-	_, err := m.Store.Pool().Exec(ctx, `INSERT INTO member_runtime
-		(member_id, cooling_until, consecutive_failures, input_tokens, output_tokens, cache_read_tokens, request_count, updated_at)
+	_, err := m.Store.Pool().Exec(ctx, `INSERT INTO upstream_runtime
+		(upstream_id, cooling_until, consecutive_failures, input_tokens, output_tokens, cache_read_tokens, request_count, updated_at)
 		VALUES ($1, NULL, 0, $2, $3, $4, 1, $5)
-		ON CONFLICT(member_id) DO UPDATE SET
-		input_tokens = member_runtime.input_tokens + excluded.input_tokens,
-		output_tokens = member_runtime.output_tokens + excluded.output_tokens,
-		cache_read_tokens = member_runtime.cache_read_tokens + excluded.cache_read_tokens,
-		request_count = member_runtime.request_count + excluded.request_count, updated_at = excluded.updated_at`,
-		memberID, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, now)
+		ON CONFLICT(upstream_id) DO UPDATE SET
+		input_tokens = upstream_runtime.input_tokens + excluded.input_tokens,
+		output_tokens = upstream_runtime.output_tokens + excluded.output_tokens,
+		cache_read_tokens = upstream_runtime.cache_read_tokens + excluded.cache_read_tokens,
+		request_count = upstream_runtime.request_count + excluded.request_count, updated_at = excluded.updated_at`,
+		upstreamID, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, now)
 	return err
 }
 
 // RecordFailure ensures the row exists and then holds SELECT FOR UPDATE for the
 // complete read/calculate/write transaction. Concurrent usage UPSERTs serialize
 // on the same PG row, so failure writes cannot restore stale token totals.
-func (m *Manager) RecordFailure(ctx context.Context, memberID string, retryAfter *time.Time, responded bool) error {
+func (m *Manager) RecordFailure(ctx context.Context, upstreamID string, retryAfter *time.Time, responded bool) error {
 	tx, err := m.Store.Pool().BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 	now := m.now()
-	if _, err := tx.Exec(ctx, `INSERT INTO member_runtime
-		(member_id, cooling_until, consecutive_failures, input_tokens, output_tokens, cache_read_tokens, request_count, updated_at)
-		VALUES ($1, NULL, 0, 0, 0, 0, 0, $2) ON CONFLICT(member_id) DO NOTHING`, memberID, now); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO upstream_runtime
+		(upstream_id, cooling_until, consecutive_failures, input_tokens, output_tokens, cache_read_tokens, request_count, updated_at)
+		VALUES ($1, NULL, 0, 0, 0, 0, 0, $2) ON CONFLICT(upstream_id) DO NOTHING`, upstreamID, now); err != nil {
 		return err
 	}
-	state, err := stateForUpdate(ctx, tx, memberID)
+	state, err := stateForUpdate(ctx, tx, upstreamID)
 	if err != nil {
 		return err
 	}
@@ -143,14 +143,14 @@ func later(current, candidate *time.Time) *time.Time {
 	return &value
 }
 
-func stateForUpdate(ctx context.Context, tx pgx.Tx, memberID string) (domain.Runtime, error) {
-	state := domain.Runtime{MemberID: memberID}
+func stateForUpdate(ctx context.Context, tx pgx.Tx, upstreamID string) (domain.Runtime, error) {
+	state := domain.Runtime{UpstreamID: upstreamID}
 	err := tx.QueryRow(ctx, `SELECT cooling_until, consecutive_failures, input_tokens,
-		output_tokens, cache_read_tokens, request_count, updated_at FROM member_runtime WHERE member_id = $1 FOR UPDATE`, memberID).
+		output_tokens, cache_read_tokens, request_count, updated_at FROM upstream_runtime WHERE upstream_id = $1 FOR UPDATE`, upstreamID).
 		Scan(&state.CoolingUntil, &state.ConsecutiveFailures, &state.Usage.InputTokens, &state.Usage.OutputTokens,
 			&state.Usage.CacheReadTokens, &state.Usage.RequestCount, &state.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.Runtime{}, errors.New("ensure member runtime row")
+		return domain.Runtime{}, errors.New("ensure upstream runtime row")
 	}
 	if err != nil {
 		return domain.Runtime{}, err
@@ -164,39 +164,43 @@ func stateForUpdate(ctx context.Context, tx pgx.Tx, memberID string) (domain.Run
 }
 
 func saveState(ctx context.Context, tx pgx.Tx, state domain.Runtime) error {
-	_, err := tx.Exec(ctx, `UPDATE member_runtime SET cooling_until = $2,
+	_, err := tx.Exec(ctx, `UPDATE upstream_runtime SET cooling_until = $2,
 		consecutive_failures = $3, input_tokens = $4, output_tokens = $5,
-		cache_read_tokens = $6, request_count = $7, updated_at = $8 WHERE member_id = $1`,
-		state.MemberID, state.CoolingUntil, state.ConsecutiveFailures, state.Usage.InputTokens, state.Usage.OutputTokens,
+		cache_read_tokens = $6, request_count = $7, updated_at = $8 WHERE upstream_id = $1`,
+		state.UpstreamID, state.CoolingUntil, state.ConsecutiveFailures, state.Usage.InputTokens, state.Usage.OutputTokens,
 		state.Usage.CacheReadTokens, state.Usage.RequestCount, state.UpdatedAt)
 	return err
 }
 
-func (m *Manager) AddUsage(ctx context.Context, memberID string, usage domain.Usage) error {
+func (m *Manager) AddUsage(ctx context.Context, upstreamID string, usage domain.Usage) error {
 	usage = cleanUsage(usage)
-	_, err := m.Store.Pool().Exec(ctx, `INSERT INTO member_runtime
-		(member_id, cooling_until, consecutive_failures, input_tokens, output_tokens, cache_read_tokens, request_count, updated_at)
+	_, err := m.Store.Pool().Exec(ctx, `INSERT INTO upstream_runtime
+		(upstream_id, cooling_until, consecutive_failures, input_tokens, output_tokens, cache_read_tokens, request_count, updated_at)
 		VALUES ($1, NULL, 0, $2, $3, $4, $5, $6)
-		ON CONFLICT(member_id) DO UPDATE SET input_tokens = member_runtime.input_tokens + excluded.input_tokens,
-		output_tokens = member_runtime.output_tokens + excluded.output_tokens,
-		cache_read_tokens = member_runtime.cache_read_tokens + excluded.cache_read_tokens,
-		request_count = member_runtime.request_count + excluded.request_count, updated_at = excluded.updated_at`,
-		memberID, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.RequestCount, m.now())
+		ON CONFLICT(upstream_id) DO UPDATE SET input_tokens = upstream_runtime.input_tokens + excluded.input_tokens,
+		output_tokens = upstream_runtime.output_tokens + excluded.output_tokens,
+		cache_read_tokens = upstream_runtime.cache_read_tokens + excluded.cache_read_tokens,
+		request_count = upstream_runtime.request_count + excluded.request_count, updated_at = excluded.updated_at`,
+		upstreamID, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.RequestCount, m.now())
 	return err
 }
 
-// ResetHealth preserves all usage and does not invent a row for an untouched member.
-func (m *Manager) ResetHealth(ctx context.Context, memberID string) error {
-	if _, err := m.Store.GetMember(ctx, memberID); err != nil {
+// ResetHealth preserves all usage and does not invent a row for an untouched upstream.
+func (m *Manager) ResetHealth(ctx context.Context, upstreamID string) error {
+	if _, err := m.Store.GetUpstream(ctx, upstreamID); err != nil {
 		return err
 	}
-	_, err := m.Store.Pool().Exec(ctx, `UPDATE member_runtime SET cooling_until = NULL,
-		consecutive_failures = 0, updated_at = $1 WHERE member_id = $2`, m.now(), memberID)
+	_, err := m.Store.Pool().Exec(ctx, `UPDATE upstream_runtime SET cooling_until = NULL,
+		consecutive_failures = 0, updated_at = $1 WHERE upstream_id = $2`, m.now(), upstreamID)
 	return err
 }
 
 func (m *Manager) List(ctx context.Context) ([]domain.RuntimeView, error) {
-	members, err := m.Store.ListMembersWithGroups(ctx)
+	upstreams, err := m.Store.ListUpstreams(ctx)
+	if err != nil {
+		return nil, err
+	}
+	locations, err := m.Store.UpstreamGroups(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -205,14 +209,17 @@ func (m *Manager) List(ctx context.Context) ([]domain.RuntimeView, error) {
 		return nil, err
 	}
 	now := m.now()
-	views := make([]domain.RuntimeView, 0, len(members))
-	for _, location := range members {
-		member := location.Member
-		view := domain.RuntimeView{
-			MemberID: member.ID, MemberName: member.Name, GroupID: member.GroupID,
-			GroupName: location.GroupName, Enabled: member.Enabled, Usage: domain.Usage{},
+	views := make([]domain.RuntimeView, 0, len(upstreams))
+	for _, upstream := range upstreams {
+		groups := locations[upstream.ID]
+		view := domain.RuntimeView{UpstreamID: upstream.ID, UpstreamName: upstream.Name,
+			GroupIDs: make([]string, 0, len(groups)), GroupNames: make([]string, 0, len(groups)),
+			Enabled: upstream.Enabled, Usage: domain.Usage{}}
+		for _, group := range groups {
+			view.GroupIDs = append(view.GroupIDs, group.ID)
+			view.GroupNames = append(view.GroupNames, group.Name)
 		}
-		if state, ok := states[member.ID]; ok {
+		if state, ok := states[upstream.ID]; ok {
 			view.HasRecord = true
 			view.ConsecutiveFailures = state.ConsecutiveFailures
 			view.Usage = state.Usage

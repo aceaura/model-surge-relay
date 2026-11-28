@@ -1,4 +1,4 @@
-/// JSON object 编辑控件；空内容按空对象处理，适用于 Member.headers。
+/// JSON object 编辑控件；空内容按空对象处理，适用于 Upstream.headers。
 library;
 
 import 'dart:convert';

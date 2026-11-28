@@ -15,7 +15,7 @@ void main() {
         theme: buildAppTheme(),
         home: Scaffold(
           body: SummaryBand(
-            summary: '2 个模型组',
+            summary: '2 个组',
             stats: const [BandStat('启用', 2, tone: BandTone.success)],
             searchHint: '搜索公开名或备注',
             clickableStats: true,

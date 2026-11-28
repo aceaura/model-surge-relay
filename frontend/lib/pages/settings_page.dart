@@ -152,7 +152,7 @@ class _SettingsPageState extends State<SettingsPage> {
       if (!mounted) return;
       _baseline = draft;
       _dirty = false;
-      setState(() => _probeResult = '连接成功，已读取 ${groups.length} 个模型组；新连接已生效');
+      setState(() => _probeResult = '连接成功，已读取 ${groups.length} 个组；新连接已生效');
     } catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {

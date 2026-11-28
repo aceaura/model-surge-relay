@@ -20,7 +20,7 @@ type Adapter interface {
 	ParseRequest(raw []byte) (model string, stream bool, err error)
 	RewriteModel(raw []byte, nativeModel string) ([]byte, error)
 	Endpoint(baseURL string) (string, error)
-	ApplyAuth(header http.Header, member domain.Member) error
+	ApplyAuth(header http.Header, upstream domain.Upstream) error
 	WriteError(w http.ResponseWriter, status int, code, message string)
 	UsageFromJSON(raw []byte) domain.Usage
 	NewStreamObserver() StreamObserver
@@ -104,7 +104,7 @@ func (a adapter) Endpoint(baseURL string) (string, error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	u, err := url.Parse(baseURL)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("invalid member base URL")
+		return "", errors.New("invalid upstream base URL")
 	}
 	if strings.HasSuffix(u.Path, "/v1") {
 		return baseURL + "/" + a.resource, nil

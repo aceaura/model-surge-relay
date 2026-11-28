@@ -24,16 +24,22 @@ type fixture struct {
 
 type dryResponse struct {
 	Candidates []struct {
-		ID          string          `json:"id"`
-		Name        string          `json:"name"`
-		NativeModel string          `json:"native_model"`
-		Protocol    domain.Protocol `json:"protocol"`
-		Position    int             `json:"position"`
+		ID               string          `json:"id"`
+		Name             string          `json:"name"`
+		NativeModel      string          `json:"native_model"`
+		Protocol         domain.Protocol `json:"protocol"`
+		Position         int             `json:"position"`
+		GroupID          string          `json:"group_id"`
+		GroupName        string          `json:"group_name"`
+		GroupPosition    int             `json:"group_position"`
+		UpstreamPosition int             `json:"upstream_position"`
 	} `json:"candidates"`
 	Excluded []struct {
-		MemberID string `json:"member_id"`
-		Name     string `json:"name"`
-		Reason   string `json:"reason"`
+		UpstreamID string `json:"upstream_id"`
+		Name       string `json:"name"`
+		GroupID    string `json:"group_id"`
+		GroupName  string `json:"group_name"`
+		Reason     string `json:"reason"`
 	} `json:"excluded"`
 }
 
@@ -73,10 +79,16 @@ func decodeBody[T any](t *testing.T, recorder *httptest.ResponseRecorder) T {
 	return out
 }
 
-func TestGroupCRUDContractAndAuthentication(t *testing.T) {
+func upstreamDraft(name string, protocol domain.Protocol) domain.UpstreamInput {
+	return domain.UpstreamInput{Name: name, Protocol: protocol, BaseURL: "https://upstream.invalid/prefix", NativeModel: "native-" + name, Headers: map[string]string{}, Enabled: true}
+}
+
+func stringKey(value string) *string { return &value }
+
+func TestEntityCRUDContractsAndAuthentication(t *testing.T) {
 	f := newFixture(t)
-	if got := f.request(t, http.MethodGet, "/admin/groups", nil); got.Code != 200 || got.Body.String() != "{\"groups\":[]}\n" {
-		t.Fatalf("empty groups = %d %s", got.Code, got.Body.String())
+	if got := f.request(t, http.MethodGet, "/admin/upstreams", nil); got.Code != 200 || got.Body.String() != "{\"upstreams\":[]}\n" {
+		t.Fatalf("empty upstreams = %d %s", got.Code, got.Body.String())
 	}
 	unauthorized := httptest.NewRequest(http.MethodGet, "/admin/groups", nil)
 	unauthorized.Header.Set("Authorization", "Bearer wrong")
@@ -85,174 +97,178 @@ func TestGroupCRUDContractAndAuthentication(t *testing.T) {
 	if recorder.Code != 401 || !strings.Contains(recorder.Body.String(), `"retryable":false`) {
 		t.Fatalf("unauthorized = %d %s", recorder.Code, recorder.Body.String())
 	}
-	created := f.request(t, http.MethodPost, "/admin/groups", map[string]any{"name": "public.model", "note": "note", "enabled": true})
-	if created.Code != 201 {
-		t.Fatalf("create = %d %s", created.Code, created.Body.String())
+	createdGroup := f.request(t, http.MethodPost, "/admin/groups", map[string]any{"name": "内部 / 主备池", "note": "note", "enabled": true})
+	if createdGroup.Code != 201 {
+		t.Fatalf("create internal group = %d %s", createdGroup.Code, createdGroup.Body.String())
 	}
-	group := decodeBody[domain.Group](t, created)
-	if got := f.request(t, http.MethodGet, "/admin/groups/"+group.ID, nil); got.Code != 200 {
-		t.Fatalf("get = %d %s", got.Code, got.Body.String())
+	group := decodeBody[domain.Group](t, createdGroup)
+	createdDownstream := f.request(t, http.MethodPost, "/admin/downstreams", map[string]any{"name": "public.model", "note": "note", "enabled": true})
+	if createdDownstream.Code != 201 {
+		t.Fatalf("create downstream = %d %s", createdDownstream.Code, createdDownstream.Body.String())
 	}
-	updated := f.request(t, http.MethodPut, "/admin/groups/"+group.ID, group)
-	if updated.Code != 200 {
-		t.Fatalf("put = %d %s", updated.Code, updated.Body.String())
+	downstream := decodeBody[domain.Downstream](t, createdDownstream)
+	if got := f.request(t, http.MethodPost, "/admin/downstreams", map[string]any{"name": "bad name", "enabled": true}); got.Code != 400 {
+		t.Fatalf("invalid public name = %d %s", got.Code, got.Body.String())
 	}
-	group.Note = "changed"
 	group.Enabled = false
-	updated = f.request(t, http.MethodPut, "/admin/groups/"+group.ID, group)
-	if updated.Code != 200 || decodeBody[domain.Group](t, updated).Enabled {
-		t.Fatalf("update = %d %s", updated.Code, updated.Body.String())
+	if got := f.request(t, http.MethodPut, "/admin/groups/"+group.ID, group); got.Code != 200 || decodeBody[domain.Group](t, got).Enabled {
+		t.Fatalf("update group = %d %s", got.Code, got.Body.String())
 	}
-	if got := f.request(t, http.MethodDelete, "/admin/groups/"+group.ID, nil); got.Code != 204 {
-		t.Fatalf("delete = %d %s", got.Code, got.Body.String())
+	downstream.Enabled = false
+	if got := f.request(t, http.MethodPut, "/admin/downstreams/"+downstream.ID, downstream); got.Code != 200 || decodeBody[domain.Downstream](t, got).Enabled {
+		t.Fatalf("update downstream = %d %s", got.Code, got.Body.String())
 	}
-	if got := f.request(t, http.MethodGet, "/admin/groups/"+group.ID, nil); got.Code != 404 || !strings.Contains(got.Body.String(), `"error"`) {
-		t.Fatalf("deleted get = %d %s", got.Code, got.Body.String())
+	for _, path := range []string{"/admin/groups/" + group.ID, "/admin/downstreams/" + downstream.ID} {
+		if got := f.request(t, http.MethodDelete, path, nil); got.Code != 204 {
+			t.Fatalf("delete %s = %d %s", path, got.Code, got.Body.String())
+		}
 	}
 }
 
-func memberDraft(name string, protocol domain.Protocol) domain.MemberInput {
-	return domain.MemberInput{Name: name, Protocol: protocol, BaseURL: "https://upstream.invalid/prefix", NativeModel: "native-" + name, Headers: map[string]string{}, Enabled: true}
-}
-
-func TestMemberContractKeyRetentionClearAndNoSecret(t *testing.T) {
+func TestUpstreamContractKeyRetentionClearParamsAndNoSecret(t *testing.T) {
 	f := newFixture(t)
-	group, err := f.store.CreateGroup(context.Background(), "model", "", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	secret := "member-super-secret"
-	first := memberDraft("first", domain.OpenAIChat)
-	first.APIKey = &secret
+	secret := "upstream-super-secret"
+	first := upstreamDraft("first", domain.OpenAIChat)
+	first.APIKey = stringKey(secret)
 	first.Defaults = map[string]any{"temperature": json.Number("0.2")}
 	first.Overrides = map[string]any{"top_p": json.Number("0.8")}
 	first.Strip = []string{"metadata.remove"}
-	second := memberDraft("second", domain.Anthropic)
-	created := f.request(t, http.MethodPut, "/admin/groups/"+group.ID+"/members", map[string]any{"members": []domain.MemberInput{first, second}})
-	if created.Code != 200 {
-		t.Fatalf("put members = %d %s", created.Code, created.Body.String())
+	created := f.request(t, http.MethodPost, "/admin/upstreams", first)
+	if created.Code != 201 || strings.Contains(created.Body.String(), secret) || strings.Contains(created.Body.String(), `"api_key":`) || strings.Contains(created.Body.String(), `"group_id"`) {
+		t.Fatalf("create upstream = %d %s", created.Code, created.Body.String())
 	}
-	if strings.Contains(created.Body.String(), secret) || strings.Contains(created.Body.String(), `"api_key":`) {
-		t.Fatalf("member response leaks key: %s", created.Body.String())
+	read := decodeBody[domain.UpstreamRead](t, created)
+	if !read.APIKeyConfigured || read.Defaults["temperature"] != 0.2 || read.Overrides["top_p"] != 0.8 || len(read.Strip) != 1 {
+		t.Fatalf("upstream read = %+v", read)
 	}
-	var list struct {
-		Members []domain.MemberRead `json:"members"`
-	}
-	list = decodeBody[struct {
-		Members []domain.MemberRead `json:"members"`
-	}](t, created)
-	if len(list.Members) != 2 || !list.Members[0].APIKeyConfigured || list.Members[1].APIKeyConfigured || list.Members[0].Position != 0 || list.Members[1].Position != 1 {
-		t.Fatalf("member read = %+v", list.Members)
-	}
-	if list.Members[0].Defaults["temperature"] != 0.2 || list.Members[0].Overrides["top_p"] != 0.8 || len(list.Members[0].Strip) != 1 || list.Members[0].Strip[0] != "metadata.remove" {
-		t.Fatalf("member parameters missing from read: %+v", list.Members[0])
-	}
-	if list.Members[1].Defaults == nil || list.Members[1].Overrides == nil || list.Members[1].Strip == nil {
-		t.Fatalf("absent member parameters were not empty objects/array: %+v", list.Members[1])
-	}
-	// Reorder and omit the existing key: it must be retained.
-	second.ID = list.Members[1].ID
-	first.ID = list.Members[0].ID
 	first.APIKey = nil
-	updated := f.request(t, http.MethodPut, "/admin/groups/"+group.ID+"/members", map[string]any{"members": []domain.MemberInput{second, first}})
+	updated := f.request(t, http.MethodPut, "/admin/upstreams/"+read.ID, first)
 	if updated.Code != 200 || strings.Contains(updated.Body.String(), secret) {
-		t.Fatalf("reorder = %d %s", updated.Code, updated.Body.String())
+		t.Fatalf("update = %d %s", updated.Code, updated.Body.String())
 	}
-	stored, _ := f.store.ListMembers(context.Background(), group.ID)
-	if stored[1].APIKey != secret || stored[0].Position != 0 || stored[1].Position != 1 {
-		t.Fatalf("key or position changed incorrectly: %+v", stored)
+	stored, _ := f.store.GetUpstream(context.Background(), read.ID)
+	if stored.APIKey != secret {
+		t.Fatal("omitted key was not retained")
 	}
-	empty := ""
-	first.APIKey = &empty
-	cleared := f.request(t, http.MethodPut, "/admin/groups/"+group.ID+"/members", map[string]any{"members": []domain.MemberInput{second, first}})
-	if cleared.Code != 200 {
-		t.Fatalf("clear = %d %s", cleared.Code, cleared.Body.String())
+	first.APIKey = stringKey("")
+	if got := f.request(t, http.MethodPut, "/admin/upstreams/"+read.ID, first); got.Code != 200 {
+		t.Fatalf("clear = %d %s", got.Code, got.Body.String())
 	}
-	stored, _ = f.store.ListMembers(context.Background(), group.ID)
-	if stored[1].APIKey != "" {
+	stored, _ = f.store.GetUpstream(context.Background(), read.ID)
+	if stored.APIKey != "" {
 		t.Fatal("explicit empty key did not clear")
 	}
-	bad := memberDraft("bad", domain.OpenAIChat)
+	bad := upstreamDraft("bad", domain.OpenAIChat)
 	bad.Headers = map[string]string{"X-API-KEY": "override"}
-	if got := f.request(t, http.MethodPut, "/admin/groups/"+group.ID+"/members", map[string]any{"members": []domain.MemberInput{bad}}); got.Code != 400 || !strings.Contains(got.Body.String(), "members[0].headers") {
+	if got := f.request(t, http.MethodPost, "/admin/upstreams", bad); got.Code != 400 || !strings.Contains(got.Body.String(), "headers") {
 		t.Fatalf("protected headers = %d %s", got.Code, got.Body.String())
 	}
-	bad = memberDraft("bad-strip", domain.OpenAIChat)
+	bad = upstreamDraft("bad-strip", domain.OpenAIChat)
 	bad.Strip = []string{"metadata..remove"}
-	if got := f.request(t, http.MethodPut, "/admin/groups/"+group.ID+"/members", map[string]any{"members": []domain.MemberInput{bad}}); got.Code != 400 || !strings.Contains(got.Body.String(), "members[0].strip") {
+	if got := f.request(t, http.MethodPost, "/admin/upstreams", bad); got.Code != 400 || !strings.Contains(got.Body.String(), "strip") {
 		t.Fatalf("invalid strip = %d %s", got.Code, got.Body.String())
 	}
+	if got := f.request(t, http.MethodDelete, "/admin/upstreams/"+read.ID, nil); got.Code != 204 {
+		t.Fatalf("delete = %d %s", got.Code, got.Body.String())
+	}
 }
 
-func TestDryRunUsesRouterAndHasNoRuntimeSideEffects(t *testing.T) {
+func TestNNBindingContractsAndDryRun(t *testing.T) {
 	f := newFixture(t)
-	group, _ := f.store.CreateGroup(context.Background(), "model", "", true)
-	candidate := memberDraft("candidate", domain.OpenAIChat)
-	cool := memberDraft("cool", domain.OpenAIChat)
-	tried := memberDraft("tried", domain.OpenAIChat)
-	disabled := memberDraft("disabled", domain.OpenAIChat)
-	disabled.Enabled = false
-	other := memberDraft("other", domain.Anthropic)
-	members, err := f.store.ReplaceMembers(context.Background(), group.ID, []domain.MemberInput{candidate, cool, tried, disabled, other})
-	if err != nil {
-		t.Fatal(err)
+	ctx := context.Background()
+	groupA, _ := f.store.CreateGroup(ctx, "group-a", "", true)
+	groupB, _ := f.store.CreateGroup(ctx, "group-b", "", true)
+	downstream, _ := f.store.CreateDownstream(ctx, "public", "", true)
+	one, _ := f.store.CreateUpstream(ctx, upstreamDraft("one", domain.OpenAIChat))
+	two, _ := f.store.CreateUpstream(ctx, upstreamDraft("two", domain.OpenAIChat))
+	other, _ := f.store.CreateUpstream(ctx, upstreamDraft("other", domain.Anthropic))
+	put := f.request(t, http.MethodPut, "/admin/groups/"+groupA.ID+"/upstreams", map[string]any{"bindings": []domain.GroupUpstreamBindingInput{
+		{UpstreamID: two.ID, Enabled: true}, {UpstreamID: one.ID, Enabled: true}, {UpstreamID: other.ID, Enabled: true},
+	}})
+	if put.Code != 200 || strings.Contains(put.Body.String(), `"api_key":`) || !strings.Contains(put.Body.String(), "base_url") {
+		t.Fatalf("put group bindings = %d %s", put.Code, put.Body.String())
 	}
-	if err := f.runtime.RecordFailure(context.Background(), members[1].ID, nil, true); err != nil {
-		t.Fatal(err)
+	var bindingBody struct {
+		Bindings []domain.GroupUpstreamBindingRead `json:"bindings"`
 	}
-	before, _ := f.runtime.States(context.Background())
-	response := f.request(t, http.MethodPost, "/admin/groups/"+group.ID+"/dry-run", map[string]any{"protocol": domain.OpenAIChat, "tried_ids": []string{members[2].ID}})
-	if response.Code != 200 {
-		t.Fatalf("dry run = %d %s", response.Code, response.Body.String())
+	bindingBody = decodeBody[struct {
+		Bindings []domain.GroupUpstreamBindingRead `json:"bindings"`
+	}](t, put)
+	if len(bindingBody.Bindings) != 3 || bindingBody.Bindings[0].UpstreamID != two.ID || bindingBody.Bindings[0].Position != 0 || bindingBody.Bindings[0].Upstream.NativeModel != "native-two" {
+		t.Fatalf("binding reads = %+v", bindingBody.Bindings)
 	}
-	body := decodeBody[dryResponse](t, response)
-	if len(body.Candidates) != 1 || body.Candidates[0].ID != members[0].ID || body.Candidates[0].NativeModel != "native-candidate" || len(body.Excluded) != 4 {
+	if got := f.request(t, http.MethodPut, "/admin/groups/"+groupB.ID+"/upstreams", map[string]any{"bindings": []domain.GroupUpstreamBindingInput{{UpstreamID: one.ID, Enabled: true}}}); got.Code != 200 {
+		t.Fatalf("shared upstream second group = %d %s", got.Code, got.Body.String())
+	}
+	if got := f.request(t, http.MethodPut, "/admin/downstreams/"+downstream.ID+"/groups", map[string]any{"bindings": []domain.DownstreamGroupBindingInput{
+		{GroupID: groupB.ID, Enabled: true}, {GroupID: groupA.ID, Enabled: true},
+	}}); got.Code != 200 {
+		t.Fatalf("put downstream groups = %d %s", got.Code, got.Body.String())
+	}
+	dry := f.request(t, http.MethodPost, "/admin/downstreams/"+downstream.ID+"/dry-run", map[string]any{"protocol": domain.OpenAIChat, "tried_ids": []string{one.ID}})
+	if dry.Code != 200 {
+		t.Fatalf("dry run = %d %s", dry.Code, dry.Body.String())
+	}
+	body := decodeBody[dryResponse](t, dry)
+	// one is shared but already_tried at its first occurrence in group-b; group-a
+	// then contributes two, while other is excluded by protocol.
+	if len(body.Candidates) != 1 || body.Candidates[0].ID != two.ID || body.Candidates[0].GroupID != groupA.ID || len(body.Excluded) != 2 {
 		t.Fatalf("dry run body = %+v", body)
 	}
-	if strings.Contains(response.Body.String(), "upstream.invalid") || strings.Contains(response.Body.String(), "api_key") {
-		t.Fatalf("dry run exposes endpoint/key: %s", response.Body.String())
+	if got := f.request(t, http.MethodDelete, "/admin/groups/"+groupA.ID, nil); got.Code != 204 {
+		t.Fatalf("delete group = %d %s", got.Code, got.Body.String())
 	}
-	after, _ := f.runtime.States(context.Background())
-	if len(after) != len(before) || !after[members[1].ID].UpdatedAt.Equal(before[members[1].ID].UpdatedAt) {
-		t.Fatalf("dry run changed runtime: before=%v after=%v", before, after)
+	for _, id := range []string{one.ID, two.ID, other.ID} {
+		if _, err := f.store.GetUpstream(ctx, id); err != nil {
+			t.Fatalf("group delete removed shared upstream %s: %v", id, err)
+		}
 	}
 }
 
-func TestRuntimeListAllAndHealthOnlyReset(t *testing.T) {
+func TestBindingValidationRollsBackAndRuntimeUsesUpstream(t *testing.T) {
 	f := newFixture(t)
-	group, _ := f.store.CreateGroup(context.Background(), "model", "", true)
-	one := memberDraft("one", domain.OpenAIChat)
-	two := memberDraft("two", domain.OpenAIChat)
-	two.Enabled = false
-	members, _ := f.store.ReplaceMembers(context.Background(), group.ID, []domain.MemberInput{one, two})
-	if err := f.runtime.RecordFailure(context.Background(), members[0].ID, nil, true); err != nil {
+	ctx := context.Background()
+	group, _ := f.store.CreateGroup(ctx, "group", "", true)
+	one, _ := f.store.CreateUpstream(ctx, upstreamDraft("one", domain.OpenAIChat))
+	two, _ := f.store.CreateUpstream(ctx, upstreamDraft("two", domain.OpenAIChat))
+	if _, err := f.store.ReplaceGroupUpstreams(ctx, group.ID, []domain.GroupUpstreamBindingInput{{UpstreamID: one.ID, Enabled: true}}); err != nil {
 		t.Fatal(err)
 	}
-	response := f.request(t, http.MethodGet, "/admin/runtime", nil)
-	if response.Code != 200 {
-		t.Fatalf("runtime = %d %s", response.Code, response.Body.String())
+	response := f.request(t, http.MethodPut, "/admin/groups/"+group.ID+"/upstreams", map[string]any{"bindings": []domain.GroupUpstreamBindingInput{
+		{UpstreamID: two.ID, Enabled: true}, {UpstreamID: two.ID, Enabled: false},
+	}})
+	if response.Code != 400 {
+		t.Fatalf("duplicate binding = %d %s", response.Code, response.Body.String())
 	}
+	bindings, _ := f.store.ListGroupUpstreams(ctx, group.ID)
+	if len(bindings) != 1 || bindings[0].UpstreamID != one.ID {
+		t.Fatalf("invalid replacement changed bindings: %+v", bindings)
+	}
+	if err := f.runtime.RecordFailure(ctx, one.ID, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	runtimeResponse := f.request(t, http.MethodGet, "/admin/runtime", nil)
 	var body struct {
 		Runtime []domain.RuntimeView `json:"runtime"`
 	}
 	body = decodeBody[struct {
 		Runtime []domain.RuntimeView `json:"runtime"`
-	}](t, response)
-	if len(body.Runtime) != 2 || !body.Runtime[0].HasRecord || !body.Runtime[0].Cooling || body.Runtime[1].HasRecord || body.Runtime[1].Enabled {
-		t.Fatalf("runtime views = %+v", body.Runtime)
+	}](t, runtimeResponse)
+	if len(body.Runtime) != 2 || body.Runtime[0].UpstreamID != one.ID || len(body.Runtime[0].GroupIDs) != 1 || !body.Runtime[0].Cooling {
+		t.Fatalf("runtime = %+v", body.Runtime)
 	}
-	if got := f.request(t, http.MethodDelete, "/admin/runtime/"+members[0].ID, nil); got.Code != 204 {
+	if got := f.request(t, http.MethodDelete, "/admin/runtime/"+one.ID, nil); got.Code != 204 {
 		t.Fatalf("reset = %d %s", got.Code, got.Body.String())
 	}
-	state, _ := f.runtime.States(context.Background())
-	if state[members[0].ID].ConsecutiveFailures != 0 || state[members[0].ID].CoolingUntil != nil || state[members[0].ID].Usage.RequestCount != 1 {
-		t.Fatalf("reset state = %+v", state[members[0].ID])
+	state, _ := f.runtime.States(ctx)
+	if state[one.ID].ConsecutiveFailures != 0 || state[one.ID].Usage.RequestCount != 1 {
+		t.Fatalf("reset state = %+v", state[one.ID])
 	}
 }
 
 func TestLegacyRoutesAreNotMounted(t *testing.T) {
 	f := newFixture(t)
-	for _, path := range []string{"/admin/collections", "/admin/user-models", "/admin/migrate-policies"} {
+	for _, path := range []string{"/admin/collections", "/admin/user-models", "/admin/migrate-policies", "/admin/groups/g1/members", "/admin/groups/g1/dry-run"} {
 		if got := f.request(t, http.MethodGet, path, nil); got.Code != 404 {
 			t.Errorf("%s = %d, want 404", path, got.Code)
 		}

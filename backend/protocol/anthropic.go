@@ -10,10 +10,10 @@ import (
 
 type anthropicAdapter struct{ adapter }
 
-func (a *anthropicAdapter) ApplyAuth(header http.Header, member domain.Member) error {
+func (a *anthropicAdapter) ApplyAuth(header http.Header, upstream domain.Upstream) error {
 	clearInboundAuth(header)
-	if member.APIKey != "" {
-		header.Set("x-api-key", member.APIKey)
+	if upstream.APIKey != "" {
+		header.Set("x-api-key", upstream.APIKey)
 	}
 	if header.Get("anthropic-version") == "" {
 		header.Set("anthropic-version", "2023-06-01")

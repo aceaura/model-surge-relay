@@ -61,16 +61,16 @@ func RetryableStatus(status int) bool {
 // Execute returns retryable statuses without committing them to the client.
 // Every other response is streamed as-is; once WriteHeader is called there is
 // deliberately no route back into the gateway retry loop.
-func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *http.Request, member domain.Member, raw []byte, stream bool) Result {
-	body, err := a.Adapter.RewriteModel(raw, member.NativeModel)
+func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *http.Request, upstream domain.Upstream, raw []byte, stream bool) Result {
+	body, err := a.Adapter.RewriteModel(raw, upstream.NativeModel)
 	if err != nil {
 		return Result{Err: errors.New("rewrite native model")}
 	}
-	body, err = ApplyParams(body, member.Defaults, member.Overrides, member.Strip)
+	body, err = ApplyParams(body, upstream.Defaults, upstream.Overrides, upstream.Strip)
 	if err != nil {
-		return Result{Err: errors.New("apply member parameters")}
+		return Result{Err: errors.New("apply upstream parameters")}
 	}
-	endpoint, err := a.Adapter.Endpoint(member.BaseURL)
+	endpoint, err := a.Adapter.Endpoint(upstream.BaseURL)
 	if err != nil {
 		return Result{Err: errors.New("build upstream endpoint")}
 	}
@@ -79,8 +79,8 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 		return Result{Err: errors.New("build upstream request")}
 	}
 	copyRequestHeaders(request.Header, inbound.Header)
-	applyMemberHeaders(request.Header, member.Headers)
-	if err := a.Adapter.ApplyAuth(request.Header, member); err != nil {
+	applyUpstreamHeaders(request.Header, upstream.Headers)
+	if err := a.Adapter.ApplyAuth(request.Header, upstream); err != nil {
 		return Result{Err: errors.New("apply upstream authentication")}
 	}
 	request.Host = ""
@@ -189,7 +189,7 @@ func copyRequestHeaders(destination, source http.Header) {
 	}
 }
 
-func applyMemberHeaders(destination http.Header, headers map[string]string) {
+func applyUpstreamHeaders(destination http.Header, headers map[string]string) {
 	for name, value := range headers {
 		lower := strings.ToLower(name)
 		if fixedHopHeaders[lower] || lower == "authorization" || lower == "x-api-key" ||

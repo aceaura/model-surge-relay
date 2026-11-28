@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -12,27 +13,48 @@ import (
 )
 
 type fixture struct {
-	store   *store.Store
-	manager *Manager
-	group   domain.Group
-	member  domain.Member
-	now     time.Time
+	store    *store.Store
+	manager  *Manager
+	group    domain.Group
+	upstream domain.Upstream
+	now      time.Time
+}
+
+func createUpstream(t *testing.T, st *store.Store, name string, enabled bool) domain.Upstream {
+	t.Helper()
+	upstream, err := st.CreateUpstream(context.Background(), domain.UpstreamInput{
+		Name: name, Protocol: domain.OpenAIChat, BaseURL: "https://example.test", NativeModel: "native",
+		Headers: map[string]string{}, Enabled: enabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return upstream
+}
+
+func bindUpstream(t *testing.T, st *store.Store, groupID, upstreamID string) {
+	t.Helper()
+	if _, err := st.ReplaceGroupUpstreams(context.Background(), groupID, []domain.GroupUpstreamBindingInput{{
+		UpstreamID: upstreamID, Enabled: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func newFixture(t *testing.T, threshold int) *fixture {
 	t.Helper()
 	st := testenv.Store(t)
-	group, err := st.CreateGroup(context.Background(), "model", "", true)
+	ctx := context.Background()
+	group, err := st.CreateGroup(ctx, "model", "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	members, err := st.ReplaceMembers(context.Background(), group.ID, []domain.MemberInput{{
-		Name: "member", Protocol: domain.OpenAIChat, BaseURL: "https://example.test", NativeModel: "native", Headers: map[string]string{}, Enabled: true,
-	}})
-	if err != nil {
-		t.Fatal(err)
+	upstream := createUpstream(t, st, "upstream", true)
+	bindUpstream(t, st, group.ID, upstream.ID)
+	f := &fixture{
+		store: st, group: group, upstream: upstream,
+		now: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 	}
-	f := &fixture{store: st, group: group, member: members[0], now: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
 	f.manager = New(st, threshold, time.Minute)
 	f.manager.Now = func() time.Time { return f.now }
 	return f
@@ -44,20 +66,20 @@ func (f *fixture) state(t *testing.T) domain.Runtime {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return states[f.member.ID]
+	return states[f.upstream.ID]
 }
 
 func TestFailureThresholdSuccessAndUsage(t *testing.T) {
 	f := newFixture(t, 2)
 	ctx := context.Background()
-	if err := f.manager.RecordFailure(ctx, f.member.ID, nil, false); err != nil {
+	if err := f.manager.RecordFailure(ctx, f.upstream.ID, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	state := f.state(t)
-	if state.ConsecutiveFailures != 1 || state.CoolingUntil != nil || state.Usage.RequestCount != 0 {
+	if state.UpstreamID != f.upstream.ID || state.ConsecutiveFailures != 1 || state.CoolingUntil != nil || state.Usage.RequestCount != 0 {
 		t.Fatalf("transport failure = %+v", state)
 	}
-	if err := f.manager.RecordFailure(ctx, f.member.ID, nil, true); err != nil {
+	if err := f.manager.RecordFailure(ctx, f.upstream.ID, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	state = f.state(t)
@@ -65,14 +87,14 @@ func TestFailureThresholdSuccessAndUsage(t *testing.T) {
 		t.Fatalf("threshold failure = %+v", state)
 	}
 	usage := domain.Usage{InputTokens: 10, OutputTokens: 5, CacheReadTokens: 2}
-	if err := f.manager.RecordSuccess(ctx, f.member.ID, usage); err != nil {
+	if err := f.manager.RecordSuccess(ctx, f.upstream.ID, usage); err != nil {
 		t.Fatal(err)
 	}
 	state = f.state(t)
 	if state.ConsecutiveFailures != 0 || state.CoolingUntil != nil || state.Usage.InputTokens != 10 || state.Usage.OutputTokens != 5 || state.Usage.CacheReadTokens != 2 || state.Usage.RequestCount != 2 {
 		t.Fatalf("success = %+v", state)
 	}
-	if err := f.manager.ResetHealth(ctx, f.member.ID); err != nil {
+	if err := f.manager.ResetHealth(ctx, f.upstream.ID); err != nil {
 		t.Fatal(err)
 	}
 	state = f.state(t)
@@ -85,14 +107,14 @@ func TestRetryAfterBoundsAndExistingLaterCooldown(t *testing.T) {
 	f := newFixture(t, 100)
 	ctx := context.Background()
 	valid := f.now.Add(30 * time.Second)
-	if err := f.manager.RecordFailure(ctx, f.member.ID, &valid, true); err != nil {
+	if err := f.manager.RecordFailure(ctx, f.upstream.ID, &valid, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.state(t).CoolingUntil; got == nil || !got.Equal(valid) {
 		t.Fatalf("explicit retry after = %v", got)
 	}
 	earlier := f.now.Add(10 * time.Second)
-	if err := f.manager.RecordFailure(ctx, f.member.ID, &earlier, true); err != nil {
+	if err := f.manager.RecordFailure(ctx, f.upstream.ID, &earlier, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.state(t).CoolingUntil; got == nil || !got.Equal(valid) {
@@ -101,10 +123,10 @@ func TestRetryAfterBoundsAndExistingLaterCooldown(t *testing.T) {
 	past := f.now.Add(-time.Second)
 	tooLate := f.now.Add(24*time.Hour + time.Second)
 	for _, candidate := range []*time.Time{&past, &tooLate} {
-		if err := f.manager.RecordSuccess(ctx, f.member.ID, domain.Usage{}); err != nil {
+		if err := f.manager.RecordSuccess(ctx, f.upstream.ID, domain.Usage{}); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.manager.RecordFailure(ctx, f.member.ID, candidate, true); err != nil {
+		if err := f.manager.RecordFailure(ctx, f.upstream.ID, candidate, true); err != nil {
 			t.Fatal(err)
 		}
 		if got := f.state(t).CoolingUntil; got != nil {
@@ -112,7 +134,7 @@ func TestRetryAfterBoundsAndExistingLaterCooldown(t *testing.T) {
 		}
 	}
 	boundary := f.now.Add(24 * time.Hour)
-	if err := f.manager.RecordFailure(ctx, f.member.ID, &boundary, true); err != nil {
+	if err := f.manager.RecordFailure(ctx, f.upstream.ID, &boundary, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.state(t).CoolingUntil; got == nil || !got.Equal(boundary) {
@@ -124,7 +146,7 @@ func TestThresholdZeroDisablesHeuristicButNotExplicitReset(t *testing.T) {
 	f := newFixture(t, 0)
 	ctx := context.Background()
 	for i := 0; i < 5; i++ {
-		if err := f.manager.RecordFailure(ctx, f.member.ID, nil, true); err != nil {
+		if err := f.manager.RecordFailure(ctx, f.upstream.ID, nil, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -132,7 +154,7 @@ func TestThresholdZeroDisablesHeuristicButNotExplicitReset(t *testing.T) {
 		t.Fatal("heuristic cooling should be disabled")
 	}
 	until := f.now.Add(time.Second)
-	if err := f.manager.RecordFailure(ctx, f.member.ID, &until, true); err != nil {
+	if err := f.manager.RecordFailure(ctx, f.upstream.ID, &until, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.state(t).CoolingUntil; got == nil || !got.Equal(until) {
@@ -143,10 +165,10 @@ func TestThresholdZeroDisablesHeuristicButNotExplicitReset(t *testing.T) {
 func TestFinalResponseCountsWithoutClearingFailure(t *testing.T) {
 	f := newFixture(t, 5)
 	ctx := context.Background()
-	if err := f.manager.RecordFailure(ctx, f.member.ID, nil, false); err != nil {
+	if err := f.manager.RecordFailure(ctx, f.upstream.ID, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.manager.RecordFinal(ctx, f.member.ID, domain.Usage{InputTokens: 2}); err != nil {
+	if err := f.manager.RecordFinal(ctx, f.upstream.ID, domain.Usage{InputTokens: 2}); err != nil {
 		t.Fatal(err)
 	}
 	state := f.state(t)
@@ -159,18 +181,76 @@ func TestListIncludesDisabledAndNoRecordAndResetUnknown(t *testing.T) {
 	f := newFixture(t, 3)
 	ctx := context.Background()
 	views, err := f.manager.List(ctx)
-	if err != nil || len(views) != 1 || views[0].HasRecord || views[0].Usage.RequestCount != 0 || views[0].UpdatedAt != nil {
+	if err != nil || len(views) != 1 || views[0].UpstreamID != f.upstream.ID || views[0].HasRecord || views[0].Usage.RequestCount != 0 || views[0].UpdatedAt != nil {
 		t.Fatalf("empty views = %+v, %v", views, err)
 	}
-	if err := f.manager.ResetHealth(ctx, f.member.ID); err != nil {
+	if err := f.manager.ResetHealth(ctx, f.upstream.ID); err != nil {
 		t.Fatal(err)
 	}
-	views, _ = f.manager.List(ctx)
+	views, err = f.manager.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if views[0].HasRecord {
 		t.Fatal("reset invented a runtime row")
 	}
 	if err := f.manager.ResetHealth(ctx, "missing"); err == nil {
-		t.Fatal("unknown member reset accepted")
+		t.Fatal("unknown upstream reset accepted")
+	}
+
+	disabled := createUpstream(t, f.store, "disabled", false)
+	views, err = f.manager.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, view := range views {
+		if view.UpstreamID == disabled.ID {
+			found = true
+			if view.Enabled || view.HasRecord || view.GroupIDs == nil || view.GroupNames == nil {
+				t.Fatalf("disabled upstream view = %+v", view)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("disabled upstream missing from views: %+v", views)
+	}
+}
+
+func TestRuntimeViewIncludesEveryGroupForSharedUpstream(t *testing.T) {
+	f := newFixture(t, 3)
+	ctx := context.Background()
+	another, err := f.store.CreateGroup(ctx, "another", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindUpstream(t, f.store, another.ID, f.upstream.ID)
+	usage := domain.Usage{InputTokens: 7, OutputTokens: 11, CacheReadTokens: 13, RequestCount: 17}
+	if err := f.manager.AddUsage(ctx, f.upstream.ID, usage); err != nil {
+		t.Fatal(err)
+	}
+
+	views, err := f.manager.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var matches []domain.RuntimeView
+	for _, view := range views {
+		if view.UpstreamID == f.upstream.ID {
+			matches = append(matches, view)
+		}
+	}
+	if len(matches) != 1 {
+		t.Fatalf("shared upstream views = %+v, want one upstream-centric row", views)
+	}
+	view := matches[0]
+	if view.UpstreamName != f.upstream.Name || !view.HasRecord || view.Usage != usage {
+		t.Fatalf("shared runtime view = %+v", view)
+	}
+	wantIDs := []string{another.ID, f.group.ID}
+	wantNames := []string{"another", "model"}
+	if !reflect.DeepEqual(view.GroupIDs, wantIDs) || !reflect.DeepEqual(view.GroupNames, wantNames) {
+		t.Fatalf("groups = (%v, %v), want (%v, %v)", view.GroupIDs, view.GroupNames, wantIDs, wantNames)
 	}
 }
 
@@ -193,11 +273,11 @@ func TestConcurrentManagersFailureAndUsageDoNotLoseUpdates(t *testing.T) {
 			if i%2 == 1 {
 				manager = other
 			}
-			if err := manager.RecordFailure(ctx, f.member.ID, nil, true); err != nil {
+			if err := manager.RecordFailure(ctx, f.upstream.ID, nil, true); err != nil {
 				errs <- err
 			}
 			usage := domain.Usage{InputTokens: 2, OutputTokens: 3, CacheReadTokens: 4, RequestCount: 5}
-			if err := manager.AddUsage(ctx, f.member.ID, usage); err != nil {
+			if err := manager.AddUsage(ctx, f.upstream.ID, usage); err != nil {
 				errs <- err
 			}
 		}(i)
@@ -213,7 +293,7 @@ func TestConcurrentManagersFailureAndUsageDoNotLoseUpdates(t *testing.T) {
 	if state.ConsecutiveFailures != workers || state.Usage != want {
 		t.Fatalf("lost concurrent update: failures=%d usage=%+v, want failures=%d usage=%+v", state.ConsecutiveFailures, state.Usage, workers, want)
 	}
-	if err := f.manager.ResetHealth(ctx, f.member.ID); err != nil {
+	if err := f.manager.ResetHealth(ctx, f.upstream.ID); err != nil {
 		t.Fatal(err)
 	}
 	state = f.state(t)
@@ -241,7 +321,7 @@ func TestConcurrentSuccessAndFinalCounters(t *testing.T) {
 			if i%2 == 1 {
 				manager = other
 			}
-			if err := manager.RecordSuccess(ctx, f.member.ID, domain.Usage{InputTokens: 1}); err != nil {
+			if err := manager.RecordSuccess(ctx, f.upstream.ID, domain.Usage{InputTokens: 1}); err != nil {
 				errs <- err
 			}
 		}(i)
@@ -252,7 +332,7 @@ func TestConcurrentSuccessAndFinalCounters(t *testing.T) {
 			if i%2 == 1 {
 				manager = f.manager
 			}
-			if err := manager.RecordFinal(ctx, f.member.ID, domain.Usage{OutputTokens: 2}); err != nil {
+			if err := manager.RecordFinal(ctx, f.upstream.ID, domain.Usage{OutputTokens: 2}); err != nil {
 				errs <- err
 			}
 		}(i)

@@ -20,7 +20,7 @@ func (l SlogLogger) GatewayRequest(entry gateway.LogEntry) {
 		"request_id", entry.RequestID,
 		"model", entry.Model,
 		"protocol", entry.Protocol,
-		"member_id", entry.MemberID,
+		"upstream_id", entry.UpstreamID,
 		"attempts", entry.Attempts,
 		"status", entry.Status,
 		"duration_ms", entry.Duration.Milliseconds(),

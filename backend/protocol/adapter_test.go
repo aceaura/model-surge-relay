@@ -55,25 +55,25 @@ func TestParseRejectsInvalidModelAndStreamWithoutEchoingBody(t *testing.T) {
 }
 
 func TestAuthenticationIsProtocolNativeAndProtected(t *testing.T) {
-	member := domain.Member{APIKey: "member-secret", Headers: map[string]string{"Authorization": "attacker", "X-Api-Key": "attacker"}}
+	upstream := domain.Upstream{APIKey: "upstream-secret", Headers: map[string]string{"Authorization": "attacker", "X-Api-Key": "attacker"}}
 	for _, p := range domain.Protocols() {
 		h := http.Header{"Authorization": {"Bearer client-secret"}, "X-Api-Key": {"client-secret"}}
 		if p == domain.Anthropic {
 			h.Set("anthropic-version", "custom-version")
 		}
-		if err := For(p).ApplyAuth(h, member); err != nil {
+		if err := For(p).ApplyAuth(h, upstream); err != nil {
 			t.Fatal(err)
 		}
 		if p == domain.Anthropic {
-			if h.Get("x-api-key") != "member-secret" || h.Get("Authorization") != "" || h.Get("anthropic-version") != "custom-version" {
+			if h.Get("x-api-key") != "upstream-secret" || h.Get("Authorization") != "" || h.Get("anthropic-version") != "custom-version" {
 				t.Fatalf("anthropic headers = %v", h)
 			}
-		} else if h.Get("Authorization") != "Bearer member-secret" || h.Get("x-api-key") != "" {
+		} else if h.Get("Authorization") != "Bearer upstream-secret" || h.Get("x-api-key") != "" {
 			t.Fatalf("OpenAI headers = %v", h)
 		}
 	}
 	h := http.Header{}
-	_ = For(domain.Anthropic).ApplyAuth(h, domain.Member{})
+	_ = For(domain.Anthropic).ApplyAuth(h, domain.Upstream{})
 	if h.Get("x-api-key") != "" || h.Get("anthropic-version") == "" {
 		t.Fatalf("unauthenticated Anthropic defaults missing: %v", h)
 	}

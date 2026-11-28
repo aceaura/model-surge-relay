@@ -32,7 +32,7 @@ class _RuntimePageState extends State<RuntimePage> {
   bool _refreshing = false;
   final _resetting = <String>{};
   String _groupFilter = 'all';
-  String _memberFilter = 'all';
+  String _upstreamFilter = 'all';
   String _statusFilter = 'all';
 
   @override
@@ -64,8 +64,8 @@ class _RuntimePageState extends State<RuntimePage> {
     final seed = widget.seed?.value;
     if (seed == null) return;
     void apply() {
-      _groupFilter = seed.groupId;
-      _memberFilter = seed.memberId;
+      _groupFilter = 'all';
+      _upstreamFilter = seed.upstreamId;
       _statusFilter = 'all';
     }
 
@@ -96,20 +96,22 @@ class _RuntimePageState extends State<RuntimePage> {
   Future<void> _reset(RuntimeState state) async {
     final confirmed = await confirm(
       context,
-      title: '重置 ${state.memberName} 的健康状态？',
-      message: '将清除冷却与连续失败计数，使 Member 立即重新参与路由；累计 tokens 与请求数会保留。',
+      title: '重置 ${state.upstreamName} 的健康状态？',
+      message: '将清除冷却与连续失败计数，使 Upstream 立即重新参与路由；累计 tokens 与请求数会保留。',
       confirmLabel: '重置健康状态',
     );
     if (!confirmed) return;
-    setState(() => _resetting.add(state.memberId));
+    setState(() => _resetting.add(state.upstreamId));
     try {
-      await widget.client.resetRuntime(state.memberId);
+      await widget.client.resetRuntime(state.upstreamId);
       await _load();
-      if (mounted) showInfo(context, '${state.memberName} 的健康状态已重置，用量已保留');
+      if (mounted) {
+        showInfo(context, '${state.upstreamName} 的健康状态已重置，用量已保留');
+      }
     } catch (error) {
       if (mounted) showError(context, error);
     } finally {
-      if (mounted) setState(() => _resetting.remove(state.memberId));
+      if (mounted) setState(() => _resetting.remove(state.upstreamId));
     }
   }
 
@@ -122,8 +124,8 @@ class _RuntimePageState extends State<RuntimePage> {
 
   List<RuntimeState> get _visible {
     return (_states ?? const <RuntimeState>[]).where((state) {
-      return (_groupFilter == 'all' || state.groupId == _groupFilter) &&
-          (_memberFilter == 'all' || state.memberId == _memberFilter) &&
+      return (_groupFilter == 'all' || state.groupIds.contains(_groupFilter)) &&
+          (_upstreamFilter == 'all' || state.upstreamId == _upstreamFilter) &&
           (_statusFilter == 'all' || _statusOf(state) == _statusFilter);
     }).toList();
   }
@@ -156,7 +158,7 @@ class _RuntimePageState extends State<RuntimePage> {
       children: [
         PageHeader(
           title: '运行态',
-          subtitle: '按 Member 查看健康、冷却与累计用量',
+          subtitle: '按 Upstream 查看健康、冷却与累计用量',
           count: visible.length,
           trailing: [
             if (_refreshing)
@@ -204,9 +206,9 @@ class _RuntimePageState extends State<RuntimePage> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
             child: states.isEmpty
-                ? _empty('暂无可展示的 Member。请先在模型组中配置上游。')
+                ? _empty('暂无可展示的 Upstream。请先在上游管理中配置端点。')
                 : visible.isEmpty
-                ? _empty('没有符合当前过滤条件的 Member；全量统计不受影响。')
+                ? _empty('没有符合当前过滤条件的 Upstream；全量统计不受影响。')
                 : Container(
                     decoration: BoxDecoration(
                       color: context.tokens.surface,
@@ -229,11 +231,18 @@ class _RuntimePageState extends State<RuntimePage> {
 
   Widget _filters(List<RuntimeState> states) {
     final groups = <String, String>{};
-    final members = <String, String>{};
+    final upstreams = <String, String>{};
     for (final state in states) {
-      groups[state.groupId] = state.groupName;
-      if (_groupFilter == 'all' || state.groupId == _groupFilter) {
-        members[state.memberId] = state.memberName;
+      for (var index = 0; index < state.groupIds.length; index++) {
+        final id = state.groupIds[index];
+        if (id.isEmpty) continue;
+        final name = index < state.groupNames.length
+            ? state.groupNames[index]
+            : '';
+        groups[id] = name.isEmpty ? id : name;
+      }
+      if (_groupFilter == 'all' || state.groupIds.contains(_groupFilter)) {
+        upstreams[state.upstreamId] = state.upstreamName;
       }
     }
     String groupLabel(String id) {
@@ -241,12 +250,12 @@ class _RuntimePageState extends State<RuntimePage> {
       return groups[id] ?? '已移除 Group ($id)';
     }
 
-    String memberLabel(String id) {
-      if (id == 'all') return '全部 Member';
+    String upstreamLabel(String id) {
+      if (id == 'all') return '全部 Upstream';
       for (final state in states) {
-        if (state.memberId == id) return state.memberName;
+        if (state.upstreamId == id) return state.upstreamName;
       }
-      return '已移除 Member ($id)';
+      return '已移除 Upstream ($id)';
     }
 
     return Padding(
@@ -268,21 +277,21 @@ class _RuntimePageState extends State<RuntimePage> {
             ),
             onChanged: (value) => setState(() {
               _groupFilter = value ?? 'all';
-              _memberFilter = 'all';
+              _upstreamFilter = 'all';
             }),
           ),
           StyledDropdown(
-            key: const Key('runtime-member-filter'),
-            value: _memberFilter,
-            options: ['all', ...members.keys],
-            labelOf: memberLabel,
+            key: const Key('runtime-upstream-filter'),
+            value: _upstreamFilter,
+            options: ['all', ...upstreams.keys],
+            labelOf: upstreamLabel,
             fitContent: true,
             decoration: const InputDecoration(
-              labelText: 'Member',
+              labelText: 'Upstream',
               border: OutlineInputBorder(),
             ),
             onChanged: (value) =>
-                setState(() => _memberFilter = value ?? 'all'),
+                setState(() => _upstreamFilter = value ?? 'all'),
           ),
           StyledDropdown(
             key: const Key('runtime-status-filter'),
@@ -332,7 +341,7 @@ class _RuntimePageState extends State<RuntimePage> {
       columnSpacing: 22,
       horizontalMargin: 16,
       columns: const [
-        DataColumn(label: Text('Group / Member')),
+        DataColumn(label: Text('Group / Upstream')),
         DataColumn(label: Text('状态')),
         DataColumn(label: Text('冷却截止')),
         DataColumn(label: Text('连续失败'), numeric: true),
@@ -355,12 +364,14 @@ class _RuntimePageState extends State<RuntimePage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        state.groupName,
+                        state.groupNames.isEmpty
+                            ? '—'
+                            : state.groupNames.join('、'),
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 11, color: t.faint),
                       ),
                       Text(
-                        state.memberName,
+                        state.upstreamName,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12.5,
@@ -389,7 +400,7 @@ class _RuntimePageState extends State<RuntimePage> {
                 Text(state.updatedAt == null ? '—' : _stamp(state.updatedAt!)),
               ),
               DataCell(
-                _resetting.contains(state.memberId)
+                _resetting.contains(state.upstreamId)
                     ? const SizedBox(
                         width: 18,
                         height: 18,

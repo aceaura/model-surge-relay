@@ -16,8 +16,8 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/protocol"
 )
 
-func testMember(serverURL string) domain.Member {
-	return domain.Member{ID: "member", Name: "member", Protocol: domain.OpenAIChat, BaseURL: serverURL, APIKey: "member-secret", NativeModel: "native", Headers: map[string]string{"X-Member": "yes", "Authorization": "blocked"}, Enabled: true}
+func testUpstream(serverURL string) domain.Upstream {
+	return domain.Upstream{ID: "upstream", Name: "upstream", Protocol: domain.OpenAIChat, BaseURL: serverURL, APIKey: "upstream-secret", NativeModel: "native", Headers: map[string]string{"X-Upstream": "yes", "Authorization": "blocked"}, Enabled: true}
 }
 
 func inbound(raw string) *http.Request {
@@ -34,7 +34,7 @@ func inbound(raw string) *http.Request {
 func TestExecuteRewritesOnlyModelAndForwardsNativeResponse(t *testing.T) {
 	const responseBody = "{ \"id\" : \"ok\", \"usage\" : {\"prompt_tokens\":4,\"completion_tokens\":2,\"prompt_tokens_details\":{\"cached_tokens\":1}} }\n"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer member-secret" || r.Header.Get("X-Api-Key") != "" || r.Header.Get("X-Member") != "yes" || r.Header.Get("X-Client") != "kept" || r.Header.Get("X-Hop") != "" {
+		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer upstream-secret" || r.Header.Get("X-Api-Key") != "" || r.Header.Get("X-Upstream") != "yes" || r.Header.Get("X-Client") != "kept" || r.Header.Get("X-Hop") != "" {
 			t.Errorf("upstream request headers/path = %s %v", r.URL.Path, r.Header)
 		}
 		var body map[string]json.RawMessage
@@ -53,7 +53,7 @@ func TestExecuteRewritesOnlyModelAndForwardsNativeResponse(t *testing.T) {
 	}))
 	defer upstream.Close()
 	recorder := httptest.NewRecorder()
-	result := (Attempt{Client: NewClient(time.Second), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), recorder, inbound(`{"model":"public","unknown":{"kept":1}}`), testMember(upstream.URL), []byte(`{"model":"public","unknown":{"kept":1}}`), false)
+	result := (Attempt{Client: NewClient(time.Second), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), recorder, inbound(`{"model":"public","unknown":{"kept":1}}`), testUpstream(upstream.URL), []byte(`{"model":"public","unknown":{"kept":1}}`), false)
 	if result.Err != nil || !result.Committed || !result.Complete || result.Status != http.StatusCreated {
 		t.Fatalf("result = %+v", result)
 	}
@@ -73,7 +73,7 @@ func TestRetryableStatusDoesNotCommit(t *testing.T) {
 	}))
 	defer upstream.Close()
 	recorder := httptest.NewRecorder()
-	result := (Attempt{Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), recorder, inbound(`{"model":"public"}`), testMember(upstream.URL), []byte(`{"model":"public"}`), false)
+	result := (Attempt{Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), recorder, inbound(`{"model":"public"}`), testUpstream(upstream.URL), []byte(`{"model":"public"}`), false)
 	if result.Committed || result.Status != 429 || result.RetryAfter == nil || recorder.Body.Len() != 0 || recorder.Code != http.StatusOK {
 		t.Fatalf("retryable result = %+v, response = %d %q", result, recorder.Code, recorder.Body.String())
 	}
@@ -108,7 +108,7 @@ func TestStreamingFlushesBeforeUpstreamFinishes(t *testing.T) {
 	writer := &streamWriter{header: make(http.Header), chunk: make(chan string, 4)}
 	done := make(chan Result, 1)
 	go func() {
-		done <- (Attempt{Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), writer, inbound(`{"model":"public","stream":true}`), testMember(upstream.URL), []byte(`{"model":"public","stream":true}`), true)
+		done <- (Attempt{Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), writer, inbound(`{"model":"public","stream":true}`), testUpstream(upstream.URL), []byte(`{"model":"public","stream":true}`), true)
 	}()
 	<-firstSent
 	select {
@@ -142,7 +142,7 @@ func TestCancellationReachesUpstream(t *testing.T) {
 	defer cancel()
 	done := make(chan Result, 1)
 	go func() {
-		done <- (Attempt{Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat)}).Execute(ctx, httptest.NewRecorder(), inbound(`{"model":"public"}`), testMember(upstream.URL), []byte(`{"model":"public"}`), false)
+		done <- (Attempt{Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat)}).Execute(ctx, httptest.NewRecorder(), inbound(`{"model":"public"}`), testUpstream(upstream.URL), []byte(`{"model":"public"}`), false)
 	}()
 	<-started
 	cancel()
@@ -169,7 +169,7 @@ func TestClientWriteFailureIsCommittedAndKeepsObservedUsage(t *testing.T) {
 		_, _ = io.WriteString(w, "data: {\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":3}}\n\n")
 	}))
 	defer upstream.Close()
-	result := (Attempt{Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), failingWriter{header: make(http.Header)}, inbound(`{"model":"public","stream":true}`), testMember(upstream.URL), []byte(`{"model":"public","stream":true}`), true)
+	result := (Attempt{Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), failingWriter{header: make(http.Header)}, inbound(`{"model":"public","stream":true}`), testUpstream(upstream.URL), []byte(`{"model":"public","stream":true}`), true)
 	if !result.Committed || result.Complete || result.Usage.InputTokens != 9 || result.Usage.OutputTokens != 3 {
 		t.Fatalf("write failure result = %+v", result)
 	}
@@ -181,7 +181,7 @@ func TestTransportFailureDoesNotCommit(t *testing.T) {
 	server.Close()
 	var calls atomic.Int32
 	recorder := httptest.NewRecorder()
-	result := (Attempt{Client: NewClient(100 * time.Millisecond), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), recorder, inbound(`{"model":"public"}`), testMember(url), []byte(`{"model":"public"}`), false)
+	result := (Attempt{Client: NewClient(100 * time.Millisecond), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), recorder, inbound(`{"model":"public"}`), testUpstream(url), []byte(`{"model":"public"}`), false)
 	calls.Add(1)
 	if result.Err == nil || result.Committed || recorder.Body.Len() != 0 || calls.Load() != 1 {
 		t.Fatalf("transport result = %+v", result)

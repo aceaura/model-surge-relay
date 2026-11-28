@@ -89,15 +89,27 @@ func TestBackupAndReadSnapshotAllFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snapshot.Groups) != 1 || len(snapshot.Members) != 2 || len(snapshot.Runtime) != 2 {
+	if len(snapshot.Groups) != 1 || len(snapshot.Upstreams) != 2 || len(snapshot.GroupUpstreams) != 2 ||
+		len(snapshot.Downstreams) != 1 || len(snapshot.DownstreamGroups) != 1 || len(snapshot.Runtime) != 2 {
 		t.Fatalf("snapshot counts = %+v", snapshot)
 	}
-	if snapshot.Members[0].Position != 7 || snapshot.Members[1].Position != 19 || snapshot.Members[0].APIKey != "one-secret" || snapshot.Members[0].Headers["X-A"] != "first" {
-		t.Fatalf("snapshot did not retain positions, key or headers")
+	if snapshot.GroupUpstreams[0].Position != 7 || snapshot.GroupUpstreams[1].Position != 19 ||
+		snapshot.GroupUpstreams[0].GroupID != groupID || !snapshot.GroupUpstreams[0].Enabled || !snapshot.GroupUpstreams[1].Enabled ||
+		snapshot.Upstreams[0].APIKey != "one-secret" || snapshot.Upstreams[0].Headers["X-A"] != "first" {
+		t.Fatalf("snapshot did not retain binding positions, key or headers")
 	}
-	if snapshot.Members[0].Defaults == nil || snapshot.Members[0].Overrides == nil || snapshot.Members[0].Strip == nil ||
-		len(snapshot.Members[0].Defaults) != 0 || len(snapshot.Members[0].Overrides) != 0 || len(snapshot.Members[0].Strip) != 0 {
-		t.Fatalf("legacy SQLite parameters were not empty: %+v", snapshot.Members[0])
+	if snapshot.Upstreams[0].ID != memberOne || snapshot.Upstreams[1].ID != memberTwo ||
+		snapshot.Runtime[0].UpstreamID != memberOne || snapshot.Runtime[1].UpstreamID != memberTwo {
+		t.Fatal("member IDs were not preserved as upstream IDs")
+	}
+	if snapshot.Downstreams[0].ID != groupID || snapshot.Downstreams[0].Name != snapshot.Groups[0].Name ||
+		snapshot.DownstreamGroups[0].DownstreamID != groupID || snapshot.DownstreamGroups[0].GroupID != groupID ||
+		!snapshot.DownstreamGroups[0].Enabled || snapshot.DownstreamGroups[0].Position != 0 {
+		t.Fatal("legacy group was not converted to its downstream and binding")
+	}
+	if snapshot.Upstreams[0].Defaults == nil || snapshot.Upstreams[0].Overrides == nil || snapshot.Upstreams[0].Strip == nil ||
+		len(snapshot.Upstreams[0].Defaults) != 0 || len(snapshot.Upstreams[0].Overrides) != 0 || len(snapshot.Upstreams[0].Strip) != 0 {
+		t.Fatalf("legacy SQLite parameters were not empty: %+v", snapshot.Upstreams[0])
 	}
 	if snapshot.Runtime[0].CoolingUntil == nil || snapshot.Runtime[1].CoolingUntil != nil {
 		t.Fatal("cooling nullability changed")
@@ -167,26 +179,42 @@ func TestMigrateAllFieldsSumsAndIdempotence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.GroupsInserted != 1 || result.MembersInserted != 2 || result.RuntimeInserted != 2 || result.Modified != 0 {
+	if result.GroupsInserted != 1 || result.UpstreamsInserted != 2 || result.DownstreamsInserted != 1 ||
+		result.GroupUpstreamsInserted != 2 || result.DownstreamGroupsInserted != 1 || result.RuntimeInserted != 2 || result.Modified != 0 {
 		t.Fatalf("insert result = %+v", result)
 	}
 	group, err := target.GetGroup(ctx, groupID)
 	if err != nil || group.Name != "public.model" || group.Note != "note with unicode 世界" || group.CreatedAt.Nanosecond() != 123456000 {
 		t.Fatalf("group migration = %+v, %v", group, err)
 	}
-	first, err := target.GetMember(ctx, memberOne)
-	if err != nil || first.APIKey != "one-secret" || first.Position != 7 || first.BaseURL != "https://one.example/prefix/" || first.Headers["X-Z"] != "last" {
-		t.Fatalf("member migration lost fields: %+v, %v", first, err)
+	first, err := target.GetUpstream(ctx, memberOne)
+	if err != nil || first.APIKey != "one-secret" || first.BaseURL != "https://one.example/prefix/" || first.Headers["X-Z"] != "last" {
+		t.Fatalf("upstream migration lost fields: %+v, %v", first, err)
 	}
 	if first.Defaults == nil || first.Overrides == nil || first.Strip == nil || len(first.Defaults) != 0 || len(first.Overrides) != 0 || len(first.Strip) != 0 {
 		t.Fatalf("legacy SQLite migration did not default parameters: %+v", first)
 	}
-	second, _ := target.GetMember(ctx, memberTwo)
-	if second.Position != 19 || second.Enabled {
-		t.Fatalf("non-contiguous position or enabled changed: %+v", second)
+	second, _ := target.GetUpstream(ctx, memberTwo)
+	if second.Enabled {
+		t.Fatalf("upstream enabled changed: %+v", second)
+	}
+	bindings, err := target.ListGroupUpstreams(ctx, groupID)
+	if err != nil || len(bindings) != 2 || bindings[0].Position != 7 || bindings[0].UpstreamID != memberOne ||
+		bindings[1].Position != 19 || bindings[1].UpstreamID != memberTwo || !bindings[0].Enabled || !bindings[1].Enabled {
+		t.Fatalf("group upstream bindings changed: %+v, %v", bindings, err)
+	}
+	downstream, err := target.GetDownstream(ctx, groupID)
+	if err != nil || downstream.Name != group.Name || downstream.Note != group.Note || downstream.Enabled != group.Enabled ||
+		!downstream.CreatedAt.Equal(group.CreatedAt) || !downstream.UpdatedAt.Equal(group.UpdatedAt) {
+		t.Fatalf("downstream does not mirror legacy group: %+v, %v", downstream, err)
+	}
+	downstreamGroups, err := target.ListDownstreamGroups(ctx, groupID)
+	if err != nil || len(downstreamGroups) != 1 || downstreamGroups[0].GroupID != groupID ||
+		!downstreamGroups[0].Enabled || downstreamGroups[0].Position != 0 {
+		t.Fatalf("downstream group binding changed: %+v, %v", downstreamGroups, err)
 	}
 	var input, output, cacheRead, requests int64
-	if err := target.Pool().QueryRow(ctx, `SELECT SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(request_count) FROM member_runtime`).Scan(&input, &output, &cacheRead, &requests); err != nil {
+	if err := target.Pool().QueryRow(ctx, `SELECT SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(request_count) FROM upstream_runtime`).Scan(&input, &output, &cacheRead, &requests); err != nil {
 		t.Fatal(err)
 	}
 	if input != 110 || output != 220 || cacheRead != 330 || requests != 440 {
@@ -196,7 +224,10 @@ func TestMigrateAllFieldsSumsAndIdempotence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.GroupsInserted != 0 || result.MembersInserted != 0 || result.RuntimeInserted != 0 || result.GroupsSkipped != 1 || result.MembersSkipped != 2 || result.RuntimeSkipped != 2 || result.Modified != 0 {
+	if result.GroupsInserted != 0 || result.UpstreamsInserted != 0 || result.DownstreamsInserted != 0 ||
+		result.GroupUpstreamsInserted != 0 || result.DownstreamGroupsInserted != 0 || result.RuntimeInserted != 0 ||
+		result.GroupsSkipped != 1 || result.UpstreamsSkipped != 2 || result.DownstreamsSkipped != 1 ||
+		result.GroupUpstreamsSkipped != 2 || result.DownstreamGroupsSkipped != 1 || result.RuntimeSkipped != 2 || result.Modified != 0 {
 		t.Fatalf("idempotent result = %+v", result)
 	}
 }
@@ -218,7 +249,7 @@ func TestMigrateExtendedMemberParamsAndComparison(t *testing.T) {
 	if _, err := Migrate(ctx, path, testenv.DSN(t)); err != nil {
 		t.Fatal(err)
 	}
-	member, err := target.GetMember(ctx, memberOne)
+	member, err := target.GetUpstream(ctx, memberOne)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +258,7 @@ func TestMigrateExtendedMemberParamsAndComparison(t *testing.T) {
 		t.Fatalf("extended SQLite parameters changed during migration: %+v", member)
 	}
 	result, err := Migrate(ctx, path, testenv.DSN(t))
-	if err != nil || result.MembersSkipped != 2 || result.MembersInserted != 0 {
+	if err != nil || result.UpstreamsSkipped != 2 || result.UpstreamsInserted != 0 {
 		t.Fatalf("extended migration was not idempotent: %+v, %v", result, err)
 	}
 	if _, err := db.Exec(`UPDATE members SET overrides = '{"changed":true}' WHERE id = ?`, memberOne); err != nil {
@@ -252,7 +283,7 @@ func TestMigrateConflictAndExtraTargetRollBack(t *testing.T) {
 		if _, err := Migrate(context.Background(), path, testenv.DSN(t)); err == nil {
 			t.Fatal("conflicting member overwritten")
 		}
-		member, err := target.GetMember(context.Background(), memberOne)
+		member, err := target.GetUpstream(context.Background(), memberOne)
 		if err != nil || member.APIKey != "one-secret" {
 			t.Fatal("conflict changed PostgreSQL")
 		}
@@ -267,19 +298,19 @@ func TestMigrateConflictAndExtraTargetRollBack(t *testing.T) {
 		if _, err := target.Pool().Exec(ctx, `INSERT INTO groups VALUES ($1, $2, $3, $4, $5, $6)`, groupID, "public.model", "note with unicode 世界", true, created, updated); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := target.Pool().Exec(ctx, `INSERT INTO members
-			(id, group_id, name, protocol, base_url, api_key, native_model, headers_json, enabled, position, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12)`,
-			memberTwo, groupID, "second", "anthropic", "https://two.example", "target-newer", "native-two", `{}`, false, 19, created, updated); err != nil {
+		if _, err := target.Pool().Exec(ctx, `INSERT INTO upstreams
+			(id, name, protocol, base_url, api_key, native_model, headers_json, enabled, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10)`,
+			memberTwo, "second", "anthropic", "https://two.example", "target-newer", "native-two", `{}`, false, created, updated); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := Migrate(ctx, path, testenv.DSN(t)); err == nil {
 			t.Fatal("conflicting target member accepted")
 		}
-		if _, err := target.GetMember(ctx, memberOne); err == nil {
+		if _, err := target.GetUpstream(ctx, memberOne); err == nil {
 			t.Fatal("member inserted before a later conflict survived rollback")
 		}
-		member, err := target.GetMember(ctx, memberTwo)
+		member, err := target.GetUpstream(ctx, memberTwo)
 		if err != nil || member.APIKey != "target-newer" {
 			t.Fatal("conflict overwrote target member")
 		}

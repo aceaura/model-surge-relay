@@ -9,93 +9,130 @@ import 'package:msr_admin/pages/upstreams_page.dart';
 import 'package:msr_admin/ui/collapsible_section.dart';
 import 'package:msr_admin/ui/draft_guard.dart';
 import 'package:msr_admin/ui/form_page.dart';
-import 'package:msr_admin/ui/styled_dropdown.dart';
 
 import 'test_support.dart';
 
-class _Server {
-  _Server({
-    List<Map<String, dynamic>>? groups,
-    Map<String, List<Map<String, dynamic>>>? members,
-  }) : groups = groups ?? [groupJson()],
-       members =
-           members ??
-           {
-             'g1': [memberJson(id: 'm1', name: 'Alpha')],
-           };
+Map<String, dynamic> _upstreamJson({
+  required String id,
+  String? name,
+  String protocol = 'openai_chat',
+  String? baseUrl,
+  String? nativeModel,
+  bool apiKeyConfigured = true,
+  bool enabled = true,
+  Map<String, dynamic> headers = const {'X-Region': 'cn'},
+  Map<String, dynamic> defaults = const {},
+  Map<String, dynamic> overrides = const {},
+  List<String> strip = const [],
+}) => {
+  'id': id,
+  'name': name ?? id,
+  'protocol': protocol,
+  'base_url': baseUrl ?? 'https://$id.example.com',
+  'api_key_configured': apiKeyConfigured,
+  'native_model': nativeModel ?? 'native-$id',
+  'headers': headers,
+  'defaults': defaults,
+  'overrides': overrides,
+  'strip': strip,
+  'enabled': enabled,
+  'created_at': '2026-11-28T08:00:00Z',
+  'updated_at': '2026-11-28T09:00:00Z',
+};
 
-  List<Map<String, dynamic>> groups;
-  Map<String, List<Map<String, dynamic>>> members;
+class _Server {
+  _Server({List<Map<String, dynamic>>? upstreams})
+    : upstreams = upstreams ?? [_upstreamJson(id: 'm1', name: 'Alpha')];
+
+  List<Map<String, dynamic>> upstreams;
   final requests = <http.Request>[];
   bool failWrites = false;
   var _generated = 0;
 
   ApiClient client() => fakeClient(handle);
 
+  Map<String, dynamic> _saved(
+    String id,
+    Map<String, dynamic> write, {
+    Map<String, dynamic>? previous,
+  }) {
+    final apiKeyConfigured = write.containsKey('api_key')
+        ? (write['api_key'] as String).isNotEmpty
+        : previous?['api_key_configured'] == true;
+    return _upstreamJson(
+      id: id,
+      name: write['name'] as String,
+      protocol: write['protocol'] as String,
+      baseUrl: write['base_url'] as String,
+      nativeModel: write['native_model'] as String,
+      apiKeyConfigured: apiKeyConfigured,
+      enabled: write['enabled'] as bool,
+      headers: Map<String, dynamic>.from(write['headers'] as Map),
+      defaults: Map<String, dynamic>.from(write['defaults'] as Map),
+      overrides: Map<String, dynamic>.from(write['overrides'] as Map),
+      strip: List<String>.from(write['strip'] as List),
+    );
+  }
+
   Future<http.Response> handle(http.Request request) async {
     requests.add(request);
-    final segments = request.url.pathSegments;
-    if (request.method == 'GET' && request.url.path == '/admin/groups') {
-      return http.Response(jsonEncode({'groups': groups}), 200);
+    if (request.method == 'GET' && request.url.path == '/admin/upstreams') {
+      return http.Response(jsonEncode({'upstreams': upstreams}), 200);
     }
-    if (request.method == 'GET' && segments.last == 'members') {
-      return http.Response(
-        jsonEncode({'members': members[segments[2]] ?? const []}),
-        200,
-      );
+    if (request.method == 'POST' && request.url.path == '/admin/upstreams') {
+      if (failWrites) return _rejected();
+      final write = jsonDecode(request.body) as Map<String, dynamic>;
+      final saved = _saved('generated-${++_generated}', write);
+      upstreams = [...upstreams, saved];
+      return http.Response(jsonEncode(saved), 201);
     }
-    if (request.method == 'PUT' && segments.last == 'members') {
-      if (failWrites) {
-        return http.Response(
-          jsonEncode({
-            'error': {
-              'code': 'invalid_request',
-              'message': 'write rejected',
-              'retryable': false,
-            },
-          }),
-          400,
-        );
-      }
-      final groupId = segments[2];
-      final body = jsonDecode(request.body) as Map<String, dynamic>;
-      final writes = (body['members'] as List).cast<Map<String, dynamic>>();
-      final saved = <Map<String, dynamic>>[];
-      for (var index = 0; index < writes.length; index++) {
-        final write = writes[index];
-        final id = write['id'] as String? ?? 'generated-${++_generated}';
-        final previous = (members[groupId] ?? const [])
-            .where((member) => member['id'] == id)
-            .firstOrNull;
-        final apiKey = write.containsKey('api_key')
-            ? (write['api_key'] as String).isNotEmpty
-            : previous?['api_key_configured'] == true;
-        saved.add({
-          ...memberJson(
-            id: id,
-            groupId: groupId,
-            name: write['name'] as String,
-            protocol: write['protocol'] as String,
-            baseUrl: write['base_url'] as String,
-            nativeModel: write['native_model'] as String,
-            apiKeyConfigured: apiKey,
-            enabled: write['enabled'] as bool,
-            position: index,
-            defaults: Map<String, dynamic>.from(write['defaults'] as Map),
-            overrides: Map<String, dynamic>.from(write['overrides'] as Map),
-            strip: List<String>.from(write['strip'] as List),
-          ),
-          'headers': write['headers'],
-        });
-      }
-      members[groupId] = saved;
-      return http.Response(jsonEncode({'members': saved}), 200);
+    if (request.method == 'PUT' &&
+        request.url.pathSegments.length == 3 &&
+        request.url.pathSegments[0] == 'admin' &&
+        request.url.pathSegments[1] == 'upstreams') {
+      if (failWrites) return _rejected();
+      final id = request.url.pathSegments.last;
+      final write = jsonDecode(request.body) as Map<String, dynamic>;
+      final previous = upstreams
+          .where((upstream) => upstream['id'] == id)
+          .firstOrNull;
+      if (previous == null) return http.Response('{}', 404);
+      final saved = _saved(id, write, previous: previous);
+      upstreams = [
+        for (final upstream in upstreams)
+          if (upstream['id'] == id) saved else upstream,
+      ];
+      return http.Response(jsonEncode(saved), 200);
+    }
+    if (request.method == 'DELETE' &&
+        request.url.pathSegments.length == 3 &&
+        request.url.pathSegments[0] == 'admin' &&
+        request.url.pathSegments[1] == 'upstreams') {
+      if (failWrites) return _rejected();
+      final id = request.url.pathSegments.last;
+      upstreams = [
+        for (final upstream in upstreams)
+          if (upstream['id'] != id) upstream,
+      ];
+      return http.Response('', 204);
     }
     return http.Response('{}', 404);
   }
 
-  List<http.Request> get writes =>
-      requests.where((request) => request.method == 'PUT').toList();
+  http.Response _rejected() => http.Response(
+    jsonEncode({
+      'error': {
+        'code': 'invalid_request',
+        'message': 'write rejected',
+        'retryable': false,
+      },
+    }),
+    400,
+  );
+
+  List<http.Request> get writes => requests
+      .where((request) => request.method == 'POST' || request.method == 'PUT')
+      .toList();
 
   Map<String, dynamic> writeBody([int index = -1]) =>
       jsonDecode(writes[index < 0 ? writes.length + index : index].body)
@@ -152,26 +189,17 @@ Future<void> _expandSection(WidgetTester tester, String title) async {
 }
 
 void main() {
-  testWidgets('新建可任选 Group，一次整组 PUT 携带全部参数契约', (tester) async {
-    final server = _Server(
-      groups: [
-        groupJson(),
-        groupJson(id: 'g2', name: 'backup'),
-      ],
-      members: {
-        'g1': [memberJson(id: 'm1', name: 'Alpha')],
-        'g2': [memberJson(id: 'm2', groupId: 'g2', name: 'Beta')],
-      },
-    );
+  testWidgets('空列表无需 Group 即可新建，独立 POST 携带全部参数契约', (tester) async {
+    final server = _Server(upstreams: const []);
     await _pump(tester, server);
-    expect(find.text('Alpha'), findsOneWidget);
-    expect(find.text('Beta'), findsOneWidget);
+    expect(find.text('还没有上游，点击右上角新建完整端点。'), findsOneWidget);
+    expect(
+      server.requests.where((request) => request.url.path.contains('/groups')),
+      isEmpty,
+    );
 
     await _openCreate(tester);
-    await tester.tap(find.byKey(const Key('upstream-group-field')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('backup').last);
-    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('upstream-group-field')), findsNothing);
     await _fillRequired(tester, 'New endpoint');
     await _expandSection(tester, '自定义 headers');
     await _expandSection(tester, '附加参数');
@@ -199,13 +227,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(server.writes, hasLength(1));
-    expect(server.writes.single.url.path, '/admin/groups/g2/members');
-    final members = server.writeBody()['members'] as List;
-    expect(members, hasLength(2));
-    expect(members.first['id'], 'm2', reason: '原组成员与顺序必须保留');
-    final created = members.last as Map<String, dynamic>;
+    expect(server.writes.single.method, 'POST');
+    expect(server.writes.single.url.path, '/admin/upstreams');
+    final created = server.writeBody();
     expect(created['name'], 'New endpoint');
     expect(created.containsKey('id'), isFalse);
+    expect(created.containsKey('group_id'), isFalse);
     expect(created.containsKey('api_key'), isFalse);
     expect(created['headers'], {'X-Region': 'eu'});
     expect(created['defaults'], {'temperature': 0.2});
@@ -226,10 +253,8 @@ void main() {
     expect(find.text('自定义 headers'), findsOneWidget);
     expect(find.text('附加参数'), findsOneWidget);
     expect(find.text('清除配置'), findsOneWidget);
-    expect(
-      tester.getTopLeft(find.text('模型组')).dy,
-      tester.getTopLeft(find.text('协议')).dy,
-    );
+    expect(find.byKey(const Key('upstream-group-field')), findsNothing);
+    expect(find.text('模型组'), findsNothing);
 
     await _enter(
       tester,
@@ -255,32 +280,23 @@ void main() {
     );
   });
 
-  testWidgets('编辑禁用 Group 选择，整组保存保留其他成员且默认保留密钥', (tester) async {
+  testWidgets('编辑只 PUT 当前上游，完整保留参数且默认保留密钥', (tester) async {
     final server = _Server(
-      members: {
-        'g1': [
-          memberJson(
-            id: 'm1',
-            name: 'Alpha',
-            defaults: const {'temperature': 0.1},
-            overrides: const {'stream': false},
-            strip: const ['metadata.user_id'],
-          ),
-          memberJson(id: 'm2', name: 'Beta', position: 1),
-        ],
-      },
+      upstreams: [
+        _upstreamJson(
+          id: 'm1',
+          name: 'Alpha',
+          defaults: const {'temperature': 0.1},
+          overrides: const {'stream': false},
+          strip: const ['metadata.user_id'],
+        ),
+        _upstreamJson(id: 'm2', name: 'Beta'),
+      ],
     );
     await _pump(tester, server);
     await tester.tap(find.byTooltip('编辑上游').first);
     await tester.pumpAndSettle();
 
-    final groupDropdown = tester.widget<StyledDropdown>(
-      find.descendant(
-        of: find.byKey(const Key('upstream-group-field')),
-        matching: find.byType(StyledDropdown),
-      ),
-    );
-    expect(groupDropdown.enabled, isFalse);
     await _enter(
       tester,
       find.byKey(const Key('upstream-name-field')),
@@ -294,13 +310,17 @@ void main() {
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
 
-    final members = server.writeBody()['members'] as List;
-    expect(members.map((member) => member['id']), ['m1', 'm2']);
-    expect(members[0].containsKey('api_key'), isFalse);
-    expect(members[1].containsKey('api_key'), isFalse);
-    expect(members[0]['defaults'], {'temperature': 0.8});
-    expect(members[0]['overrides'], {'stream': false});
-    expect(members[0]['strip'], ['metadata.user_id']);
+    expect(server.writes, hasLength(1));
+    expect(server.writes.single.method, 'PUT');
+    expect(server.writes.single.url.path, '/admin/upstreams/m1');
+    final saved = server.writeBody();
+    expect(saved['id'], 'm1');
+    expect(saved.containsKey('group_id'), isFalse);
+    expect(saved.containsKey('api_key'), isFalse);
+    expect(saved['defaults'], {'temperature': 0.8});
+    expect(saved['overrides'], {'stream': false});
+    expect(saved['strip'], ['metadata.user_id']);
+    expect(server.upstreams[1]['name'], 'Beta');
     expect(find.text('Alpha changed'), findsOneWidget);
   });
 
@@ -336,26 +356,23 @@ void main() {
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
     expect(server.writes, hasLength(2));
+    expect(server.writes.every((request) => request.method == 'PUT'), isTrue);
     expect(find.byKey(const Key('upstream-name-field')), findsNothing);
     expect(find.text('Unsaved alpha'), findsOneWidget);
   });
 
-  testWidgets('拷贝创建可改 Group，不携带来源 id 或旧 API Key', (tester) async {
+  testWidgets('拷贝创建不携带来源 id、绑定或旧 API Key', (tester) async {
     final server = _Server(
-      groups: [
-        groupJson(),
-        groupJson(id: 'g2', name: 'backup'),
+      upstreams: [
+        _upstreamJson(id: 'm1', name: 'Alpha', apiKeyConfigured: true),
       ],
-      members: {
-        'g1': [memberJson(id: 'm1', name: 'Alpha', apiKeyConfigured: true)],
-        'g2': const [],
-      },
     );
     await _pump(tester, server);
     await tester.tap(find.byTooltip('拷贝创建'));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('upstream-clear-key')), findsNothing);
+    expect(find.byKey(const Key('upstream-group-field')), findsNothing);
     expect(
       tester
           .widget<TextField>(
@@ -368,37 +385,29 @@ void main() {
           .text,
       isEmpty,
     );
-    await tester.tap(find.byKey(const Key('upstream-group-field')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('backup').last);
-    await tester.pumpAndSettle();
     await tester.tap(find.text('创建'));
     await tester.pumpAndSettle();
 
-    expect(server.writes.single.url.path, '/admin/groups/g2/members');
-    final copied = (server.writeBody()['members'] as List).single;
+    expect(server.writes.single.method, 'POST');
+    expect(server.writes.single.url.path, '/admin/upstreams');
+    final copied = server.writeBody();
     expect(copied['name'], 'Alpha-copy');
     expect(copied.containsKey('id'), isFalse);
+    expect(copied.containsKey('group_id'), isFalse);
     expect(copied.containsKey('api_key'), isFalse);
     expect(copied['native_model'], 'native-m1');
+    expect(copied['headers'], {'X-Region': 'cn'});
   });
 
   testWidgets('密钥三态依次为保留、替换和显式清除', (tester) async {
     final server = _Server();
     await _pump(tester, server);
 
-    Future<void> saveEdit() async {
-      await tester.tap(find.byTooltip('编辑上游'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('保存'));
-      await tester.pumpAndSettle();
-    }
-
-    await saveEdit();
-    expect(
-      server.writeBody()['members'].single.containsKey('api_key'),
-      isFalse,
-    );
+    await tester.tap(find.byTooltip('编辑上游'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(server.writeBody().containsKey('api_key'), isFalse);
 
     await tester.tap(find.byTooltip('编辑上游'));
     await tester.pumpAndSettle();
@@ -409,10 +418,7 @@ void main() {
     );
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
-    expect(
-      server.writeBody()['members'].single['api_key'],
-      'replacement-secret',
-    );
+    expect(server.writeBody()['api_key'], 'replacement-secret');
 
     await tester.tap(find.byTooltip('编辑上游'));
     await tester.pumpAndSettle();
@@ -421,41 +427,44 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
-    expect(server.writeBody()['members'].single['api_key'], '');
+    expect(server.writeBody()['api_key'], '');
+    expect(server.upstreams.single['api_key_configured'], isFalse);
   });
 
-  testWidgets('启停与删除确认都使用所属 Group 整组 PUT，不发单行路由', (tester) async {
+  testWidgets('启停使用独立 PUT，删除提示绑定与运行态并使用独立 DELETE', (tester) async {
     RuntimeSeed? opened;
     final server = _Server(
-      members: {
-        'g1': [
-          memberJson(id: 'm1', name: 'Alpha'),
-          memberJson(id: 'm2', name: 'Beta', position: 1),
-        ],
-      },
+      upstreams: [
+        _upstreamJson(id: 'm1', name: 'Alpha'),
+        _upstreamJson(id: 'm2', name: 'Beta'),
+      ],
     );
     await _pump(tester, server, onOpenRuntime: (seed) => opened = seed);
 
     await tester.tap(find.byTooltip('查看运行态').first);
-    expect(opened?.groupId, 'g1');
-    expect(opened?.memberId, 'm1');
+    expect(opened?.upstreamId, 'm1');
 
-    await tester.tap(find.byKey(const Key('upstream-toggle-g1-m1')));
+    await tester.tap(find.byKey(const Key('upstream-toggle-m1')));
     await tester.pumpAndSettle();
-    var members = server.writeBody()['members'] as List;
-    expect(members.map((member) => member['id']), ['m1', 'm2']);
-    expect(members.first['enabled'], isFalse);
-    expect(members.first.containsKey('api_key'), isFalse);
+    expect(server.writes.single.method, 'PUT');
+    expect(server.writes.single.url.path, '/admin/upstreams/m1');
+    expect(server.writeBody()['id'], 'm1');
+    expect(server.writeBody()['enabled'], isFalse);
+    expect(server.writeBody().containsKey('api_key'), isFalse);
+    expect(server.upstreams[1]['name'], 'Beta');
 
     await tester.tap(find.byTooltip('删除上游').first);
     await tester.pumpAndSettle();
-    expect(find.textContaining('其他 Member 及其顺序保持不变'), findsOneWidget);
+    expect(find.textContaining('所有 N:N 组绑定和运行态'), findsOneWidget);
     await tester.tap(find.text('确认删除'));
     await tester.pumpAndSettle();
-    members = server.writeBody()['members'] as List;
-    expect(members.single['id'], 'm2');
+    final deletes = server.requests
+        .where((request) => request.method == 'DELETE')
+        .toList();
+    expect(deletes.single.url.path, '/admin/upstreams/m1');
+    expect(server.writes, hasLength(1));
     expect(
-      server.requests.where((request) => request.method == 'DELETE'),
+      server.requests.where((request) => request.url.path.contains('/groups')),
       isEmpty,
     );
     expect(find.text('Alpha'), findsNothing);
@@ -464,41 +473,33 @@ void main() {
 
   testWidgets('多关键字、协议与启停过滤取交集，统计保持全量', (tester) async {
     final server = _Server(
-      groups: [
-        groupJson(),
-        groupJson(id: 'g2', name: 'backup'),
+      upstreams: [
+        _upstreamJson(id: 'm1', name: 'Alpha', nativeModel: 'gpt-4.1'),
+        _upstreamJson(
+          id: 'm2',
+          name: 'Beta',
+          protocol: 'anthropic',
+          nativeModel: 'claude-sonnet',
+          enabled: false,
+        ),
+        _upstreamJson(
+          id: 'm3',
+          name: 'Gamma',
+          protocol: 'anthropic',
+          nativeModel: 'claude-haiku',
+        ),
       ],
-      members: {
-        'g1': [memberJson(id: 'm1', name: 'Alpha', nativeModel: 'gpt-4.1')],
-        'g2': [
-          memberJson(
-            id: 'm2',
-            groupId: 'g2',
-            name: 'Beta',
-            protocol: 'anthropic',
-            nativeModel: 'claude-sonnet',
-            enabled: false,
-          ),
-          memberJson(
-            id: 'm3',
-            groupId: 'g2',
-            name: 'Gamma',
-            protocol: 'anthropic',
-            nativeModel: 'claude-haiku',
-          ),
-        ],
-      },
     );
     await _pump(tester, server);
     await tester.enterText(
       find.byKey(const Key('summary-search-field')),
-      'backup claude ',
+      'claude ',
     );
     await tester.pump();
     expect(find.text('Alpha'), findsNothing);
     expect(find.text('Beta'), findsOneWidget);
     expect(find.text('Gamma'), findsOneWidget);
-    expect(find.text('共 3 个上游 · 2 个模型组'), findsOneWidget);
+    expect(find.text('共 3 个上游'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('upstreams-enabled-filter')));
     await tester.pumpAndSettle();
@@ -517,7 +518,7 @@ void main() {
   });
 
   testWidgets('JSON 对象、header 字符串值与 strip 点路径在发请求前校验', (tester) async {
-    final server = _Server();
+    final server = _Server(upstreams: const []);
     await _pump(tester, server);
     await _openCreate(tester);
     await _fillRequired(tester, 'Invalid params');
@@ -597,10 +598,10 @@ void main() {
     expect(await leave, isFalse);
     expect(find.byKey(const Key('upstream-name-field')), findsOneWidget);
 
-    final groupLoads = server.requests
+    final upstreamLoads = server.requests
         .where(
           (request) =>
-              request.method == 'GET' && request.url.path == '/admin/groups',
+              request.method == 'GET' && request.url.path == '/admin/upstreams',
         )
         .length;
     setHostState(() => active = false);
@@ -623,10 +624,11 @@ void main() {
       server.requests
           .where(
             (request) =>
-                request.method == 'GET' && request.url.path == '/admin/groups',
+                request.method == 'GET' &&
+                request.url.path == '/admin/upstreams',
           )
           .length,
-      groupLoads,
+      upstreamLoads,
     );
 
     final discard = registry.confirmLeave('upstreams', '切换页面');

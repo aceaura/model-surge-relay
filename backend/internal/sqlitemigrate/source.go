@@ -19,11 +19,42 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/domain"
 )
 
-// Snapshot is a fully validated, immutable view of one offline SQLite backup.
+// Snapshot is the new PostgreSQL representation of one validated offline
+// SQLite backup. Legacy member ownership is represented only by binding rows.
 type Snapshot struct {
-	Groups  []domain.Group
-	Members []domain.Member
-	Runtime []domain.Runtime
+	Groups           []domain.Group
+	Upstreams        []domain.Upstream
+	GroupUpstreams   []GroupUpstreamBinding
+	Downstreams      []domain.Downstream
+	DownstreamGroups []DownstreamGroupBinding
+	Runtime          []domain.Runtime
+}
+
+// GroupUpstreamBinding includes the parent ID omitted by the domain edge.
+type GroupUpstreamBinding struct {
+	GroupID    string
+	UpstreamID string
+	Enabled    bool
+	Position   int
+}
+
+// DownstreamGroupBinding includes the parent ID omitted by the domain edge.
+type DownstreamGroupBinding struct {
+	DownstreamID string
+	GroupID      string
+	Enabled      bool
+	Position     int
+}
+
+func newSnapshot() *Snapshot {
+	return &Snapshot{
+		Groups:           make([]domain.Group, 0),
+		Upstreams:        make([]domain.Upstream, 0),
+		GroupUpstreams:   make([]GroupUpstreamBinding, 0),
+		Downstreams:      make([]domain.Downstream, 0),
+		DownstreamGroups: make([]DownstreamGroupBinding, 0),
+		Runtime:          make([]domain.Runtime, 0),
+	}
 }
 
 // Backup creates a consistent SQLite snapshot without opening the source for
@@ -59,12 +90,28 @@ func ReadSnapshot(ctx context.Context, path string) (*Snapshot, error) {
 	if err := checkIntegrity(ctx, db); err != nil {
 		return nil, err
 	}
-	snapshot := &Snapshot{Groups: make([]domain.Group, 0), Members: make([]domain.Member, 0), Runtime: make([]domain.Runtime, 0)}
+	snapshot := newSnapshot()
 	if err := readGroups(ctx, db, snapshot); err != nil {
 		return nil, err
 	}
-	if err := readMembers(ctx, db, snapshot); err != nil {
+	members, err := readMembers(ctx, db)
+	if err != nil {
 		return nil, err
+	}
+	for _, group := range snapshot.Groups {
+		snapshot.Downstreams = append(snapshot.Downstreams, domain.Downstream{
+			ID: group.ID, Name: group.Name, Note: group.Note, Enabled: group.Enabled,
+			CreatedAt: group.CreatedAt, UpdatedAt: group.UpdatedAt,
+		})
+		snapshot.DownstreamGroups = append(snapshot.DownstreamGroups, DownstreamGroupBinding{
+			DownstreamID: group.ID, GroupID: group.ID, Enabled: true, Position: 0,
+		})
+	}
+	for _, member := range members {
+		snapshot.Upstreams = append(snapshot.Upstreams, member.Upstream)
+		snapshot.GroupUpstreams = append(snapshot.GroupUpstreams, GroupUpstreamBinding{
+			GroupID: member.GroupID, UpstreamID: member.ID, Enabled: true, Position: member.Position,
+		})
 	}
 	if err := readRuntime(ctx, db, snapshot); err != nil {
 		return nil, err
@@ -165,10 +212,10 @@ func readGroups(ctx context.Context, db *sql.DB, snapshot *Snapshot) error {
 	return rows.Err()
 }
 
-func readMembers(ctx context.Context, db *sql.DB, snapshot *Snapshot) error {
+func readMembers(ctx context.Context, db *sql.DB) ([]domain.LegacyMember, error) {
 	columns, err := sqliteMemberColumns(ctx, db)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	selected := []string{"id", "group_id", "name", "protocol", "base_url", "api_key",
 		"native_model", "headers_json", "enabled", "position", "created_at", "updated_at"}
@@ -179,17 +226,19 @@ func readMembers(ctx context.Context, db *sql.DB, snapshot *Snapshot) error {
 	}
 	rows, err := db.QueryContext(ctx, `SELECT `+strings.Join(selected, ", ")+` FROM members ORDER BY id`)
 	if err != nil {
-		return errors.New("read SQLite members")
+		return nil, errors.New("read SQLite members")
 	}
 	defer rows.Close()
+	members := make([]domain.LegacyMember, 0)
 	ids := make(map[string]struct{})
 	for rows.Next() {
-		var member domain.Member
+		var member domain.LegacyMember
+		upstream := &member.Upstream
 		var protocol, headers, created, updated string
 		var defaults, overrides, strip sql.NullString
-		member.Defaults, member.Overrides, member.Strip = make(map[string]any), make(map[string]any), make([]string, 0)
-		destinations := []any{&member.ID, &member.GroupID, &member.Name, &protocol, &member.BaseURL, &member.APIKey,
-			&member.NativeModel, &headers, &member.Enabled, &member.Position, &created, &updated}
+		upstream.Defaults, upstream.Overrides, upstream.Strip = make(map[string]any), make(map[string]any), make([]string, 0)
+		destinations := []any{&member.ID, &member.GroupID, &upstream.Name, &protocol, &upstream.BaseURL, &upstream.APIKey,
+			&upstream.NativeModel, &headers, &upstream.Enabled, &member.Position, &created, &updated}
 		if columns["defaults"] {
 			destinations = append(destinations, &defaults)
 		}
@@ -200,47 +249,48 @@ func readMembers(ctx context.Context, db *sql.DB, snapshot *Snapshot) error {
 			destinations = append(destinations, &strip)
 		}
 		if err := rows.Scan(destinations...); err != nil {
-			return errors.New("scan SQLite member")
+			return nil, errors.New("scan SQLite member")
 		}
 		if _, exists := ids[member.ID]; exists {
-			return errors.New("duplicate SQLite member id")
+			return nil, errors.New("duplicate SQLite member id")
 		}
 		ids[member.ID] = struct{}{}
-		member.Protocol = domain.Protocol(protocol)
-		if !member.Protocol.Valid() {
-			return errors.New("invalid SQLite member protocol")
+		upstream.ID = member.ID
+		upstream.Protocol = domain.Protocol(protocol)
+		if !upstream.Protocol.Valid() {
+			return nil, errors.New("invalid SQLite member protocol")
 		}
-		member.Headers, err = sqliteHeaders(headers)
+		upstream.Headers, err = sqliteHeaders(headers)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if columns["defaults"] {
-			if !defaults.Valid || decodeJSONUseNumber([]byte(defaults.String), &member.Defaults) != nil {
-				return errors.New("invalid SQLite member defaults JSON")
+			if !defaults.Valid || decodeJSONUseNumber([]byte(defaults.String), &upstream.Defaults) != nil {
+				return nil, errors.New("invalid SQLite member defaults JSON")
 			}
 		}
 		if columns["overrides"] {
-			if !overrides.Valid || decodeJSONUseNumber([]byte(overrides.String), &member.Overrides) != nil {
-				return errors.New("invalid SQLite member overrides JSON")
+			if !overrides.Valid || decodeJSONUseNumber([]byte(overrides.String), &upstream.Overrides) != nil {
+				return nil, errors.New("invalid SQLite member overrides JSON")
 			}
 		}
 		if columns["strip"] {
-			if !strip.Valid || decodeJSONUseNumber([]byte(strip.String), &member.Strip) != nil {
-				return errors.New("invalid SQLite member strip JSON")
+			if !strip.Valid || decodeJSONUseNumber([]byte(strip.String), &upstream.Strip) != nil {
+				return nil, errors.New("invalid SQLite member strip JSON")
 			}
 		}
-		member.Defaults = nonNilObject(member.Defaults)
-		member.Overrides = nonNilObject(member.Overrides)
-		member.Strip = nonNilStrip(member.Strip)
-		if member.CreatedAt, err = sqliteTime(created); err != nil {
-			return fmt.Errorf("invalid SQLite member timestamp: %w", err)
+		upstream.Defaults = nonNilObject(upstream.Defaults)
+		upstream.Overrides = nonNilObject(upstream.Overrides)
+		upstream.Strip = nonNilStrip(upstream.Strip)
+		if upstream.CreatedAt, err = sqliteTime(created); err != nil {
+			return nil, fmt.Errorf("invalid SQLite member timestamp: %w", err)
 		}
-		if member.UpdatedAt, err = sqliteTime(updated); err != nil {
-			return fmt.Errorf("invalid SQLite member timestamp: %w", err)
+		if upstream.UpdatedAt, err = sqliteTime(updated); err != nil {
+			return nil, fmt.Errorf("invalid SQLite member timestamp: %w", err)
 		}
-		snapshot.Members = append(snapshot.Members, member)
+		members = append(members, member)
 	}
-	return rows.Err()
+	return members, rows.Err()
 }
 
 func sqliteMemberColumns(ctx context.Context, db *sql.DB) (map[string]bool, error) {
@@ -292,14 +342,14 @@ func readRuntime(ctx context.Context, db *sql.DB, snapshot *Snapshot) error {
 		var state domain.Runtime
 		var cooling sql.NullString
 		var updated string
-		if err := rows.Scan(&state.MemberID, &cooling, &state.ConsecutiveFailures, &state.Usage.InputTokens,
+		if err := rows.Scan(&state.UpstreamID, &cooling, &state.ConsecutiveFailures, &state.Usage.InputTokens,
 			&state.Usage.OutputTokens, &state.Usage.CacheReadTokens, &state.Usage.RequestCount, &updated); err != nil {
 			return errors.New("scan SQLite member runtime")
 		}
-		if _, exists := ids[state.MemberID]; exists {
+		if _, exists := ids[state.UpstreamID]; exists {
 			return errors.New("duplicate SQLite member runtime id")
 		}
-		ids[state.MemberID] = struct{}{}
+		ids[state.UpstreamID] = struct{}{}
 		var err error
 		if cooling.Valid {
 			value, err := sqliteTime(cooling.String)

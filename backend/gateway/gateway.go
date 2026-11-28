@@ -21,14 +21,14 @@ import (
 )
 
 type LogEntry struct {
-	RequestID string
-	Model     string
-	Protocol  domain.Protocol
-	MemberID  string
-	Attempts  int
-	Status    int
-	Duration  time.Duration
-	Error     string
+	RequestID  string
+	Model      string
+	Protocol   domain.Protocol
+	UpstreamID string
+	Attempts   int
+	Status     int
+	Duration   time.Duration
+	Error      string
 }
 
 type Logger interface {
@@ -119,42 +119,37 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, adapter protocol.
 		writeError(http.StatusBadRequest, string(apperr.InvalidRequest), err.Error())
 		return
 	}
-	group, err := s.Store.GetGroupByName(r.Context(), model)
+	route, err := s.Store.Route(r.Context(), model)
 	if err != nil {
 		s.writeStoreError(w, adapter, &entry, err)
 		return
 	}
-	// Only a stored public Group name is safe for logs. An unknown model is
+	// Only a stored public Downstream name is safe for logs. An unknown model is
 	// attacker-controlled text and could otherwise be used to inject secrets.
-	entry.Model = group.Name
-	if !group.Enabled {
-		writeError(http.StatusForbidden, string(apperr.Disabled), "model group is disabled")
-		return
-	}
-	members, err := s.Store.Route(r.Context(), group.ID)
-	if err != nil {
-		s.writeStoreError(w, adapter, &entry, err)
+	entry.Model = route.Downstream.Name
+	if !route.Downstream.Enabled {
+		writeError(http.StatusForbidden, string(apperr.Disabled), "downstream model is disabled")
 		return
 	}
 	states, err := s.Runtime.States(r.Context())
 	if err != nil {
-		writeError(http.StatusInternalServerError, string(apperr.Internal), "load member runtime")
+		writeError(http.StatusInternalServerError, string(apperr.Internal), "load upstream runtime")
 		return
 	}
 
 	tried := make(map[string]bool)
 	attempt := proxy.Attempt{Client: s.Client, Adapter: adapter}
 	for {
-		selection := router.Select(group, members, states, adapter.Protocol(), tried)
+		selection := router.Select(route, states, adapter.Protocol(), tried)
 		if len(selection.Candidates) == 0 {
-			writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableMember), "no available member for this protocol")
+			writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
 			return
 		}
-		member := selection.Candidates[0].Member
-		tried[member.ID] = true
+		upstream := selection.Candidates[0].Upstream
+		tried[upstream.ID] = true
 		entry.Attempts++
-		entry.MemberID = member.ID
-		result := attempt.Execute(r.Context(), w, r, member, raw, stream)
+		entry.UpstreamID = upstream.ID
+		result := attempt.Execute(r.Context(), w, r, upstream, raw, stream)
 		if result.Err != nil && !result.Committed {
 			if r.Context().Err() != nil {
 				entry.Status = 0
@@ -167,8 +162,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, adapter protocol.
 				retryAfter = result.RetryAfter
 				responded = true
 			}
-			if err := s.Runtime.RecordFailure(r.Context(), member.ID, retryAfter, responded); err != nil {
-				writeError(http.StatusInternalServerError, string(apperr.Internal), "record member failure")
+			if err := s.Runtime.RecordFailure(r.Context(), upstream.ID, retryAfter, responded); err != nil {
+				writeError(http.StatusInternalServerError, string(apperr.Internal), "record upstream failure")
 				return
 			}
 			continue
@@ -179,9 +174,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, adapter protocol.
 			// away. Persist observed usage/count with a short detached context.
 			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 			if result.Status >= 200 && result.Status < 300 && result.Complete {
-				err = s.Runtime.RecordSuccess(recordCtx, member.ID, result.Usage)
+				err = s.Runtime.RecordSuccess(recordCtx, upstream.ID, result.Usage)
 			} else {
-				err = s.Runtime.RecordFinal(recordCtx, member.ID, result.Usage)
+				err = s.Runtime.RecordFinal(recordCtx, upstream.ID, result.Usage)
 			}
 			cancel()
 			if err != nil {
@@ -193,7 +188,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, adapter protocol.
 			}
 			return
 		}
-		writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableMember), "no available member for this protocol")
+		writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
 		return
 	}
 }
@@ -206,7 +201,7 @@ func (s *Server) writeStoreError(w http.ResponseWriter, adapter protocol.Adapter
 }
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
-	groups, err := s.Store.ListGroups(r.Context())
+	routes, err := s.Store.Routes(r.Context())
 	if err != nil {
 		protocol.For(domain.OpenAIChat).WriteError(w, http.StatusInternalServerError, string(apperr.Internal), "list models")
 		return
@@ -218,28 +213,12 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 		Protocols []domain.Protocol `json:"protocols"`
 	}
 	out := make([]model, 0)
-	for _, group := range groups {
-		if !group.Enabled {
+	for _, route := range routes {
+		if !route.Downstream.Enabled {
 			continue
 		}
-		members, err := s.Store.Route(r.Context(), group.ID)
-		if err != nil {
-			protocol.For(domain.OpenAIChat).WriteError(w, http.StatusInternalServerError, string(apperr.Internal), "list models")
-			return
-		}
-		supported := make(map[domain.Protocol]bool)
-		for _, member := range members {
-			if member.Enabled {
-				supported[member.Protocol] = true
-			}
-		}
-		protocols := make([]domain.Protocol, 0, len(supported))
-		for _, p := range domain.Protocols() {
-			if supported[p] {
-				protocols = append(protocols, p)
-			}
-		}
-		out = append(out, model{ID: group.Name, Name: group.Name, Object: "model", Protocols: protocols})
+		out = append(out, model{ID: route.Downstream.Name, Name: route.Downstream.Name,
+			Object: "model", Protocols: router.SupportedProtocols(route)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": out, "models": out})
 }

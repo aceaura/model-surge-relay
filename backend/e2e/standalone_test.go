@@ -73,22 +73,42 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 		}
 		return response
 	}
-	response := adminRequest(http.MethodPost, "/admin/groups", map[string]any{"name": "public-e2e", "note": "", "enabled": true})
+	response := adminRequest(http.MethodPost, "/admin/groups", map[string]any{"name": "internal-e2e", "note": "", "enabled": true})
 	var group domain.Group
 	if response.StatusCode != 201 || json.NewDecoder(response.Body).Decode(&group) != nil {
 		t.Fatalf("create group = %s", response.Status)
 	}
 	response.Body.Close()
-	secret := "e2e-member-secret"
-	drafts := make([]domain.MemberInput, 0, 3)
-	for _, p := range domain.Protocols() {
-		drafts = append(drafts, domain.MemberInput{Name: string(p), Protocol: p, BaseURL: upstreams[p].URL, APIKey: &secret, NativeModel: "native-" + string(p), Headers: map[string]string{}, Enabled: true})
+	response = adminRequest(http.MethodPost, "/admin/downstreams", map[string]any{"name": "public-e2e", "note": "", "enabled": true})
+	var downstream domain.Downstream
+	if response.StatusCode != 201 || json.NewDecoder(response.Body).Decode(&downstream) != nil {
+		t.Fatalf("create downstream = %s", response.Status)
 	}
-	response = adminRequest(http.MethodPut, "/admin/groups/"+group.ID+"/members", map[string]any{"members": drafts})
-	rawMembers, _ := io.ReadAll(response.Body)
 	response.Body.Close()
-	if response.StatusCode != 200 || bytes.Contains(rawMembers, []byte(secret)) || bytes.Contains(rawMembers, []byte(`"api_key":`)) {
-		t.Fatalf("member contract = %s %s", response.Status, rawMembers)
+	secret := "e2e-upstream-secret"
+	bindings := make([]domain.GroupUpstreamBindingInput, 0, 3)
+	for _, p := range domain.Protocols() {
+		response = adminRequest(http.MethodPost, "/admin/upstreams", domain.UpstreamInput{Name: string(p), Protocol: p, BaseURL: upstreams[p].URL, APIKey: &secret, NativeModel: "native-" + string(p), Headers: map[string]string{}, Enabled: true})
+		rawUpstream, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		if response.StatusCode != 201 || bytes.Contains(rawUpstream, []byte(secret)) || bytes.Contains(rawUpstream, []byte(`"api_key":`)) {
+			t.Fatalf("upstream contract = %s %s", response.Status, rawUpstream)
+		}
+		var created domain.UpstreamRead
+		if err := json.Unmarshal(rawUpstream, &created); err != nil {
+			t.Fatal(err)
+		}
+		bindings = append(bindings, domain.GroupUpstreamBindingInput{UpstreamID: created.ID, Enabled: true})
+	}
+	response = adminRequest(http.MethodPut, "/admin/groups/"+group.ID+"/upstreams", map[string]any{"bindings": bindings})
+	response.Body.Close()
+	if response.StatusCode != 200 {
+		t.Fatalf("bind group upstreams = %s", response.Status)
+	}
+	response = adminRequest(http.MethodPut, "/admin/downstreams/"+downstream.ID+"/groups", map[string]any{"bindings": []domain.DownstreamGroupBindingInput{{GroupID: group.ID, Enabled: true}}})
+	response.Body.Close()
+	if response.StatusCode != 200 {
+		t.Fatalf("bind downstream groups = %s", response.Status)
 	}
 
 	for _, p := range domain.Protocols() {

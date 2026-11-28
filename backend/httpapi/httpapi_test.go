@@ -53,26 +53,26 @@ func TestStructuredGatewayLogIsCompleteAndSecretFree(t *testing.T) {
 	logger := SlogLogger{Log: slog.New(slog.NewJSONHandler(&buffer, nil))}
 	logger.GatewayRequest(gateway.LogEntry{
 		RequestID: "request-id", Model: "public", Protocol: domain.OpenAIChat,
-		MemberID: "member-id", Attempts: 2, Status: 200, Duration: 12 * time.Millisecond,
+		UpstreamID: "upstream-id", Attempts: 2, Status: 200, Duration: 12 * time.Millisecond,
 	})
 	raw := buffer.String()
 	var fields map[string]any
 	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"request_id", "model", "protocol", "member_id", "attempts", "status", "duration_ms"} {
+	for _, name := range []string{"request_id", "model", "protocol", "upstream_id", "attempts", "status", "duration_ms"} {
 		if _, ok := fields[name]; !ok {
 			t.Errorf("missing log field %s: %s", name, raw)
 		}
 	}
-	for _, banned := range []string{"gateway-secret", "admin-secret", "member-secret", "request body", "authorization", "x-api-key", "upstream_url"} {
+	for _, banned := range []string{"gateway-secret", "admin-secret", "upstream-secret", "request body", "authorization", "x-api-key", "upstream_url"} {
 		if strings.Contains(strings.ToLower(raw), banned) {
 			t.Errorf("log contains %q: %s", banned, raw)
 		}
 	}
 	buffer.Reset()
-	logger.GatewayRequest(gateway.LogEntry{RequestID: "request-id", Status: 503, Error: "no_available_member"})
-	if !strings.Contains(buffer.String(), `"level":"ERROR"`) || !strings.Contains(buffer.String(), "no_available_member") {
+	logger.GatewayRequest(gateway.LogEntry{RequestID: "request-id", Status: 503, Error: "no_available_upstream"})
+	if !strings.Contains(buffer.String(), `"level":"ERROR"`) || !strings.Contains(buffer.String(), "no_available_upstream") {
 		t.Fatalf("failure log = %s", buffer.String())
 	}
 }

@@ -13,15 +13,8 @@ import '../ui/page_header.dart';
 import '../ui/styled_dropdown.dart';
 import '../ui/summary_band.dart';
 
-class _UpstreamEntry {
-  const _UpstreamEntry(this.group, this.member);
-
-  final Group group;
-  final Member member;
-}
-
-/// 跨 Group 的 Member 管理页。所有变更都立即通过所属 Group 的整组 PUT
-/// 落库；与模型组内的有序草稿编辑器不同，本页不改变 Member 顺序。
+/// 独立上游管理页。组绑定由组管理页维护，本页所有变更都直接作用于
+/// 单个 Upstream，不加载组，也不经过整组保存。
 class UpstreamsPage extends StatefulWidget {
   const UpstreamsPage({
     super.key,
@@ -43,8 +36,7 @@ class UpstreamsPage extends StatefulWidget {
 }
 
 class UpstreamsPageState extends State<UpstreamsPage> {
-  List<Group>? _groups;
-  Map<String, List<Member>> _members = const {};
+  List<Upstream>? _upstreams;
   Object? _error;
   bool _loading = false;
   bool _refreshing = false;
@@ -58,9 +50,8 @@ class UpstreamsPageState extends State<UpstreamsPage> {
   bool _showForm = false;
   bool _formDirty = false;
   bool _formBusy = false;
-  Member? _editing;
-  Member? _copyFrom;
-  String _initialGroupId = '';
+  Upstream? _editing;
+  Upstream? _copyFrom;
 
   @override
   void initState() {
@@ -114,16 +105,9 @@ class UpstreamsPageState extends State<UpstreamsPage> {
       _error = null;
     });
     try {
-      final groups = await widget.client.listGroups();
-      final members = <String, List<Member>>{};
-      for (final group in groups) {
-        members[group.id] = await widget.client.listMembers(group.id);
-      }
+      final upstreams = await widget.client.listUpstreams();
       if (!mounted || _formDirty || _formBusy) return;
-      setState(() {
-        _groups = groups;
-        _members = members;
-      });
+      setState(() => _upstreams = upstreams);
     } catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {
@@ -132,35 +116,28 @@ class UpstreamsPageState extends State<UpstreamsPage> {
     }
   }
 
-  List<_UpstreamEntry> get _entries => [
-    for (final group in _groups ?? const <Group>[])
-      for (final member in _members[group.id] ?? const <Member>[])
-        _UpstreamEntry(group, member),
-  ];
-
-  List<_UpstreamEntry> get _visible {
+  List<Upstream> get _visible {
     final keywords = _query
         .toLowerCase()
         .split(RegExp(r'\s+'))
         .where((keyword) => keyword.isNotEmpty)
         .toList();
-    return _entries.where((entry) {
-      final member = entry.member;
+    return (_upstreams ?? const <Upstream>[]).where((upstream) {
       final fields = [
-        member.name.toLowerCase(),
-        entry.group.name.toLowerCase(),
-        member.nativeModel.toLowerCase(),
-        member.protocol.toLowerCase(),
-        protocolLabel(member.protocol).toLowerCase(),
+        upstream.name.toLowerCase(),
+        upstream.nativeModel.toLowerCase(),
+        upstream.baseUrl.toLowerCase(),
+        upstream.protocol.toLowerCase(),
+        protocolLabel(upstream.protocol).toLowerCase(),
       ];
       final searchHit = keywords.every(
         (keyword) => fields.any((field) => field.contains(keyword)),
       );
       final protocolHit =
-          _protocolFilter == 'all' || member.protocol == _protocolFilter;
+          _protocolFilter == 'all' || upstream.protocol == _protocolFilter;
       final enabledHit = switch (_enabledFilter) {
-        'enabled' => member.enabled,
-        'disabled' => !member.enabled,
+        'enabled' => upstream.enabled,
+        'disabled' => !upstream.enabled,
         _ => true,
       };
       return searchHit && protocolHit && enabledHit;
@@ -168,34 +145,30 @@ class UpstreamsPageState extends State<UpstreamsPage> {
   }
 
   void _openCreate() {
-    final groups = _groups;
-    if (_refreshing || groups == null || groups.isEmpty) return;
+    if (_refreshing || _upstreams == null) return;
     setState(() {
       _editing = null;
       _copyFrom = null;
-      _initialGroupId = groups.first.id;
       _formDirty = false;
       _showForm = true;
     });
   }
 
-  void _openEdit(_UpstreamEntry entry) {
+  void _openEdit(Upstream upstream) {
     if (_refreshing) return;
     setState(() {
-      _editing = entry.member;
+      _editing = upstream;
       _copyFrom = null;
-      _initialGroupId = entry.group.id;
       _formDirty = false;
       _showForm = true;
     });
   }
 
-  void _openCopy(_UpstreamEntry entry) {
+  void _openCopy(Upstream upstream) {
     if (_refreshing) return;
     setState(() {
       _editing = null;
-      _copyFrom = entry.member;
-      _initialGroupId = entry.group.id;
+      _copyFrom = upstream;
       _formDirty = false;
       _showForm = true;
     });
@@ -216,62 +189,55 @@ class UpstreamsPageState extends State<UpstreamsPage> {
     }
   }
 
-  String _mutationKey(String groupId, String memberId) => '$groupId/$memberId';
-
-  Future<List<Member>?> _replaceGroup(
-    String groupId,
-    List<MemberDraft> drafts,
-    String mutationKey,
-  ) async {
-    setState(() => _mutating.add(mutationKey));
+  Future<void> _toggle(Upstream upstream) async {
+    if (_mutating.contains(upstream.id)) return;
+    setState(() => _mutating.add(upstream.id));
     try {
-      final saved = await widget.client.replaceMembers(groupId, drafts);
-      if (!mounted) return null;
+      final saved = await widget.client.updateUpstream(
+        UpstreamDraft.fromUpstream(
+          upstream,
+        ).copyWith(enabled: !upstream.enabled),
+      );
+      if (!mounted) return;
       setState(() {
-        _members = {..._members, groupId: saved};
+        _upstreams = [
+          for (final item in _upstreams ?? const <Upstream>[])
+            if (item.id == upstream.id) saved else item,
+        ];
       });
-      return saved;
+      showInfo(context, '${upstream.name} 已${upstream.enabled ? '停用' : '启用'}');
     } catch (error) {
       if (mounted) showError(context, error);
-      return null;
     } finally {
-      if (mounted) setState(() => _mutating.remove(mutationKey));
+      if (mounted) setState(() => _mutating.remove(upstream.id));
     }
   }
 
-  Future<void> _toggle(_UpstreamEntry entry) async {
-    final member = entry.member;
-    final key = _mutationKey(entry.group.id, member.id);
-    if (_mutating.contains(key)) return;
-    final drafts = [
-      for (final item in _members[entry.group.id] ?? const <Member>[])
-        MemberDraft.fromMember(
-          item,
-        ).copyWith(enabled: item.id == member.id ? !member.enabled : null),
-    ];
-    final saved = await _replaceGroup(entry.group.id, drafts, key);
-    if (saved != null && mounted) {
-      showInfo(context, '${member.name} 已${member.enabled ? '停用' : '启用'}');
-    }
-  }
-
-  Future<void> _delete(_UpstreamEntry entry) async {
-    final member = entry.member;
+  Future<void> _delete(Upstream upstream) async {
+    if (_mutating.contains(upstream.id)) return;
     final confirmed = await confirm(
       context,
-      title: '删除上游 ${member.name}？',
-      message:
-          '将从模型组 ${entry.group.name} 中删除此 Member，其他 Member 及其顺序保持不变。该操作不可撤销。',
+      title: '删除上游 ${upstream.name}？',
+      message: '将删除此上游，并移除其所有 N:N 组绑定和运行态。该操作不可撤销。',
       confirmLabel: '确认删除',
     );
     if (!confirmed || !mounted) return;
-    final key = _mutationKey(entry.group.id, member.id);
-    final drafts = [
-      for (final item in _members[entry.group.id] ?? const <Member>[])
-        if (item.id != member.id) MemberDraft.fromMember(item),
-    ];
-    final saved = await _replaceGroup(entry.group.id, drafts, key);
-    if (saved != null && mounted) showInfo(context, '${member.name} 已删除');
+    setState(() => _mutating.add(upstream.id));
+    try {
+      await widget.client.deleteUpstream(upstream.id);
+      if (!mounted) return;
+      setState(() {
+        _upstreams = [
+          for (final item in _upstreams ?? const <Upstream>[])
+            if (item.id != upstream.id) item,
+        ];
+      });
+      showInfo(context, '${upstream.name} 已删除');
+    } catch (error) {
+      if (mounted) showError(context, error);
+    } finally {
+      if (mounted) setState(() => _mutating.remove(upstream.id));
+    }
   }
 
   @override
@@ -280,15 +246,12 @@ class UpstreamsPageState extends State<UpstreamsPage> {
       return UpstreamForm(
         key: ValueKey(
           _editing != null
-              ? 'edit-${_editing!.groupId}-${_editing!.id}'
+              ? 'edit-${_editing!.id}'
               : _copyFrom != null
-              ? 'copy-${_copyFrom!.groupId}-${_copyFrom!.id}'
+              ? 'copy-${_copyFrom!.id}'
               : 'create',
         ),
         client: widget.client,
-        groups: _groups ?? const [],
-        membersByGroup: _members,
-        initialGroupId: _initialGroupId,
         editing: _editing,
         copyFrom: _copyFrom,
         onDone: _formDone,
@@ -297,13 +260,13 @@ class UpstreamsPageState extends State<UpstreamsPage> {
       );
     }
 
-    final groups = _groups;
-    if (groups == null && _error == null) {
+    final upstreams = _upstreams;
+    if (upstreams == null && _error == null) {
       // 常驻后台页尚未首次激活时不渲染永久 spinner，避免宿主 pumpAndSettle 卡住。
       if (!widget.active) return const SizedBox.shrink();
       return const Center(child: CircularProgressIndicator());
     }
-    if (groups == null) {
+    if (upstreams == null) {
       return ErrorPanel(
         error: _error!,
         onRetry: _load,
@@ -311,14 +274,13 @@ class UpstreamsPageState extends State<UpstreamsPage> {
       );
     }
 
-    final entries = _entries;
     final visible = _visible;
-    final enabled = entries.where((entry) => entry.member.enabled).length;
+    final enabled = upstreams.where((upstream) => upstream.enabled).length;
     return Column(
       children: [
         PageHeader(
           title: '上游管理',
-          subtitle: '集中管理所有模型组的 Member；保存时整组替换且保持原顺序',
+          subtitle: '独立管理上游端点；组通过 N:N 绑定复用',
           count: visible.length,
           trailing: [
             if (_refreshing)
@@ -339,28 +301,28 @@ class UpstreamsPageState extends State<UpstreamsPage> {
             const SizedBox(width: 8),
             FilledButton.icon(
               key: const Key('upstreams-create'),
-              onPressed: _refreshing || groups.isEmpty ? null : _openCreate,
+              onPressed: _refreshing ? null : _openCreate,
               icon: const Icon(Icons.add, size: 17),
               label: const Text('新建上游'),
             ),
           ],
         ),
         SummaryBand(
-          summary: '共 ${entries.length} 个上游 · ${groups.length} 个模型组',
+          summary: '共 ${upstreams.length} 个上游',
           stats: [
             BandStat('启用', enabled, tone: BandTone.success),
-            BandStat('禁用', entries.length - enabled),
+            BandStat('禁用', upstreams.length - enabled),
             for (final protocol in protocols)
               BandStat(
                 protocolLabel(protocol),
-                entries
-                    .where((entry) => entry.member.protocol == protocol)
+                upstreams
+                    .where((upstream) => upstream.protocol == protocol)
                     .length,
                 tone: BandTone.primary,
               ),
           ],
           description: '默认参数补缺根键，覆盖参数强制压盖，strip 最后删除',
-          searchHint: '搜索名称、Group 或真实模型，空格分隔多关键字',
+          searchHint: '搜索名称、真实模型或地址，空格分隔多关键字',
           controller: _searchController,
           onSearch: (value) => setState(() => _query = value),
         ),
@@ -403,7 +365,7 @@ class UpstreamsPageState extends State<UpstreamsPage> {
                     setState(() => _enabledFilter = value ?? 'all'),
               ),
               Text(
-                '显示 ${visible.length} / ${entries.length}',
+                '显示 ${visible.length} / ${upstreams.length}',
                 style: TextStyle(fontSize: 12, color: context.tokens.faint),
               ),
             ],
@@ -425,12 +387,8 @@ class UpstreamsPageState extends State<UpstreamsPage> {
             ),
           ),
         Expanded(
-          child: entries.isEmpty
-              ? _empty(
-                  groups.isEmpty
-                      ? '还没有模型组，请先在模型组页创建公开模型名。'
-                      : '还没有上游，点击右上角新建完整端点。',
-                )
+          child: upstreams.isEmpty
+              ? _empty('还没有上游，点击右上角新建完整端点。')
               : visible.isEmpty
               ? _empty('没有符合当前搜索与过滤条件的上游。')
               : ListView.separated(
@@ -456,19 +414,16 @@ class UpstreamsPageState extends State<UpstreamsPage> {
     ),
   );
 
-  Widget _card(_UpstreamEntry entry) {
+  Widget _card(Upstream upstream) {
     final t = context.tokens;
-    final group = entry.group;
-    final member = entry.member;
-    final key = _mutationKey(group.id, member.id);
-    final busy = _mutating.contains(key);
+    final busy = _mutating.contains(upstream.id);
     final params = [
-      if (member.defaults.isNotEmpty) '默认 ${member.defaults.length} 项',
-      if (member.overrides.isNotEmpty) '覆盖 ${member.overrides.length} 项',
-      if (member.strip.isNotEmpty) 'strip ${member.strip.length} 条',
+      if (upstream.defaults.isNotEmpty) '默认 ${upstream.defaults.length} 项',
+      if (upstream.overrides.isNotEmpty) '覆盖 ${upstream.overrides.length} 项',
+      if (upstream.strip.isNotEmpty) 'strip ${upstream.strip.length} 条',
     ];
     return HoverCard(
-      key: ValueKey('upstream-${group.id}-${member.id}'),
+      key: ValueKey('upstream-${upstream.id}'),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         child: Row(
@@ -477,42 +432,24 @@ class UpstreamsPageState extends State<UpstreamsPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 5,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        member.name,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                          color: t.ink,
-                        ),
-                      ),
-                      StatusPill(
-                        label: group.name,
-                        color: t.primaryInk,
-                        background: t.primarySoft,
-                      ),
-                      if (!group.enabled)
-                        StatusPill(
-                          label: 'Group 已禁用',
-                          color: t.dim,
-                          background: t.bg,
-                        ),
-                    ],
+                  Text(
+                    upstream.name,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: t.ink,
+                    ),
                   ),
                   const SizedBox(height: 5),
                   Text(
-                    '${protocolLabel(member.protocol)} · 真实模型 ${member.nativeModel}',
+                    '${protocolLabel(upstream.protocol)} · 真实模型 ${upstream.nativeModel}',
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 12, color: t.dim),
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    member.baseUrl,
+                    upstream.baseUrl,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 11.5, color: t.faint),
                   ),
@@ -540,20 +477,20 @@ class UpstreamsPageState extends State<UpstreamsPage> {
               )
             else
               Switch(
-                key: Key('upstream-toggle-${group.id}-${member.id}'),
-                value: member.enabled,
-                onChanged: (_) => _toggle(entry),
+                key: Key('upstream-toggle-${upstream.id}'),
+                value: upstream.enabled,
+                onChanged: (_) => _toggle(upstream),
               ),
             _action(
               Icons.edit_outlined,
               '编辑上游',
-              busy ? null : () => _openEdit(entry),
+              busy ? null : () => _openEdit(upstream),
               t,
             ),
             _action(
               Icons.copy_outlined,
               '拷贝创建',
-              busy ? null : () => _openCopy(entry),
+              busy ? null : () => _openCopy(upstream),
               t,
             ),
             if (widget.onOpenRuntime != null)
@@ -563,14 +500,14 @@ class UpstreamsPageState extends State<UpstreamsPage> {
                 busy
                     ? null
                     : () => widget.onOpenRuntime!(
-                        RuntimeSeed(groupId: group.id, memberId: member.id),
+                        RuntimeSeed(upstreamId: upstream.id),
                       ),
                 t,
               ),
             _action(
               Icons.delete_outline,
               '删除上游',
-              busy ? null : () => _delete(entry),
+              busy ? null : () => _delete(upstream),
               t,
               danger: true,
             ),
@@ -595,15 +532,12 @@ class UpstreamsPageState extends State<UpstreamsPage> {
   );
 }
 
-/// 上游页的内联创建/编辑表单。拷贝创建只继承非密钥配置；已有 Member
-/// 的 API Key 默认保留，输入新值表示替换，显式开关表示清除。
+/// 上游页的内联创建/编辑表单。拷贝创建只继承非密钥配置；已有上游的
+/// API Key 默认保留，输入新值表示替换，显式开关表示清除。
 class UpstreamForm extends StatefulWidget {
   const UpstreamForm({
     super.key,
     required this.client,
-    required this.groups,
-    required this.membersByGroup,
-    required this.initialGroupId,
     required this.onDone,
     this.editing,
     this.copyFrom,
@@ -612,12 +546,9 @@ class UpstreamForm extends StatefulWidget {
   });
 
   final ApiClient client;
-  final List<Group> groups;
-  final Map<String, List<Member>> membersByGroup;
-  final String initialGroupId;
   final ValueChanged<bool> onDone;
-  final Member? editing;
-  final Member? copyFrom;
+  final Upstream? editing;
+  final Upstream? copyFrom;
   final ValueChanged<bool>? onDirtyChanged;
   final ValueChanged<bool>? onBusyChanged;
 
@@ -628,7 +559,7 @@ class UpstreamForm extends StatefulWidget {
 class _UpstreamFormState extends State<UpstreamForm> {
   final _formKey = GlobalKey<FormState>();
 
-  Member? get _source => widget.editing ?? widget.copyFrom;
+  Upstream? get _source => widget.editing ?? widget.copyFrom;
   bool get _isEdit => widget.editing != null;
 
   late final TextEditingController _name = TextEditingController(
@@ -653,9 +584,6 @@ class _UpstreamFormState extends State<UpstreamForm> {
   );
   final _apiKey = TextEditingController();
 
-  late String _groupId = _source?.groupId.isNotEmpty == true
-      ? _source!.groupId
-      : widget.initialGroupId;
   late String _protocol = _source?.protocol ?? protocols.first;
   late bool _enabled = _source?.enabled ?? true;
   late final List<_StripRow> _stripRows = [
@@ -675,9 +603,6 @@ class _UpstreamFormState extends State<UpstreamForm> {
   String get _initialName =>
       widget.editing?.name ??
       (widget.copyFrom == null ? '' : '${widget.copyFrom!.name}-copy');
-  String get _initialGroup => _source?.groupId.isNotEmpty == true
-      ? _source!.groupId
-      : widget.initialGroupId;
 
   @override
   void initState() {
@@ -729,7 +654,6 @@ class _UpstreamFormState extends State<UpstreamForm> {
   }
 
   bool _computeDirty() =>
-      _groupId != _initialGroup ||
       _name.text.trim() != _initialName ||
       _protocol != (_source?.protocol ?? protocols.first) ||
       _baseUrl.text.trim() != (_source?.baseUrl ?? '') ||
@@ -817,19 +741,9 @@ class _UpstreamFormState extends State<UpstreamForm> {
     }
     _headersSemanticError = null;
 
-    final current = widget.membersByGroup[_groupId];
-    if (current == null ||
-        !widget.groups.any((group) => group.id == _groupId)) {
-      showError(context, '所选模型组已不可用，请取消后刷新列表');
-      return;
-    }
-    final drafts = [
-      for (final member in current) MemberDraft.fromMember(member),
-    ];
     final keepSecret = !_keyTouched && !_clearKey;
-    final changed = MemberDraft(
+    final draft = UpstreamDraft(
       id: widget.editing?.id ?? '',
-      groupId: _groupId,
       name: _name.text.trim(),
       protocol: _protocol,
       baseUrl: _baseUrl.text.trim(),
@@ -844,24 +758,15 @@ class _UpstreamFormState extends State<UpstreamForm> {
       enabled: _enabled,
       apiKey: keepSecret ? null : (_clearKey ? '' : _apiKey.text),
       apiKeyTouched: !keepSecret,
-      localKey: widget.editing?.id,
     );
-    if (_isEdit) {
-      final index = drafts.indexWhere(
-        (draft) => draft.id == widget.editing!.id,
-      );
-      if (index < 0) {
-        showError(context, '原 Member 已不存在，请取消后刷新列表');
-        return;
-      }
-      drafts[index] = changed;
-    } else {
-      drafts.add(changed);
-    }
 
     _setBusy(true);
     try {
-      await widget.client.replaceMembers(_groupId, drafts);
+      if (_isEdit) {
+        await widget.client.updateUpstream(draft);
+      } else {
+        await widget.client.createUpstream(draft);
+      }
       if (!mounted) return;
       widget.onDone(true);
     } catch (error) {
@@ -872,20 +777,12 @@ class _UpstreamFormState extends State<UpstreamForm> {
     }
   }
 
-  String get _groupName =>
-      widget.groups
-          .where((group) => group.id == _groupId)
-          .map((group) => group.name)
-          .firstOrNull ??
-      _groupId;
-
   String get _basicSubtitle {
     final parts = [
-      _groupName,
       _protocol,
       _nativeModel.text.trim(),
     ].where((part) => part.isNotEmpty).toList();
-    return parts.isEmpty ? '模型组、协议与上游模型' : parts.join(' · ');
+    return parts.isEmpty ? '协议与上游模型' : parts.join(' · ');
   }
 
   bool get _hasHeaders => _source?.headers.isNotEmpty ?? false;
@@ -938,49 +835,24 @@ class _UpstreamFormState extends State<UpstreamForm> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        FormRow2(
-          LabeledField(
-            label: '模型组',
-            child: StyledDropdownFormField(
-              key: const Key('upstream-group-field'),
-              value: _groupId,
-              options: [for (final group in widget.groups) group.id],
-              labelOf: (id) =>
-                  widget.groups
-                      .where((group) => group.id == id)
-                      .map((group) => group.name)
-                      .firstOrNull ??
-                  id,
-              enabled: !_isEdit,
-              decoration: const InputDecoration(border: OutlineInputBorder()),
-              onChanged: (value) {
-                if (value == null) return;
-                setState(() => _groupId = value);
-                _changed();
-              },
-              validator: (value) =>
-                  value == null || value.isEmpty ? '请选择 Group' : null,
-            ),
-          ),
-          LabeledField(
-            label: '协议',
-            child: StyledDropdownFormField(
-              key: const Key('upstream-protocol-field'),
-              value: _protocol,
-              options: protocols,
-              labelOf: protocolLabel,
-              decoration: const InputDecoration(border: OutlineInputBorder()),
-              onChanged: (value) {
-                setState(() => _protocol = value ?? _protocol);
-                _changed();
-              },
-            ),
+        LabeledField(
+          label: '协议',
+          child: StyledDropdownFormField(
+            key: const Key('upstream-protocol-field'),
+            value: _protocol,
+            options: protocols,
+            labelOf: protocolLabel,
+            decoration: const InputDecoration(border: OutlineInputBorder()),
+            onChanged: (value) {
+              setState(() => _protocol = value ?? _protocol);
+              _changed();
+            },
           ),
         ),
         const SizedBox(height: 20),
         LabeledField(
-          label: 'Member 名称',
-          hint: _isEdit ? '编辑时不可移动模型组' : '用于在 Relay 中识别此上游端点',
+          label: '上游名称',
+          hint: '用于在 Relay 中识别此上游端点',
           child: TextFormField(
             key: const Key('upstream-name-field'),
             controller: _name,
@@ -1072,8 +944,8 @@ class _UpstreamFormState extends State<UpstreamForm> {
             _changed();
             setState(() {});
           },
-          title: const Text('启用 Member'),
-          subtitle: const Text('禁用成员不会进入路由候选'),
+          title: const Text('启用上游'),
+          subtitle: const Text('禁用上游不会进入任何路由候选'),
           contentPadding: EdgeInsets.zero,
         ),
       ],

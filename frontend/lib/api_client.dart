@@ -111,6 +111,39 @@ class ApiClient {
 
   static String _segment(String value) => Uri.encodeComponent(value);
 
+  Future<List<Upstream>> listUpstreams() async {
+    final body = await _send('GET', '/admin/upstreams');
+    return (body['upstreams'] as List<dynamic>? ?? const [])
+        .map((e) => Upstream.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<Upstream> createUpstream(UpstreamDraft draft) async {
+    final body = await _send(
+      'POST',
+      '/admin/upstreams',
+      body: draft.toWriteJson(),
+    );
+    return Upstream.fromJson(body);
+  }
+
+  Future<Upstream> getUpstream(String id) async {
+    final body = await _send('GET', '/admin/upstreams/${_segment(id)}');
+    return Upstream.fromJson(body);
+  }
+
+  Future<Upstream> updateUpstream(UpstreamDraft draft) async {
+    final body = await _send(
+      'PUT',
+      '/admin/upstreams/${_segment(draft.id)}',
+      body: draft.toWriteJson(),
+    );
+    return Upstream.fromJson(body);
+  }
+
+  Future<void> deleteUpstream(String id) =>
+      _send('DELETE', '/admin/upstreams/${_segment(id)}');
+
   Future<List<Group>> listGroups() async {
     final body = await _send('GET', '/admin/groups');
     return (body['groups'] as List<dynamic>? ?? const [])
@@ -144,40 +177,101 @@ class ApiClient {
   Future<void> deleteGroup(String id) =>
       _send('DELETE', '/admin/groups/${_segment(id)}');
 
-  Future<List<Member>> listMembers(String groupId) async {
+  Future<List<GroupUpstreamBinding>> listGroupUpstreams(String groupId) async {
     final body = await _send(
       'GET',
-      '/admin/groups/${_segment(groupId)}/members',
+      '/admin/groups/${_segment(groupId)}/upstreams',
     );
-    return (body['members'] as List<dynamic>? ?? const [])
-        .map((e) => Member.fromJson(e as Map<String, dynamic>))
+    return (body['bindings'] as List<dynamic>? ?? const [])
+        .map((e) => GroupUpstreamBinding.fromJson(e as Map<String, dynamic>))
         .toList();
   }
 
-  Future<List<Member>> replaceMembers(
+  Future<List<GroupUpstreamBinding>> replaceGroupUpstreams(
     String groupId,
-    List<MemberDraft> drafts,
+    List<GroupUpstreamBinding> bindings,
   ) async {
     final body = await _send(
       'PUT',
-      '/admin/groups/${_segment(groupId)}/members',
+      '/admin/groups/${_segment(groupId)}/upstreams',
       body: {
-        'members': [for (final draft in drafts) draft.toWriteJson()],
+        'bindings': [for (final binding in bindings) binding.toWriteJson()],
       },
     );
-    return (body['members'] as List<dynamic>? ?? const [])
-        .map((e) => Member.fromJson(e as Map<String, dynamic>))
+    return (body['bindings'] as List<dynamic>? ?? const [])
+        .map((e) => GroupUpstreamBinding.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<List<Downstream>> listDownstreams() async {
+    final body = await _send('GET', '/admin/downstreams');
+    return (body['downstreams'] as List<dynamic>? ?? const [])
+        .map((e) => Downstream.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<Downstream> createDownstream(Downstream downstream) async {
+    final body = await _send(
+      'POST',
+      '/admin/downstreams',
+      body: downstream.toWriteJson(),
+    );
+    return Downstream.fromJson(body);
+  }
+
+  Future<Downstream> getDownstream(String id) async {
+    final body = await _send('GET', '/admin/downstreams/${_segment(id)}');
+    return Downstream.fromJson(body);
+  }
+
+  Future<Downstream> updateDownstream(Downstream downstream) async {
+    final body = await _send(
+      'PUT',
+      '/admin/downstreams/${_segment(downstream.id)}',
+      body: downstream.toWriteJson(),
+    );
+    return Downstream.fromJson(body);
+  }
+
+  Future<void> deleteDownstream(String id) =>
+      _send('DELETE', '/admin/downstreams/${_segment(id)}');
+
+  Future<List<DownstreamGroupBinding>> listDownstreamGroups(
+    String downstreamId,
+  ) async {
+    final body = await _send(
+      'GET',
+      '/admin/downstreams/${_segment(downstreamId)}/groups',
+    );
+    return (body['bindings'] as List<dynamic>? ?? const [])
+        .map((e) => DownstreamGroupBinding.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<List<DownstreamGroupBinding>> replaceDownstreamGroups(
+    String downstreamId,
+    List<DownstreamGroupBinding> bindings,
+  ) async {
+    final body = await _send(
+      'PUT',
+      '/admin/downstreams/${_segment(downstreamId)}/groups',
+      body: {
+        'bindings': [for (final binding in bindings) binding.toWriteJson()],
+      },
+    );
+    return (body['bindings'] as List<dynamic>? ?? const [])
+        .map((e) => DownstreamGroupBinding.fromJson(e as Map<String, dynamic>))
         .toList();
   }
 
   Future<Selection> dryRun(
-    String groupId,
+    String downstreamId,
     String protocol, {
     List<String> triedIds = const [],
   }) async {
     final body = await _send(
       'POST',
-      '/admin/groups/${_segment(groupId)}/dry-run',
+      '/admin/downstreams/${_segment(downstreamId)}/dry-run',
       body: {
         'protocol': protocol,
         if (triedIds.isNotEmpty) 'tried_ids': triedIds,
@@ -193,8 +287,8 @@ class ApiClient {
         .toList();
   }
 
-  Future<void> resetRuntime(String memberId) =>
-      _send('DELETE', '/admin/runtime/${_segment(memberId)}');
+  Future<void> resetRuntime(String upstreamId) =>
+      _send('DELETE', '/admin/runtime/${_segment(upstreamId)}');
 
   void close() => _http.close();
 }

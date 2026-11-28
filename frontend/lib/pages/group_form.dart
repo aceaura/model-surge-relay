@@ -106,7 +106,7 @@ class _GroupFormState extends State<GroupForm> {
   @override
   Widget build(BuildContext context) {
     final editing = widget.initial != null;
-    final title = editing ? '编辑模型组' : '新建模型组';
+    final title = editing ? '编辑组' : '新建组';
     final form = Form(
       key: _formKey,
       child: Column(
@@ -118,30 +118,14 @@ class _GroupFormState extends State<GroupForm> {
             controller: _name,
             autofocus: true,
             decoration: const InputDecoration(
-              labelText: '公开模型名',
-              hintText: '例如 gpt-4o-pool',
-              helperText: '客户端通过此名称调用；仅允许字母、数字、点、下划线和连字符',
+              labelText: '组名称',
+              hintText: '例如 高质量池 / 低成本池',
+              helperText: '内部编排名称，不是客户端调用的公开模型名',
               border: OutlineInputBorder(),
             ),
-            validator: (value) {
-              final name = value?.trim() ?? '';
-              if (name.isEmpty) return '公开模型名不能为空';
-              if (!RegExp(r'^[A-Za-z0-9._-]+$').hasMatch(name)) {
-                return '名称包含不支持的字符';
-              }
-              return null;
-            },
+            validator: (value) =>
+                (value?.trim().isEmpty ?? true) ? '组名称不能为空' : null,
           ),
-          if (editing) ...[
-            const SizedBox(height: 8),
-            Text(
-              '改名会影响仍在使用旧公开模型名的客户端。',
-              style: TextStyle(
-                fontSize: 12,
-                color: Theme.of(context).colorScheme.error,
-              ),
-            ),
-          ],
           const SizedBox(height: 16),
           TextFormField(
             key: const Key('group-note-field'),
@@ -162,8 +146,8 @@ class _GroupFormState extends State<GroupForm> {
                 setState(() => _enabled = value);
                 _changed();
               },
-              title: const Text('启用模型组'),
-              subtitle: const Text('禁用后数据面会拒绝此公开模型名的请求'),
+              title: const Text('启用组'),
+              subtitle: const Text('禁用后，所有引用此组的下游都会跳过它'),
               contentPadding: EdgeInsets.zero,
             ),
           ),
@@ -173,7 +157,7 @@ class _GroupFormState extends State<GroupForm> {
     if (widget.inline) {
       return FormPage(
         breadcrumbs: [
-          CrumbLevel('模型组', onTap: _cancel),
+          CrumbLevel('组管理', onTap: _cancel),
           CrumbLevel(title),
         ],
         onCancel: _cancel,
