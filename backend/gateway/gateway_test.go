@@ -26,38 +26,48 @@ type fixture struct {
 	handler http.Handler
 }
 
+func newTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	st := testenv.Open(t)
+	if _, err := st.Pool().Exec(context.Background(), `TRUNCATE upstream_runtime, policy_cursors, policy_upstreams, downstreams, upstreams, policies CASCADE`); err != nil {
+		t.Fatalf("truncate policy test tables: %v", err)
+	}
+	return st
+}
+
 func newFixture(t *testing.T, threshold int) *fixture {
 	t.Helper()
-	st := testenv.Store(t)
+	st := newTestStore(t)
 	states := runtime.New(st, threshold, time.Minute)
 	server := &Server{Store: st, Runtime: states, Client: proxy.NewClient(2 * time.Second), GatewayKey: "gateway-secret"}
 	return &fixture{store: st, runtime: states, handler: server.Handler()}
 }
 
-func (f *fixture) group(t *testing.T, inputs ...domain.UpstreamInput) (domain.Downstream, []domain.Upstream) {
+func (f *fixture) route(t *testing.T, inputs ...domain.UpstreamInput) (domain.Downstream, []domain.Upstream) {
 	t.Helper()
-	group, err := f.store.CreateGroup(context.Background(), "internal", "", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	downstream, err := f.store.CreateDownstream(context.Background(), "public", "", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	return f.routeWithPolicy(t, domain.StrategyFailover, nil, inputs...)
+}
+
+func (f *fixture) routeWithPolicy(t *testing.T, mode domain.StrategyMode, custom *domain.CustomStrategy, inputs ...domain.UpstreamInput) (domain.Downstream, []domain.Upstream) {
+	t.Helper()
 	upstreams := make([]domain.Upstream, 0, len(inputs))
-	bindings := make([]domain.GroupUpstreamBindingInput, 0, len(inputs))
+	bindings := make([]domain.PolicyUpstreamBindingInput, 0, len(inputs))
 	for _, input := range inputs {
 		upstream, err := f.store.CreateUpstream(context.Background(), input)
 		if err != nil {
 			t.Fatal(err)
 		}
 		upstreams = append(upstreams, upstream)
-		bindings = append(bindings, domain.GroupUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true})
+		bindings = append(bindings, domain.PolicyUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true})
 	}
-	if _, err := f.store.ReplaceGroupUpstreams(context.Background(), group.ID, bindings); err != nil {
+	policy, err := f.store.CreatePolicy(context.Background(), domain.PolicyInput{
+		Name: "internal", Enabled: true, Mode: mode, Custom: custom, Upstreams: bindings,
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.store.ReplaceDownstreamGroups(context.Background(), downstream.ID, []domain.DownstreamGroupBindingInput{{GroupID: group.ID, Enabled: true}}); err != nil {
+	downstream, err := f.store.CreateDownstream(context.Background(), "public", "", true, policy.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return downstream, upstreams
@@ -101,6 +111,32 @@ func expectedUsage(protocol domain.Protocol) domain.Usage {
 	}
 }
 
+func TestRetryPolicyForSupportsEveryConfiguredCondition(t *testing.T) {
+	policy := domain.Policy{Mode: domain.StrategyCustom, Custom: &domain.CustomStrategy{
+		Order: domain.OrderFailover, MaxAttempts: 6,
+		RetryOn: []domain.RetryCondition{
+			domain.RetryTransport, domain.RetryStatus401, domain.RetryStatus403,
+			domain.RetryStatus408, domain.RetryStatus429, domain.RetryStatus5xx,
+		},
+	}}
+	retry := retryPolicyFor(policy)
+	if !retry.Transport {
+		t.Fatal("transport condition was not applied")
+	}
+	for _, status := range []int{401, 403, 408, 429, 500, 599} {
+		if !retry.RetryStatus(status) {
+			t.Errorf("status %d was not applied", status)
+		}
+	}
+	if retry.RetryStatus(400) || retry.RetryStatus(422) || maxAttemptsFor(policy) != 6 {
+		t.Fatalf("custom policy mismatch: retry=%+v max=%d", retry, maxAttemptsFor(policy))
+	}
+	fixed := retryPolicyFor(domain.Policy{Mode: domain.StrategyFailover})
+	if !fixed.Transport || !fixed.RetryStatus(401) || !fixed.RetryStatus(403) || !fixed.RetryStatus(408) || !fixed.RetryStatus(429) || !fixed.RetryStatus(500) || maxAttemptsFor(domain.Policy{}) != 0 {
+		t.Fatal("fixed policy defaults or unlimited attempts changed")
+	}
+}
+
 func TestThreeProtocolsNativeNonStreamAndUsage(t *testing.T) {
 	for _, p := range domain.Protocols() {
 		t.Run(string(p), func(t *testing.T) {
@@ -117,7 +153,7 @@ func TestThreeProtocolsNativeNonStreamAndUsage(t *testing.T) {
 				_, _ = io.WriteString(w, nativeResponse(p))
 			}))
 			defer upstream.Close()
-			_, members := f.group(t, draft("member", upstream.URL, p))
+			_, members := f.route(t, draft("member", upstream.URL, p))
 			response := f.call(t, p.Path(), `{"model":"public","unknown":"preserved"}`)
 			if response.Code != 200 || response.Body.String() != nativeResponse(p) {
 				t.Fatalf("response = %d %q", response.Code, response.Body.String())
@@ -169,7 +205,7 @@ func TestThreeProtocolsApplyMemberParams(t *testing.T) {
 			member.Defaults = map[string]any{"temperature": json.Number("0.2"), "max_tokens": json.Number("9007199254740993"), "model": "default-must-not-win"}
 			member.Overrides = map[string]any{"temperature": json.Number("0.7"), "remove_after_override": true}
 			member.Strip = []string{"nested.remove", "remove_root", "remove_after_override"}
-			f.group(t, member)
+			f.route(t, member)
 			response := f.call(t, p.Path(), `{"model":"public","unknown":"preserved","nested":{"remove":1,"keep":true},"remove_root":true}`)
 			if response.Code != 200 || response.Body.String() != nativeResponse(p) {
 				t.Fatalf("%s response = %d %q", p, response.Code, response.Body.String())
@@ -194,7 +230,7 @@ func TestRetryableFailureFailoverRetryAfterAndNoSecretLeak(t *testing.T) {
 		_, _ = io.WriteString(w, nativeResponse(domain.OpenAIChat))
 	}))
 	defer second.Close()
-	_, members := f.group(t, draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
+	_, members := f.route(t, draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
 	for i := 0; i < 2; i++ {
 		response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
 		if response.Code != 200 || response.Body.String() != nativeResponse(domain.OpenAIChat) || strings.Contains(response.Body.String(), "private-upstream") {
@@ -211,70 +247,59 @@ func TestRetryableFailureFailoverRetryAfterAndNoSecretLeak(t *testing.T) {
 	if states[members[1].ID].ConsecutiveFailures != 0 || states[members[1].ID].Usage.RequestCount != 2 {
 		t.Fatalf("successful member runtime = %+v", states[members[1].ID])
 	}
+	offset, err := f.store.CurrentOffset(context.Background(), mustRoutePolicyID(t, f.store, "public"), domain.OpenAIChat)
+	if err != nil || offset != 0 {
+		t.Fatalf("failover touched round-robin cursor: offset=%d err=%v", offset, err)
+	}
 }
 
-func TestNNRouteOrderSharedUpstreamOncePerRequestAndSharedGroup(t *testing.T) {
+func TestRoundRobinReservesOncePerRequestAndRetriesReuseOffset(t *testing.T) {
 	f := newFixture(t, 10)
-	var firstCalls, sharedCalls, backupCalls atomic.Int32
-	newServer := func(calls *atomic.Int32, status int) *httptest.Server {
-		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			calls.Add(1)
-			w.WriteHeader(status)
-			if status == 200 {
-				_, _ = io.WriteString(w, nativeResponse(domain.OpenAIChat))
-			}
-		}))
+	var firstCalls, secondCalls atomic.Int32
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		firstCalls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer first.Close()
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secondCalls.Add(1)
+		_, _ = io.WriteString(w, nativeResponse(domain.OpenAIChat))
+	}))
+	defer second.Close()
+	_, _ = f.routeWithPolicy(t, domain.StrategyRoundRobin, nil,
+		draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
+
+	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
+	if response.Code != 200 || firstCalls.Load() != 1 || secondCalls.Load() != 1 {
+		t.Fatalf("round-robin retry = %d %s calls=%d/%d", response.Code, response.Body.String(), firstCalls.Load(), secondCalls.Load())
 	}
-	firstServer := newServer(&firstCalls, 500)
-	defer firstServer.Close()
-	sharedServer := newServer(&sharedCalls, 500)
-	defer sharedServer.Close()
-	backupServer := newServer(&backupCalls, 200)
-	defer backupServer.Close()
-	create := func(name, url string) domain.Upstream {
-		upstream, err := f.store.CreateUpstream(context.Background(), draft(name, url, domain.OpenAIChat))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return upstream
+	policyID := mustRoutePolicyID(t, f.store, "public")
+	offset, err := f.store.CurrentOffset(context.Background(), policyID, domain.OpenAIChat)
+	if err != nil || offset != 1 {
+		t.Fatalf("offset after one request with retry = %d, %v; want 1", offset, err)
 	}
-	first := create("first", firstServer.URL)
-	shared := create("shared", sharedServer.URL)
-	backup := create("backup", backupServer.URL)
-	groupA, _ := f.store.CreateGroup(context.Background(), "group-a", "", true)
-	groupB, _ := f.store.CreateGroup(context.Background(), "group-b", "", true)
-	_, err := f.store.ReplaceGroupUpstreams(context.Background(), groupA.ID, []domain.GroupUpstreamBindingInput{
-		{UpstreamID: first.ID, Enabled: true}, {UpstreamID: shared.ID, Enabled: true},
-	})
+
+	response = f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
+	if response.Code != 200 || firstCalls.Load() != 1 || secondCalls.Load() != 2 {
+		t.Fatalf("second round-robin request = %d %s calls=%d/%d", response.Code, response.Body.String(), firstCalls.Load(), secondCalls.Load())
+	}
+	offset, err = f.store.CurrentOffset(context.Background(), policyID, domain.OpenAIChat)
+	if err != nil || offset != 2 {
+		t.Fatalf("offset after second request = %d, %v; want 2", offset, err)
+	}
+	otherOffset, err := f.store.CurrentOffset(context.Background(), policyID, domain.Anthropic)
+	if err != nil || otherOffset != 0 {
+		t.Fatalf("cursor was not protocol isolated: offset=%d err=%v", otherOffset, err)
+	}
+}
+
+func mustRoutePolicyID(t *testing.T, st *store.Store, model string) string {
+	t.Helper()
+	route, err := st.Route(context.Background(), model)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.store.ReplaceGroupUpstreams(context.Background(), groupB.ID, []domain.GroupUpstreamBindingInput{
-		{UpstreamID: shared.ID, Enabled: true}, {UpstreamID: backup.ID, Enabled: true},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	one, _ := f.store.CreateDownstream(context.Background(), "public-one", "", true)
-	two, _ := f.store.CreateDownstream(context.Background(), "public-two", "", true)
-	if _, err := f.store.ReplaceDownstreamGroups(context.Background(), one.ID, []domain.DownstreamGroupBindingInput{
-		{GroupID: groupA.ID, Enabled: true}, {GroupID: groupB.ID, Enabled: true},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.store.ReplaceDownstreamGroups(context.Background(), two.ID, []domain.DownstreamGroupBindingInput{
-		{GroupID: groupB.ID, Enabled: true},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public-one"}`)
-	if response.Code != 200 || firstCalls.Load() != 1 || sharedCalls.Load() != 1 || backupCalls.Load() != 1 {
-		t.Fatalf("first N:N route = %d %s calls=%d/%d/%d", response.Code, response.Body.String(), firstCalls.Load(), sharedCalls.Load(), backupCalls.Load())
-	}
-	response = f.call(t, domain.OpenAIChat.Path(), `{"model":"public-two"}`)
-	if response.Code != 200 || firstCalls.Load() != 1 || sharedCalls.Load() != 2 || backupCalls.Load() != 2 {
-		t.Fatalf("shared group route = %d %s calls=%d/%d/%d", response.Code, response.Body.String(), firstCalls.Load(), sharedCalls.Load(), backupCalls.Load())
-	}
+	return route.Policy.Policy.ID
 }
 
 func TestOrdinary4xxPassesThroughWithoutRetryOrCooldown(t *testing.T) {
@@ -288,7 +313,7 @@ func TestOrdinary4xxPassesThroughWithoutRetryOrCooldown(t *testing.T) {
 	var secondCalls atomic.Int32
 	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { secondCalls.Add(1) }))
 	defer second.Close()
-	_, members := f.group(t, draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
+	_, members := f.route(t, draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
 	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
 	if response.Code != 422 || response.Body.String() != `{"error":{"message":"bad request"}}` || response.Header().Get("X-Native-Error") != "yes" || secondCalls.Load() != 0 {
 		t.Fatalf("4xx = %d %q calls=%d", response.Code, response.Body.String(), secondCalls.Load())
@@ -296,6 +321,95 @@ func TestOrdinary4xxPassesThroughWithoutRetryOrCooldown(t *testing.T) {
 	states, _ := f.runtime.States(context.Background())
 	if states[members[0].ID].ConsecutiveFailures != 0 || states[members[0].ID].CoolingUntil != nil || states[members[0].ID].Usage.RequestCount != 1 {
 		t.Fatalf("4xx runtime = %+v", states[members[0].ID])
+	}
+}
+
+func TestCustomStatusWhitelistPassesThroughNonSwitchingResponse(t *testing.T) {
+	f := newFixture(t, 10)
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Native-Error", "yes")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, `{"error":"native-502"}`)
+	}))
+	defer first.Close()
+	var secondCalls atomic.Int32
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { secondCalls.Add(1) }))
+	defer second.Close()
+	custom := &domain.CustomStrategy{Order: domain.OrderFailover, MaxAttempts: 2,
+		RetryOn: []domain.RetryCondition{domain.RetryStatus429}}
+	f.routeWithPolicy(t, domain.StrategyCustom, custom,
+		draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
+	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
+	if response.Code != http.StatusBadGateway || response.Body.String() != `{"error":"native-502"}` ||
+		response.Header().Get("X-Native-Error") != "yes" || secondCalls.Load() != 0 {
+		t.Fatalf("custom non-switching response = %d %q second=%d", response.Code, response.Body.String(), secondCalls.Load())
+	}
+}
+
+func TestCustomMaxAttemptsIsGlobalAndReturnsSafe503(t *testing.T) {
+	f := newFixture(t, 10)
+	var firstCalls, secondCalls, thirdCalls atomic.Int32
+	newFailure := func(calls *atomic.Int32) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, "private upstream response")
+		}))
+	}
+	first := newFailure(&firstCalls)
+	defer first.Close()
+	second := newFailure(&secondCalls)
+	defer second.Close()
+	third := newFailure(&thirdCalls)
+	defer third.Close()
+	custom := &domain.CustomStrategy{Order: domain.OrderFailover, MaxAttempts: 2,
+		RetryOn: []domain.RetryCondition{domain.RetryStatus5xx}}
+	f.routeWithPolicy(t, domain.StrategyCustom, custom,
+		draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat),
+		draft("third", third.URL, domain.OpenAIChat))
+	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "no_available_upstream") ||
+		strings.Contains(response.Body.String(), "private upstream") || firstCalls.Load() != 1 || secondCalls.Load() != 1 || thirdCalls.Load() != 0 {
+		t.Fatalf("max attempts response = %d %q calls=%d/%d/%d", response.Code, response.Body.String(), firstCalls.Load(), secondCalls.Load(), thirdCalls.Load())
+	}
+}
+
+func TestCustomTransportSwitchCanBeDisabled(t *testing.T) {
+	f := newFixture(t, 10)
+	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closedURL := closed.URL
+	closed.Close()
+	var secondCalls atomic.Int32
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { secondCalls.Add(1) }))
+	defer second.Close()
+	custom := &domain.CustomStrategy{Order: domain.OrderFailover, MaxAttempts: 2,
+		RetryOn: []domain.RetryCondition{domain.RetryStatus5xx}}
+	f.routeWithPolicy(t, domain.StrategyCustom, custom,
+		draft("first", closedURL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
+	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
+	if response.Code != http.StatusServiceUnavailable || secondCalls.Load() != 0 {
+		t.Fatalf("disabled transport switch = %d %s second=%d", response.Code, response.Body.String(), secondCalls.Load())
+	}
+}
+
+func TestCustomConfiguredStatusSwitchesToNextUpstream(t *testing.T) {
+	f := newFixture(t, 10)
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, "private rate-limit response")
+	}))
+	defer first.Close()
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, nativeResponse(domain.OpenAIChat))
+	}))
+	defer second.Close()
+	custom := &domain.CustomStrategy{Order: domain.OrderFailover, MaxAttempts: 2,
+		RetryOn: []domain.RetryCondition{domain.RetryStatus429}}
+	f.routeWithPolicy(t, domain.StrategyCustom, custom,
+		draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
+	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
+	if response.Code != http.StatusOK || response.Body.String() != nativeResponse(domain.OpenAIChat) {
+		t.Fatalf("custom retry = %d %q", response.Code, response.Body.String())
 	}
 }
 
@@ -308,7 +422,7 @@ func TestTransportFailureFailsOverWithoutRequestCount(t *testing.T) {
 		_, _ = io.WriteString(w, nativeResponse(domain.OpenAIChat))
 	}))
 	defer second.Close()
-	_, members := f.group(t, draft("first", closedURL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
+	_, members := f.route(t, draft("first", closedURL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
 	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
 	if response.Code != 200 {
 		t.Fatalf("transport failover = %d %s", response.Code, response.Body.String())
@@ -324,14 +438,14 @@ func TestSameProtocolRequiredAndNativeErrors(t *testing.T) {
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
 	defer upstream.Close()
-	downstream, _ := f.group(t, draft("anthropic", upstream.URL, domain.Anthropic))
+	downstream, _ := f.route(t, draft("anthropic", upstream.URL, domain.Anthropic))
 	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
 	if response.Code != 503 || calls.Load() != 0 || !strings.Contains(response.Body.String(), "no_available_upstream") {
 		t.Fatalf("cross-protocol = %d %s calls=%d", response.Code, response.Body.String(), calls.Load())
 	}
 	response = f.call(t, domain.Anthropic.Path(), `{"model":"missing"}`)
 	if response.Code != 404 || !strings.Contains(response.Body.String(), `"type":"error"`) {
-		t.Fatalf("missing group = %d %s", response.Code, response.Body.String())
+		t.Fatalf("missing downstream = %d %s", response.Code, response.Body.String())
 	}
 	response = f.call(t, domain.Anthropic.Path(), `{"model":`)
 	if response.Code != 400 {
@@ -344,12 +458,12 @@ func TestSameProtocolRequiredAndNativeErrors(t *testing.T) {
 	if recorder.Code != 401 || strings.Contains(recorder.Body.String(), "gateway-secret") {
 		t.Fatalf("auth = %d %s", recorder.Code, recorder.Body.String())
 	}
-	if _, err := f.store.UpdateDownstream(context.Background(), downstream.ID, downstream.Name, downstream.Note, false); err != nil {
+	if _, err := f.store.UpdateDownstream(context.Background(), downstream.ID, downstream.Name, downstream.Note, false, downstream.PolicyID); err != nil {
 		t.Fatal(err)
 	}
 	response = f.call(t, domain.Anthropic.Path(), `{"model":"public"}`)
 	if response.Code != 403 {
-		t.Fatalf("disabled group = %d %s", response.Code, response.Body.String())
+		t.Fatalf("disabled downstream = %d %s", response.Code, response.Body.String())
 	}
 }
 
@@ -360,7 +474,7 @@ func TestAllRetryableCandidatesExhaustedReturnsSafe503(t *testing.T) {
 		_, _ = io.WriteString(w, "member-secret https://private.invalid/?api_key=secret")
 	}))
 	defer upstream.Close()
-	f.group(t, draft("member", upstream.URL, domain.OpenAIChat))
+	f.route(t, draft("member", upstream.URL, domain.OpenAIChat))
 	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
 	for _, banned := range []string{"member-secret", "private.invalid", "api_key=secret"} {
 		if strings.Contains(response.Body.String(), banned) {
@@ -372,9 +486,9 @@ func TestAllRetryableCandidatesExhaustedReturnsSafe503(t *testing.T) {
 	}
 }
 
-func TestModelsListsEnabledGroupsAndProtocolArrays(t *testing.T) {
+func TestModelsListsEnabledPoliciesAndProtocolArrays(t *testing.T) {
 	f := newFixture(t, 1)
-	f.group(t, draft("chat", "https://unused.invalid", domain.OpenAIChat), draft("anthropic", "https://unused.invalid", domain.Anthropic))
+	f.route(t, draft("chat", "https://unused.invalid", domain.OpenAIChat), draft("anthropic", "https://unused.invalid", domain.Anthropic))
 	request := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	request.Header.Set("Authorization", "Bearer gateway-secret")
 	recorder := httptest.NewRecorder()
@@ -410,7 +524,7 @@ func TestCommittedInterruptedStreamNeverRetries(t *testing.T) {
 	var secondCalls atomic.Int32
 	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { secondCalls.Add(1) }))
 	defer second.Close()
-	_, members := f.group(t, draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
+	_, members := f.route(t, draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
 	if err := f.runtime.RecordFailure(context.Background(), members[0].ID, nil, false); err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +551,7 @@ func TestThreeProtocolsNativeStreamingUsage(t *testing.T) {
 				}
 			}))
 			defer upstream.Close()
-			_, members := f.group(t, draft("member", upstream.URL, p))
+			_, members := f.route(t, draft("member", upstream.URL, p))
 			response := f.call(t, p.Path(), `{"model":"public","stream":true}`)
 			if response.Code != 200 || !bytes.Equal(response.Body.Bytes(), []byte(streamBody)) {
 				t.Fatalf("stream = %d %q, want %q", response.Code, response.Body.String(), streamBody)
@@ -481,6 +595,24 @@ func TestUnknownModelCannotInjectSecretsIntoLogs(t *testing.T) {
 	}
 }
 
+func TestGatewayLogUsesPolicyDimension(t *testing.T) {
+	f := newFixture(t, 3)
+	capture := &logCapture{}
+	f.handler = (&Server{Store: f.store, Runtime: f.runtime, Client: proxy.NewClient(time.Second), GatewayKey: "gateway-secret", Logger: capture}).Handler()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, nativeResponse(domain.OpenAIChat))
+	}))
+	defer upstream.Close()
+	f.route(t, draft("member", upstream.URL, domain.OpenAIChat))
+	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
+	if response.Code != http.StatusOK || len(capture.entries) != 1 {
+		t.Fatalf("response/log entries = %d %+v", response.Code, capture.entries)
+	}
+	if capture.entries[0].PolicyID != mustRoutePolicyID(t, f.store, "public") || capture.entries[0].Model != "public" {
+		t.Fatalf("log entry = %+v", capture.entries[0])
+	}
+}
+
 func TestClientCancellationCancelsUpstreamAndDoesNotInventUsage(t *testing.T) {
 	f := newFixture(t, 3)
 	started := make(chan struct{})
@@ -494,7 +626,7 @@ func TestClientCancellationCancelsUpstreamAndDoesNotInventUsage(t *testing.T) {
 		close(canceled)
 	}))
 	defer upstream.Close()
-	_, members := f.group(t, draft("member", upstream.URL, domain.OpenAIChat))
+	_, members := f.route(t, draft("member", upstream.URL, domain.OpenAIChat))
 	gatewayServer := httptest.NewServer(f.handler)
 	defer gatewayServer.Close()
 	ctx, cancel := context.WithCancel(context.Background())

@@ -63,7 +63,7 @@ class FormPage extends StatelessWidget {
                       border: Border.all(color: t.border),
                       borderRadius: BorderRadius.circular(AppConst.radiusCard),
                     ),
-                    padding: const EdgeInsets.all(26),
+                    padding: const EdgeInsets.fromLTRB(28, 26, 28, 26),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,

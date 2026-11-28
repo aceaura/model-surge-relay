@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../theme.dart';
 
-enum BandTone { primary, success, warn, danger, neutral }
+enum BandTone { primary, success, warn, danger, violet, neutral }
 
 class BandStat {
   const BandStat(this.label, this.count, {this.tone = BandTone.neutral});
@@ -13,6 +13,33 @@ class BandStat {
   final String label;
   final int count;
   final BandTone tone;
+}
+
+const _lightChipColors = [
+  (Color(0xFFDDF2E4), Color(0xFF15803D)),
+  (Color(0xFFE0ECFD), Color(0xFF2E49D6)),
+  (Color(0xFFF0E9FD), Color(0xFF6D4BD8)),
+  (Color(0xFFFCF0DC), Color(0xFFB37209)),
+  (Color(0xFFFBE7E7), Color(0xFFC03535)),
+  (Color(0xFFDFF2F0), Color(0xFF0F766E)),
+];
+const _darkChipColors = [
+  (Color(0xFF173627), Color(0xFF9BE7C2)),
+  (Color(0xFF1B2A4A), Color(0xFF9DB4F5)),
+  (Color(0xFF2A2145), Color(0xFFC4B0F5)),
+  (Color(0xFF3A2E17), Color(0xFFE8C078)),
+  (Color(0xFF3D2020), Color(0xFFE8A0A0)),
+  (Color(0xFF14322F), Color(0xFF7ED6CC)),
+];
+
+(Color, Color) _chipColors(String key, bool dark) {
+  final palette = dark ? _darkChipColors : _lightChipColors;
+  var hash = 0;
+  for (final unit in key.codeUnits) {
+    hash = (hash * 33 + unit) & 0x7fffffff;
+  }
+  hash = (hash * 2654435761) & 0x7fffffff;
+  return palette[hash % palette.length];
 }
 
 /// 页面摘要、可点击统计和可选多关键字标签搜索。
@@ -159,8 +186,8 @@ class _SummaryBandState extends State<SummaryBand> {
   Widget build(BuildContext context) {
     final t = context.tokens;
     return Container(
-      margin: const EdgeInsets.fromLTRB(24, 0, 24, 16),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+      margin: const EdgeInsets.fromLTRB(24, 2, 24, 12),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: BoxDecoration(
         color: t.surface,
         border: Border.all(color: t.border),
@@ -225,11 +252,13 @@ class _SummaryBandState extends State<SummaryBand> {
 
   Widget _stat(BandStat stat) {
     final t = context.tokens;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final (background, foreground) = switch (stat.tone) {
-      BandTone.primary => (t.primarySoft, t.primaryInk),
+      BandTone.primary => _chipColors(stat.label, dark),
       BandTone.success => (t.successSoft, t.success),
       BandTone.warn => (t.warn.withValues(alpha: .12), t.warn),
       BandTone.danger => (t.dangerSoft, t.danger),
+      BandTone.violet => (t.violet.withValues(alpha: .10), t.violet),
       BandTone.neutral => (t.bg, t.dim),
     };
     final active = _keywords.any(
@@ -350,8 +379,9 @@ class _SummaryBandState extends State<SummaryBand> {
   }
 
   Widget _keywordChip(int index) {
-    final t = context.tokens;
     final keyword = _keywords[index];
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final (background, foreground) = _chipColors(keyword, dark);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -361,7 +391,7 @@ class _SummaryBandState extends State<SummaryBand> {
           child: Container(
             padding: const EdgeInsets.fromLTRB(8, 3, 9, 2),
             decoration: BoxDecoration(
-              color: t.primarySoft,
+              color: background,
               borderRadius: BorderRadius.circular(7),
             ),
             child: Stack(
@@ -372,13 +402,13 @@ class _SummaryBandState extends State<SummaryBand> {
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w500,
-                    color: t.primaryInk,
+                    color: foreground,
                   ),
                 ),
                 Positioned(
                   top: -4,
                   right: -7,
-                  child: Icon(Icons.close, size: 9, color: t.primaryInk),
+                  child: Icon(Icons.close, size: 9, color: foreground),
                 ),
               ],
             ),

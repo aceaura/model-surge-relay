@@ -18,7 +18,7 @@ import (
 )
 
 func TestHealthReportsDatabaseAndConfiguration(t *testing.T) {
-	st := testenv.Store(t)
+	st := testenv.Open(t)
 	api := &Server{Gateway: http.NotFoundHandler(), Admin: http.NotFoundHandler(), Store: st, Cache: cache.New(&healthBackend{}, time.Minute), ConfigurationReady: true}
 	handler := api.Handler()
 	request := httptest.NewRequest(http.MethodGet, "/healthz", nil)
@@ -59,10 +59,10 @@ func TestSplitHandlersKeepManagementAndGatewayRoutesSeparate(t *testing.T) {
 		path    string
 		want    int
 	}{
-		{name: "admin route on admin listener", handler: api.AdminHandler(), path: "/admin/groups", want: http.StatusNoContent},
+		{name: "admin route on admin listener", handler: api.AdminHandler(), path: "/admin/policies", want: http.StatusNoContent},
 		{name: "gateway route rejected by admin listener", handler: api.AdminHandler(), path: "/v1/models", want: http.StatusNotFound},
 		{name: "gateway route on gateway listener", handler: api.GatewayHandler(), path: "/v1/models", want: http.StatusNoContent},
-		{name: "admin route rejected by gateway listener", handler: api.GatewayHandler(), path: "/admin/groups", want: http.StatusNotFound},
+		{name: "admin route rejected by gateway listener", handler: api.GatewayHandler(), path: "/admin/policies", want: http.StatusNotFound},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -80,14 +80,14 @@ func TestStructuredGatewayLogIsCompleteAndSecretFree(t *testing.T) {
 	logger := SlogLogger{Log: slog.New(slog.NewJSONHandler(&buffer, nil))}
 	logger.GatewayRequest(gateway.LogEntry{
 		RequestID: "request-id", Model: "public", Protocol: domain.OpenAIChat,
-		UpstreamID: "upstream-id", Attempts: 2, Status: 200, Duration: 12 * time.Millisecond,
+		PolicyID: "policy-id", UpstreamID: "upstream-id", Attempts: 2, Status: 200, Duration: 12 * time.Millisecond,
 	})
 	raw := buffer.String()
 	var fields map[string]any
 	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"request_id", "model", "protocol", "upstream_id", "attempts", "status", "duration_ms"} {
+	for _, name := range []string{"request_id", "model", "protocol", "policy_id", "upstream_id", "attempts", "status", "duration_ms"} {
 		if _, ok := fields[name]; !ok {
 			t.Errorf("missing log field %s: %s", name, raw)
 		}

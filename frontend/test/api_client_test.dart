@@ -9,7 +9,7 @@ import 'package:msr_admin/models.dart';
 import 'test_support.dart';
 
 void main() {
-  test('独立 Upstream CRUD 不携带 Group 或 position', () async {
+  test('独立 Upstream CRUD 不携带 Policy 或 position', () async {
     final requests = <http.Request>[];
     final client = fakeClient((request) async {
       requests.add(request);
@@ -45,79 +45,111 @@ void main() {
     await client.deleteUpstream('u1');
     expect(requests[1].url.path, '/admin/upstreams');
     expect(jsonDecode(requests[1].body)['api_key'], 'secret');
-    expect(jsonDecode(requests[1].body).containsKey('group_id'), isFalse);
+    expect(jsonDecode(requests[1].body).containsKey('policy_id'), isFalse);
     expect(requests[2].url.toString(), contains('/admin/upstreams/u%201'));
     expect(jsonDecode(requests[3].body).containsKey('api_key'), isFalse);
     expect(requests[4].method, 'DELETE');
   });
 
-  test('Group CRUD 与上游 N:N 绑定使用独立端点', () async {
+  test('Policy CRUD 使用聚合端点并一次提交 custom 与有序成员', () async {
     final requests = <http.Request>[];
     final client = fakeClient((request) async {
       requests.add(request);
-      if (request.method == 'GET' && request.url.path == '/admin/groups') {
+      if (request.method == 'GET' && request.url.path == '/admin/policies') {
         return http.Response(
           jsonEncode({
-            'groups': [groupJson()],
-          }),
-          200,
-        );
-      }
-      if (request.url.path.endsWith('/upstreams')) {
-        if (request.method == 'PUT') {
-          return http.Response(
-            jsonEncode({
-              'bindings': [
-                groupUpstreamBindingJson(upstreamId: 'u2'),
-                groupUpstreamBindingJson(upstreamId: 'u1', position: 1),
-              ],
-            }),
-            200,
-          );
-        }
-        return http.Response(
-          jsonEncode({
-            'bindings': [groupUpstreamBindingJson(upstreamId: 'u1')],
+            'policies': [policyJson(upstreamCount: 2, downstreamCount: 1)],
           }),
           200,
         );
       }
       if (request.method == 'DELETE') return http.Response('', 204);
       return http.Response(
-        jsonEncode(groupJson()),
+        jsonEncode(policyJson()),
         request.method == 'POST' ? 201 : 200,
       );
     });
-    await client.listGroups();
-    await client.createGroup(Group(id: '', name: 'pool'));
-    await client.getGroup('g1');
-    await client.updateGroup(Group(id: 'g1', name: 'pool'));
-    final initial = await client.listGroupUpstreams('g1');
-    final result = await client.replaceGroupUpstreams('g1', [
-      GroupUpstreamBinding(
-        upstreamId: 'u2',
-        upstream: Upstream.fromJson(upstreamJson(id: 'u2')),
+
+    final policies = await client.listPolicies();
+    expect(policies.single.upstreamCount, 2);
+    expect(policies.single.downstreamCount, 1);
+    const custom = CustomStrategy(
+      order: 'round_robin',
+      maxAttempts: 3,
+      retryOn: ['transport', 'status_429', 'status_5xx'],
+    );
+    await client.createPolicy(
+      PolicyDraft(
+        name: 'pool',
+        note: 'primary pool',
+        mode: 'custom',
+        custom: custom,
+        upstreams: [
+          PolicyUpstreamBinding(
+            upstreamId: 'u2',
+            upstream: Upstream.fromJson(upstreamJson(id: 'u2')),
+          ),
+          PolicyUpstreamBinding(
+            upstreamId: 'u1',
+            upstream: Upstream.fromJson(upstreamJson(id: 'u1')),
+            enabled: false,
+          ),
+        ],
       ),
-      initial.single.copyWith(enabled: false),
-    ]);
-    expect(requests[5].url.path, '/admin/groups/g1/upstreams');
-    expect(jsonDecode(requests[5].body), {
-      'bindings': [
+    );
+    await client.getPolicy('p 1');
+    await client.updatePolicy(
+      const PolicyDraft(
+        id: 'p1',
+        name: 'pool',
+        note: 'primary pool',
+        mode: 'failover',
+        custom: custom,
+      ),
+    );
+    await client.deletePolicy('p1');
+
+    expect(requests[1].url.path, '/admin/policies');
+    expect(jsonDecode(requests[1].body), {
+      'name': 'pool',
+      'note': 'primary pool',
+      'enabled': true,
+      'mode': 'custom',
+      'custom': {
+        'order': 'round_robin',
+        'max_attempts': 3,
+        'retry_on': ['transport', 'status_429', 'status_5xx'],
+      },
+      'upstreams': [
         {'upstream_id': 'u2', 'enabled': true},
         {'upstream_id': 'u1', 'enabled': false},
       ],
     });
-    expect(result.map((binding) => binding.upstreamId), ['u2', 'u1']);
-    await client.deleteGroup('g1');
+    expect(requests[2].url.toString(), contains('/admin/policies/p%201'));
+    expect(requests[3].url.path, '/admin/policies/p1');
+    final update = jsonDecode(requests[3].body) as Map<String, dynamic>;
+    expect(update.containsKey('custom'), isFalse);
+    expect(update['upstreams'], isEmpty);
+    expect(requests[4].method, 'DELETE');
+    expect(
+      requests.every((request) => !request.url.path.contains('/groups')),
+      isTrue,
+    );
   });
 
-  test('Downstream CRUD、组绑定和 dry-run 完整使用新契约', () async {
+  test('Downstream CRUD 只写 policy_id，dry-run 解析完整策略结果', () async {
     final requests = <http.Request>[];
     final client = fakeClient((request) async {
       requests.add(request);
       if (request.url.path.endsWith('/dry-run')) {
         return http.Response(
           jsonEncode({
+            'policy_id': 'p1',
+            'policy_name': 'pool',
+            'mode': 'custom',
+            'effective_order': 'round_robin',
+            'max_attempts': 3,
+            'offset': 8,
             'candidates': [
               {
                 'id': 'u1',
@@ -125,18 +157,16 @@ void main() {
                 'protocol': 'openai_chat',
                 'native_model': 'gpt',
                 'position': 0,
-                'group_id': 'g1',
-                'group_name': 'pool',
-                'group_position': 0,
-                'upstream_position': 0,
+                'policy_id': 'p1',
+                'policy_name': 'pool',
               },
             ],
             'excluded': [
               {
                 'upstream_id': 'u2',
                 'name': 'b',
-                'group_id': 'g1',
-                'group_name': 'pool',
+                'policy_id': 'p1',
+                'policy_name': 'pool',
                 'reason': 'binding_disabled',
               },
             ],
@@ -144,16 +174,7 @@ void main() {
           200,
         );
       }
-      if (request.url.path.endsWith('/groups') &&
-          request.url.path != '/admin/groups') {
-        return http.Response(
-          jsonEncode({
-            'bindings': [downstreamGroupBindingJson(groupId: 'g1')],
-          }),
-          200,
-        );
-      }
-      if (request.method == 'GET') {
+      if (request.method == 'GET' && request.url.path == '/admin/downstreams') {
         return http.Response(
           jsonEncode({
             'downstreams': [downstreamJson()],
@@ -167,29 +188,49 @@ void main() {
         request.method == 'POST' ? 201 : 200,
       );
     });
-    expect((await client.listDownstreams()).single.name, 'public-model');
-    await client.createDownstream(Downstream(id: '', name: 'public-model'));
-    await client.getDownstream('d1');
-    await client.updateDownstream(Downstream(id: 'd1', name: 'public-model'));
-    final bindings = await client.listDownstreamGroups('d1');
-    await client.replaceDownstreamGroups('d1', bindings);
+
+    expect((await client.listDownstreams()).single.policyName, 'pool');
+    await client.createDownstream(
+      const DownstreamDraft(name: 'public-model', policyId: 'p1'),
+    );
+    await client.getDownstream('d 1');
+    await client.updateDownstream(
+      const DownstreamDraft(
+        id: 'd1',
+        name: 'public-model',
+        policyId: 'p2',
+        enabled: false,
+      ),
+    );
     final selection = await client.dryRun(
       'd1',
       'openai_chat',
       triedIds: ['u0'],
     );
-    expect(requests[5].url.path, '/admin/downstreams/d1/groups');
-    expect(requests[6].url.path, '/admin/downstreams/d1/dry-run');
-    expect(jsonDecode(requests[6].body), {
+    await client.deleteDownstream('d1');
+
+    final create = jsonDecode(requests[1].body) as Map<String, dynamic>;
+    expect(create['policy_id'], 'p1');
+    expect(create.containsKey('groups'), isFalse);
+    expect(create.containsKey('bindings'), isFalse);
+    expect(requests[2].url.toString(), contains('/admin/downstreams/d%201'));
+    expect(jsonDecode(requests[3].body)['policy_id'], 'p2');
+    expect(requests[4].url.path, '/admin/downstreams/d1/dry-run');
+    expect(jsonDecode(requests[4].body), {
       'protocol': 'openai_chat',
       'tried_ids': ['u0'],
     });
-    expect(selection.candidates.single.groupName, 'pool');
+    expect(selection.policyId, 'p1');
+    expect(selection.policyName, 'pool');
+    expect(selection.mode, 'custom');
+    expect(selection.effectiveOrder, 'round_robin');
+    expect(selection.maxAttempts, 3);
+    expect(selection.offset, 8);
+    expect(selection.candidates.single.policyName, 'pool');
     expect(selection.excluded.single.reason, 'binding_disabled');
-    await client.deleteDownstream('d1');
   });
 
-  test('runtime 按 upstream_id 重置并解析多组', () async {
+  test('runtime 按 upstream_id 重置并解析多策略归属', () async {
     final requests = <http.Request>[];
     final client = fakeClient((request) async {
       requests.add(request);
@@ -200,8 +241,8 @@ void main() {
             {
               'upstream_id': 'u1',
               'upstream_name': 'a',
-              'group_ids': ['g1', 'g2'],
-              'group_names': ['one', 'two'],
+              'policy_ids': ['p1', 'p2'],
+              'policy_names': ['one', 'two'],
               'enabled': true,
               'has_record': true,
               'cooling': false,
@@ -219,7 +260,8 @@ void main() {
       );
     });
     final state = (await client.listRuntime()).single;
-    expect(state.groupNames, ['one', 'two']);
+    expect(state.policyIds, ['p1', 'p2']);
+    expect(state.policyNames, ['one', 'two']);
     expect(state.usage.cacheReadTokens, 3);
     await client.resetRuntime('upstream/1');
     expect(
@@ -228,14 +270,32 @@ void main() {
     );
   });
 
+  test('集合响应中的 null 列表统一返回空列表', () async {
+    final client = fakeClient((request) async {
+      final key = switch (request.url.path) {
+        '/admin/upstreams' => 'upstreams',
+        '/admin/policies' => 'policies',
+        '/admin/downstreams' => 'downstreams',
+        '/admin/runtime' => 'runtime',
+        _ => throw StateError('unexpected path'),
+      };
+      return http.Response(jsonEncode({key: null}), 200);
+    });
+
+    expect(await client.listUpstreams(), isEmpty);
+    expect(await client.listPolicies(), isEmpty);
+    expect(await client.listDownstreams(), isEmpty);
+    expect(await client.listRuntime(), isEmpty);
+  });
+
   test('管理错误、401、传输失败与非 JSON 错误保持映射', () async {
     final invalid = fakeClient(
       (_) async => http.Response(
         jsonEncode({
           'error': {
             'code': 'invalid_request',
-            'message': 'bad base url',
-            'field': 'base_url',
+            'message': 'retry conditions required',
+            'field': 'custom.retry_on',
             'retryable': true,
           },
         }),
@@ -243,15 +303,21 @@ void main() {
       ),
     );
     expect(
-      invalid.listGroups(),
+      invalid.createPolicy(
+        const PolicyDraft(
+          name: 'pool',
+          mode: 'custom',
+          custom: CustomStrategy(maxAttempts: 2, retryOn: []),
+        ),
+      ),
       throwsA(
         isA<ValidationException>()
-            .having((error) => error.field, 'field', 'base_url')
+            .having((error) => error.field, 'field', 'custom.retry_on')
             .having((error) => error.retryable, 'retryable', isTrue),
       ),
     );
     final unauthorized = fakeClient((_) async => http.Response('{}', 401));
-    expect(unauthorized.listGroups(), throwsA(isA<UnauthorizedException>()));
+    expect(unauthorized.listPolicies(), throwsA(isA<UnauthorizedException>()));
     final unreachable = ApiClient(
       baseUrl: 'http://relay.test',
       adminKey: 'k',
@@ -259,10 +325,10 @@ void main() {
         (_) async => throw http.ClientException('offline'),
       ),
     );
-    expect(unreachable.listGroups(), throwsA(isA<UnreachableException>()));
+    expect(unreachable.listPolicies(), throwsA(isA<UnreachableException>()));
     final bad = fakeClient((_) async => http.Response('oops', 503));
     expect(
-      bad.listGroups(),
+      bad.listPolicies(),
       throwsA(
         isA<ValidationException>().having(
           (error) => error.retryable,

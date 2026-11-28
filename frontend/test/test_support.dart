@@ -26,16 +26,26 @@ Future<void> pumpPage(WidgetTester tester, Widget child) async {
   await tester.pumpAndSettle();
 }
 
-Map<String, dynamic> groupJson({
-  String id = 'g1',
+Map<String, dynamic> policyJson({
+  String id = 'p1',
   String name = 'pool',
   String note = 'primary pool',
   bool enabled = true,
+  String mode = 'failover',
+  Map<String, dynamic>? custom,
+  List<Map<String, dynamic>>? upstreams,
+  int upstreamCount = 1,
+  int downstreamCount = 0,
 }) => {
   'id': id,
   'name': name,
   'note': note,
   'enabled': enabled,
+  'mode': mode,
+  'custom': ?custom,
+  'upstreams': ?upstreams,
+  'upstream_count': upstreamCount,
+  'downstream_count': downstreamCount,
   'created_at': '2026-11-28T08:00:00Z',
   'updated_at': '2026-11-28T09:00:00Z',
 };
@@ -45,11 +55,21 @@ Map<String, dynamic> downstreamJson({
   String name = 'public-model',
   String note = 'public endpoint',
   bool enabled = true,
+  String policyId = 'p1',
+  String policyName = 'pool',
+  String policyMode = 'failover',
+  int upstreamCount = 1,
 }) => {
   'id': id,
   'name': name,
   'note': note,
   'enabled': enabled,
+  'policy_id': policyId,
+  'policy': {
+    'name': policyName,
+    'mode': policyMode,
+    'upstream_count': upstreamCount,
+  },
   'created_at': '2026-11-28T08:00:00Z',
   'updated_at': '2026-11-28T09:00:00Z',
 };
@@ -81,7 +101,7 @@ Map<String, dynamic> upstreamJson({
   'updated_at': '2026-11-28T09:00:00Z',
 };
 
-Map<String, dynamic> groupUpstreamBindingJson({
+Map<String, dynamic> policyUpstreamBindingJson({
   required String upstreamId,
   bool enabled = true,
   int position = 0,
@@ -91,16 +111,4 @@ Map<String, dynamic> groupUpstreamBindingJson({
   'enabled': enabled,
   'position': position,
   'upstream': upstream ?? upstreamJson(id: upstreamId),
-};
-
-Map<String, dynamic> downstreamGroupBindingJson({
-  required String groupId,
-  bool enabled = true,
-  int position = 0,
-  Map<String, dynamic>? group,
-}) => {
-  'group_id': groupId,
-  'enabled': enabled,
-  'position': position,
-  'group': group ?? groupJson(id: groupId),
 };

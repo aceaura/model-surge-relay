@@ -8,6 +8,20 @@ import 'package:msr_admin/ui/summary_band.dart';
 import 'package:msr_admin/ui/top_toast.dart';
 
 void main() {
+  test('主题与 Upstream 翡翠绿及禁用框边框保持一致', () {
+    expect(AppTokens.light.primary, const Color(0xFF16A34A));
+    expect(AppTokens.light.primaryInk, const Color(0xFF15803D));
+    expect(AppTokens.light.primarySoft, const Color(0xFFDDF2E4));
+    expect(AppTokens.dark.primary, const Color(0xFF34C77B));
+    final theme = buildAppTheme();
+    final input = theme.inputDecorationTheme;
+    expect(input.disabledBorder, isNotNull);
+    expect(
+      (input.disabledBorder as OutlineInputBorder).borderSide.color,
+      (input.enabledBorder as OutlineInputBorder).borderSide.color,
+    );
+  });
+
   testWidgets('SummaryBand 多关键字落词、去重并可点击统计', (tester) async {
     final queries = <String>[];
     await tester.pumpWidget(

@@ -20,19 +20,17 @@ import (
 const migrationLock int64 = 0x4d53525f4d494752
 
 type Result struct {
-	GroupsInserted           int `json:"groups_inserted"`
-	GroupsSkipped            int `json:"groups_skipped"`
-	UpstreamsInserted        int `json:"upstreams_inserted"`
-	UpstreamsSkipped         int `json:"upstreams_skipped"`
-	DownstreamsInserted      int `json:"downstreams_inserted"`
-	DownstreamsSkipped       int `json:"downstreams_skipped"`
-	GroupUpstreamsInserted   int `json:"group_upstreams_inserted"`
-	GroupUpstreamsSkipped    int `json:"group_upstreams_skipped"`
-	DownstreamGroupsInserted int `json:"downstream_groups_inserted"`
-	DownstreamGroupsSkipped  int `json:"downstream_groups_skipped"`
-	RuntimeInserted          int `json:"runtime_inserted"`
-	RuntimeSkipped           int `json:"runtime_skipped"`
-	Modified                 int `json:"modified"`
+	PoliciesInserted        int `json:"policies_inserted"`
+	PoliciesSkipped         int `json:"policies_skipped"`
+	UpstreamsInserted       int `json:"upstreams_inserted"`
+	UpstreamsSkipped        int `json:"upstreams_skipped"`
+	DownstreamsInserted     int `json:"downstreams_inserted"`
+	DownstreamsSkipped      int `json:"downstreams_skipped"`
+	PolicyUpstreamsInserted int `json:"policy_upstreams_inserted"`
+	PolicyUpstreamsSkipped  int `json:"policy_upstreams_skipped"`
+	RuntimeInserted         int `json:"runtime_inserted"`
+	RuntimeSkipped          int `json:"runtime_skipped"`
+	Modified                int `json:"modified"`
 }
 
 // Migrate imports one consistent read-only SQLite backup in a single PG data
@@ -85,27 +83,32 @@ func Migrate(ctx context.Context, sqlitePath, pgDSN string, caches ...*cache.Cac
 
 func importRows(ctx context.Context, tx pgx.Tx, source, target *Snapshot) (Result, error) {
 	var result Result
-	targetGroups := groupMap(target.Groups)
-	targetGroupNames := make(map[string]string, len(target.Groups))
-	for _, group := range target.Groups {
-		targetGroupNames[group.Name] = group.ID
+	targetPolicies := policyMap(target.Policies)
+	targetPolicyNames := make(map[string]string, len(target.Policies))
+	for _, policy := range target.Policies {
+		targetPolicyNames[policy.Name] = policy.ID
 	}
-	for _, group := range source.Groups {
-		if id, exists := targetGroupNames[group.Name]; exists && id != group.ID {
-			return Result{}, errors.New("migration conflict: group name belongs to another id")
+	for _, policy := range source.Policies {
+		if id, exists := targetPolicyNames[policy.Name]; exists && id != policy.ID {
+			return Result{}, errors.New("migration conflict: policy name belongs to another id")
 		}
-		if existing, exists := targetGroups[group.ID]; exists {
-			if !equalGroup(existing, group) {
-				return Result{}, errors.New("migration conflict: group id has different content")
+		if existing, exists := targetPolicies[policy.ID]; exists {
+			if !equalPolicy(existing, policy) {
+				return Result{}, errors.New("migration conflict: policy id has different content")
 			}
-			result.GroupsSkipped++
+			result.PoliciesSkipped++
 			continue
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO groups (id, name, note, enabled, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6)`, group.ID, group.Name, group.Note, group.Enabled, group.CreatedAt, group.UpdatedAt); err != nil {
-			return Result{}, errors.New("import PostgreSQL group")
+		custom, err := encodePolicyCustom(policy.Custom)
+		if err != nil {
+			return Result{}, errors.New("encode policy custom strategy for migration")
 		}
-		result.GroupsInserted++
+		if _, err := tx.Exec(ctx, `INSERT INTO policies (id, name, note, enabled, mode, custom, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)`, policy.ID, policy.Name, policy.Note, policy.Enabled,
+			policy.Mode, custom, policy.CreatedAt, policy.UpdatedAt); err != nil {
+			return Result{}, errors.New("import PostgreSQL policy")
+		}
+		result.PoliciesInserted++
 	}
 
 	targetUpstreams := upstreamMap(target.Upstreams)
@@ -159,46 +162,29 @@ func importRows(ctx context.Context, tx pgx.Tx, source, target *Snapshot) (Resul
 			result.DownstreamsSkipped++
 			continue
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO downstreams (id, name, note, enabled, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6)`, downstream.ID, downstream.Name, downstream.Note, downstream.Enabled,
-			downstream.CreatedAt, downstream.UpdatedAt); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO downstreams (id, name, note, enabled, policy_id, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)`, downstream.ID, downstream.Name, downstream.Note, downstream.Enabled,
+			downstream.PolicyID, downstream.CreatedAt, downstream.UpdatedAt); err != nil {
 			return Result{}, errors.New("import PostgreSQL downstream")
 		}
 		result.DownstreamsInserted++
 	}
 
-	targetGroupUpstreams := groupUpstreamMap(target.GroupUpstreams)
-	for _, binding := range source.GroupUpstreams {
-		key := groupUpstreamKey{groupID: binding.GroupID, upstreamID: binding.UpstreamID}
-		if existing, exists := targetGroupUpstreams[key]; exists {
+	targetPolicyUpstreams := policyUpstreamMap(target.PolicyUpstreams)
+	for _, binding := range source.PolicyUpstreams {
+		key := policyUpstreamKey{policyID: binding.PolicyID, upstreamID: binding.UpstreamID}
+		if existing, exists := targetPolicyUpstreams[key]; exists {
 			if existing != binding {
-				return Result{}, errors.New("migration conflict: group upstream binding has different content")
+				return Result{}, errors.New("migration conflict: policy upstream binding has different content")
 			}
-			result.GroupUpstreamsSkipped++
+			result.PolicyUpstreamsSkipped++
 			continue
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO group_upstreams (group_id, upstream_id, enabled, position)
-			VALUES ($1, $2, $3, $4)`, binding.GroupID, binding.UpstreamID, binding.Enabled, binding.Position); err != nil {
-			return Result{}, errors.New("import PostgreSQL group upstream binding")
+		if _, err := tx.Exec(ctx, `INSERT INTO policy_upstreams (policy_id, upstream_id, enabled, position)
+			VALUES ($1, $2, $3, $4)`, binding.PolicyID, binding.UpstreamID, binding.Enabled, binding.Position); err != nil {
+			return Result{}, errors.New("import PostgreSQL policy upstream binding")
 		}
-		result.GroupUpstreamsInserted++
-	}
-
-	targetDownstreamGroups := downstreamGroupMap(target.DownstreamGroups)
-	for _, binding := range source.DownstreamGroups {
-		key := downstreamGroupKey{downstreamID: binding.DownstreamID, groupID: binding.GroupID}
-		if existing, exists := targetDownstreamGroups[key]; exists {
-			if existing != binding {
-				return Result{}, errors.New("migration conflict: downstream group binding has different content")
-			}
-			result.DownstreamGroupsSkipped++
-			continue
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO downstream_groups (downstream_id, group_id, enabled, position)
-			VALUES ($1, $2, $3, $4)`, binding.DownstreamID, binding.GroupID, binding.Enabled, binding.Position); err != nil {
-			return Result{}, errors.New("import PostgreSQL downstream group binding")
-		}
-		result.DownstreamGroupsInserted++
+		result.PolicyUpstreamsInserted++
 	}
 
 	targetRuntime := runtimeMap(target.Runtime)
@@ -222,15 +208,14 @@ func importRows(ctx context.Context, tx pgx.Tx, source, target *Snapshot) (Resul
 }
 
 func ensureNoExtras(source, target *Snapshot) error {
-	groups := groupMap(source.Groups)
+	policies := policyMap(source.Policies)
 	upstreams := upstreamMap(source.Upstreams)
-	groupUpstreams := groupUpstreamMap(source.GroupUpstreams)
+	policyUpstreams := policyUpstreamMap(source.PolicyUpstreams)
 	downstreams := downstreamMap(source.Downstreams)
-	downstreamGroups := downstreamGroupMap(source.DownstreamGroups)
 	states := runtimeMap(source.Runtime)
-	for id := range groupMap(target.Groups) {
-		if _, ok := groups[id]; !ok {
-			return errors.New("migration conflict: target contains an extra group")
+	for id := range policyMap(target.Policies) {
+		if _, ok := policies[id]; !ok {
+			return errors.New("migration conflict: target contains an extra policy")
 		}
 	}
 	for id := range upstreamMap(target.Upstreams) {
@@ -238,19 +223,14 @@ func ensureNoExtras(source, target *Snapshot) error {
 			return errors.New("migration conflict: target contains an extra upstream")
 		}
 	}
-	for key := range groupUpstreamMap(target.GroupUpstreams) {
-		if _, ok := groupUpstreams[key]; !ok {
-			return errors.New("migration conflict: target contains an extra group upstream binding")
+	for key := range policyUpstreamMap(target.PolicyUpstreams) {
+		if _, ok := policyUpstreams[key]; !ok {
+			return errors.New("migration conflict: target contains an extra policy upstream binding")
 		}
 	}
 	for id := range downstreamMap(target.Downstreams) {
 		if _, ok := downstreams[id]; !ok {
 			return errors.New("migration conflict: target contains an extra downstream")
-		}
-	}
-	for key := range downstreamGroupMap(target.DownstreamGroups) {
-		if _, ok := downstreamGroups[key]; !ok {
-			return errors.New("migration conflict: target contains an extra downstream group binding")
 		}
 	}
 	for id := range runtimeMap(target.Runtime) {
@@ -261,17 +241,17 @@ func ensureNoExtras(source, target *Snapshot) error {
 	return nil
 }
 
-func (s *Snapshot) GroupsByID() map[string]domain.Group       { return groupMap(s.Groups) }
+func (s *Snapshot) PoliciesByID() map[string]domain.Policy    { return policyMap(s.Policies) }
 func (s *Snapshot) UpstreamsByID() map[string]domain.Upstream { return upstreamMap(s.Upstreams) }
 func (s *Snapshot) DownstreamsByID() map[string]domain.Downstream {
 	return downstreamMap(s.Downstreams)
 }
 func (s *Snapshot) RuntimeByID() map[string]domain.Runtime { return runtimeMap(s.Runtime) }
 
-func groupMap(groups []domain.Group) map[string]domain.Group {
-	out := make(map[string]domain.Group, len(groups))
-	for _, group := range groups {
-		out[group.ID] = group
+func policyMap(policies []domain.Policy) map[string]domain.Policy {
+	out := make(map[string]domain.Policy, len(policies))
+	for _, policy := range policies {
+		out[policy.ID] = policy
 	}
 	return out
 }
@@ -292,28 +272,15 @@ func downstreamMap(downstreams []domain.Downstream) map[string]domain.Downstream
 	return out
 }
 
-type groupUpstreamKey struct {
-	groupID    string
+type policyUpstreamKey struct {
+	policyID   string
 	upstreamID string
 }
 
-func groupUpstreamMap(bindings []GroupUpstreamBinding) map[groupUpstreamKey]GroupUpstreamBinding {
-	out := make(map[groupUpstreamKey]GroupUpstreamBinding, len(bindings))
+func policyUpstreamMap(bindings []PolicyUpstreamBinding) map[policyUpstreamKey]PolicyUpstreamBinding {
+	out := make(map[policyUpstreamKey]PolicyUpstreamBinding, len(bindings))
 	for _, binding := range bindings {
-		out[groupUpstreamKey{groupID: binding.GroupID, upstreamID: binding.UpstreamID}] = binding
-	}
-	return out
-}
-
-type downstreamGroupKey struct {
-	downstreamID string
-	groupID      string
-}
-
-func downstreamGroupMap(bindings []DownstreamGroupBinding) map[downstreamGroupKey]DownstreamGroupBinding {
-	out := make(map[downstreamGroupKey]DownstreamGroupBinding, len(bindings))
-	for _, binding := range bindings {
-		out[downstreamGroupKey{downstreamID: binding.DownstreamID, groupID: binding.GroupID}] = binding
+		out[policyUpstreamKey{policyID: binding.PolicyID, upstreamID: binding.UpstreamID}] = binding
 	}
 	return out
 }
@@ -327,18 +294,17 @@ func runtimeMap(states []domain.Runtime) map[string]domain.Runtime {
 }
 
 func verify(source, target *Snapshot) error {
-	if len(source.Groups) != len(target.Groups) ||
+	if len(source.Policies) != len(target.Policies) ||
 		len(source.Upstreams) != len(target.Upstreams) ||
-		len(source.GroupUpstreams) != len(target.GroupUpstreams) ||
+		len(source.PolicyUpstreams) != len(target.PolicyUpstreams) ||
 		len(source.Downstreams) != len(target.Downstreams) ||
-		len(source.DownstreamGroups) != len(target.DownstreamGroups) ||
 		len(source.Runtime) != len(target.Runtime) {
 		return errors.New("migration verification failed: table counts differ")
 	}
-	targetGroups := groupMap(target.Groups)
-	for _, group := range source.Groups {
-		if existing, ok := targetGroups[group.ID]; !ok || !equalGroup(group, existing) {
-			return errors.New("migration verification failed: group fields differ")
+	targetPolicies := policyMap(target.Policies)
+	for _, policy := range source.Policies {
+		if existing, ok := targetPolicies[policy.ID]; !ok || !equalPolicy(policy, existing) {
+			return errors.New("migration verification failed: policy fields differ")
 		}
 	}
 	targetUpstreams := upstreamMap(target.Upstreams)
@@ -347,24 +313,17 @@ func verify(source, target *Snapshot) error {
 			return errors.New("migration verification failed: upstream fields or headers differ")
 		}
 	}
-	targetGroupUpstreams := groupUpstreamMap(target.GroupUpstreams)
-	for _, binding := range source.GroupUpstreams {
-		key := groupUpstreamKey{groupID: binding.GroupID, upstreamID: binding.UpstreamID}
-		if existing, ok := targetGroupUpstreams[key]; !ok || existing != binding {
-			return errors.New("migration verification failed: group upstream binding fields differ")
+	targetPolicyUpstreams := policyUpstreamMap(target.PolicyUpstreams)
+	for _, binding := range source.PolicyUpstreams {
+		key := policyUpstreamKey{policyID: binding.PolicyID, upstreamID: binding.UpstreamID}
+		if existing, ok := targetPolicyUpstreams[key]; !ok || existing != binding {
+			return errors.New("migration verification failed: policy upstream binding fields differ")
 		}
 	}
 	targetDownstreams := downstreamMap(target.Downstreams)
 	for _, downstream := range source.Downstreams {
 		if existing, ok := targetDownstreams[downstream.ID]; !ok || !equalDownstream(downstream, existing) {
 			return errors.New("migration verification failed: downstream fields differ")
-		}
-	}
-	targetDownstreamGroups := downstreamGroupMap(target.DownstreamGroups)
-	for _, binding := range source.DownstreamGroups {
-		key := downstreamGroupKey{downstreamID: binding.DownstreamID, groupID: binding.GroupID}
-		if existing, ok := targetDownstreamGroups[key]; !ok || existing != binding {
-			return errors.New("migration verification failed: downstream group binding fields differ")
 		}
 	}
 	var sourceTotals, targetTotals domain.Usage
@@ -392,8 +351,10 @@ func add(a, b domain.Usage) domain.Usage {
 		CacheReadTokens: a.CacheReadTokens + b.CacheReadTokens, RequestCount: a.RequestCount + b.RequestCount}
 }
 
-func equalGroup(a, b domain.Group) bool {
-	return a.ID == b.ID && a.Name == b.Name && a.Note == b.Note && a.Enabled == b.Enabled && a.CreatedAt.Equal(b.CreatedAt) && a.UpdatedAt.Equal(b.UpdatedAt)
+func equalPolicy(a, b domain.Policy) bool {
+	return a.ID == b.ID && a.Name == b.Name && a.Note == b.Note && a.Enabled == b.Enabled &&
+		a.Mode == b.Mode && reflect.DeepEqual(a.Custom, b.Custom) &&
+		a.CreatedAt.Equal(b.CreatedAt) && a.UpdatedAt.Equal(b.UpdatedAt)
 }
 
 func equalUpstream(a, b domain.Upstream) bool {
@@ -406,7 +367,8 @@ func equalUpstream(a, b domain.Upstream) bool {
 }
 
 func equalDownstream(a, b domain.Downstream) bool {
-	return a.ID == b.ID && a.Name == b.Name && a.Note == b.Note && a.Enabled == b.Enabled && a.CreatedAt.Equal(b.CreatedAt) && a.UpdatedAt.Equal(b.UpdatedAt)
+	return a.ID == b.ID && a.Name == b.Name && a.Note == b.Note && a.Enabled == b.Enabled &&
+		a.PolicyID == b.PolicyID && a.CreatedAt.Equal(b.CreatedAt) && a.UpdatedAt.Equal(b.UpdatedAt)
 }
 
 func equalRuntime(a, b domain.Runtime) bool {
@@ -439,20 +401,42 @@ func nonNilStrip(strip []string) []string {
 	return strip
 }
 
+func encodePolicyCustom(custom *domain.CustomStrategy) (any, error) {
+	if custom == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(custom)
+	if err != nil {
+		return nil, err
+	}
+	return string(raw), nil
+}
+
 func readTarget(ctx context.Context, tx pgx.Tx) (*Snapshot, error) {
 	target := newSnapshot()
-	rows, err := tx.Query(ctx, `SELECT id, name, note, enabled, created_at, updated_at FROM groups ORDER BY id`)
+	rows, err := tx.Query(ctx, `SELECT id, name, note, enabled, mode, custom, created_at, updated_at FROM policies ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		var group domain.Group
-		if err := rows.Scan(&group.ID, &group.Name, &group.Note, &group.Enabled, &group.CreatedAt, &group.UpdatedAt); err != nil {
+		var policy domain.Policy
+		var custom []byte
+		if err := rows.Scan(&policy.ID, &policy.Name, &policy.Note, &policy.Enabled, &policy.Mode,
+			&custom, &policy.CreatedAt, &policy.UpdatedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		group.CreatedAt, group.UpdatedAt = group.CreatedAt.UTC(), group.UpdatedAt.UTC()
-		target.Groups = append(target.Groups, group)
+		if len(custom) > 0 {
+			var value domain.CustomStrategy
+			if err := json.Unmarshal(custom, &value); err != nil {
+				rows.Close()
+				return nil, errors.New("decode PostgreSQL policy custom strategy")
+			}
+			value.RetryOn = append([]domain.RetryCondition{}, value.RetryOn...)
+			policy.Custom = &value
+		}
+		policy.CreatedAt, policy.UpdatedAt = policy.CreatedAt.UTC(), policy.UpdatedAt.UTC()
+		target.Policies = append(target.Policies, policy)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -503,17 +487,17 @@ func readTarget(ctx context.Context, tx pgx.Tx) (*Snapshot, error) {
 	}
 	rows.Close()
 
-	rows, err = tx.Query(ctx, `SELECT group_id, upstream_id, enabled, position FROM group_upstreams ORDER BY group_id, upstream_id`)
+	rows, err = tx.Query(ctx, `SELECT policy_id, upstream_id, enabled, position FROM policy_upstreams ORDER BY policy_id, upstream_id`)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		var binding GroupUpstreamBinding
-		if err := rows.Scan(&binding.GroupID, &binding.UpstreamID, &binding.Enabled, &binding.Position); err != nil {
+		var binding PolicyUpstreamBinding
+		if err := rows.Scan(&binding.PolicyID, &binding.UpstreamID, &binding.Enabled, &binding.Position); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		target.GroupUpstreams = append(target.GroupUpstreams, binding)
+		target.PolicyUpstreams = append(target.PolicyUpstreams, binding)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -521,37 +505,19 @@ func readTarget(ctx context.Context, tx pgx.Tx) (*Snapshot, error) {
 	}
 	rows.Close()
 
-	rows, err = tx.Query(ctx, `SELECT id, name, note, enabled, created_at, updated_at FROM downstreams ORDER BY id`)
+	rows, err = tx.Query(ctx, `SELECT id, name, note, enabled, policy_id, created_at, updated_at FROM downstreams ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var downstream domain.Downstream
-		if err := rows.Scan(&downstream.ID, &downstream.Name, &downstream.Note, &downstream.Enabled,
+		if err := rows.Scan(&downstream.ID, &downstream.Name, &downstream.Note, &downstream.Enabled, &downstream.PolicyID,
 			&downstream.CreatedAt, &downstream.UpdatedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		downstream.CreatedAt, downstream.UpdatedAt = downstream.CreatedAt.UTC(), downstream.UpdatedAt.UTC()
 		target.Downstreams = append(target.Downstreams, downstream)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
-
-	rows, err = tx.Query(ctx, `SELECT downstream_id, group_id, enabled, position FROM downstream_groups ORDER BY downstream_id, group_id`)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var binding DownstreamGroupBinding
-		if err := rows.Scan(&binding.DownstreamID, &binding.GroupID, &binding.Enabled, &binding.Position); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		target.DownstreamGroups = append(target.DownstreamGroups, binding)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -595,8 +561,8 @@ func invalidate(ctx context.Context, c *cache.Cache) {
 
 // String deliberately contains counts only, never DSNs, upstream keys or headers.
 func (r Result) String() string {
-	return fmt.Sprintf("groups=%d/%d downstreams=%d/%d upstreams=%d/%d group_upstreams=%d/%d downstream_groups=%d/%d runtime=%d/%d modified=%d",
-		r.GroupsInserted, r.GroupsSkipped, r.DownstreamsInserted, r.DownstreamsSkipped,
-		r.UpstreamsInserted, r.UpstreamsSkipped, r.GroupUpstreamsInserted, r.GroupUpstreamsSkipped,
-		r.DownstreamGroupsInserted, r.DownstreamGroupsSkipped, r.RuntimeInserted, r.RuntimeSkipped, r.Modified)
+	return fmt.Sprintf("policies=%d/%d downstreams=%d/%d upstreams=%d/%d policy_upstreams=%d/%d runtime=%d/%d modified=%d",
+		r.PoliciesInserted, r.PoliciesSkipped, r.DownstreamsInserted, r.DownstreamsSkipped,
+		r.UpstreamsInserted, r.UpstreamsSkipped, r.PolicyUpstreamsInserted, r.PolicyUpstreamsSkipped,
+		r.RuntimeInserted, r.RuntimeSkipped, r.Modified)
 }

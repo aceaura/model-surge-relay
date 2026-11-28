@@ -12,11 +12,18 @@ abstract final class AppConst {
 
 /// 主题色板（ThemeExtension）：浅色/深色两套，组件经 context.tokens 取色。
 /// 中性色与 Upstream 端完全一致（近白灰底、白卡、浅边框），
-/// 主色保留 Relay 的品牌蓝（与 LOGO 渐变同源），形成同族不同色的产品识别。
+/// 主色与 Upstream 一致采用翡翠绿，形成同一配置中心的高保真视觉语言。
 class AppTokens extends ThemeExtension<AppTokens> {
   final Color bg, surface, border, ink, dim, faint;
   final Color primary, primaryInk, primarySoft;
-  final Color success, successSoft, warn, danger, dangerSoft;
+  final Color success,
+      successSoft,
+      warn,
+      warnSoft,
+      warnInk,
+      danger,
+      dangerSoft,
+      dangerInk;
   final Color violet;
   final Color brandA, brandB; // 品牌标识渐变起止
 
@@ -33,14 +40,17 @@ class AppTokens extends ThemeExtension<AppTokens> {
     required this.success,
     required this.successSoft,
     required this.warn,
+    required this.warnSoft,
+    required this.warnInk,
     required this.danger,
     required this.dangerSoft,
+    required this.dangerInk,
     required this.violet,
     required this.brandA,
     required this.brandB,
   });
 
-  /// 浅色（中性色对齐 Upstream；主色品牌蓝）。
+  /// 浅色（中性色与 Upstream 一致；主色翡翠绿）。
   static const light = AppTokens(
     bg: Color(0xFFF5F6F8),
     surface: Color(0xFFFFFFFF),
@@ -48,17 +58,20 @@ class AppTokens extends ThemeExtension<AppTokens> {
     ink: Color(0xFF171B24),
     dim: Color(0xFF57606E),
     faint: Color(0xFF7A8494),
-    primary: Color(0xFF3B5BFD),
-    primaryInk: Color(0xFF2E49D6),
-    primarySoft: Color(0xFFDEE6FF),
+    primary: Color(0xFF16A34A),
+    primaryInk: Color(0xFF15803D),
+    primarySoft: Color(0xFFDDF2E4),
     success: Color(0xFF1E9E62),
     successSoft: Color(0xFFE4F6EC),
     warn: Color(0xFFC98A0B),
+    warnSoft: Color(0xFFFCF3DF),
+    warnInk: Color(0xFF8F6407),
     danger: Color(0xFFC03535),
     dangerSoft: Color(0xFFFBEAEA),
+    dangerInk: Color(0xFFA12B2B),
     violet: Color(0xFF7A5AF8),
-    brandA: Color(0xFF3B5BFD),
-    brandB: Color(0xFF2E49D6),
+    brandA: Color(0xFF16A34A),
+    brandB: Color(0xFF15803D),
   );
 
   /// 深色（跟随系统）。
@@ -69,17 +82,20 @@ class AppTokens extends ThemeExtension<AppTokens> {
     ink: Color(0xFFE9EDF5),
     dim: Color(0xFFB4BDCC),
     faint: Color(0xFF98A2B6),
-    primary: Color(0xFF6B85FF),
-    primaryInk: Color(0xFFC3CFFF),
-    primarySoft: Color(0xFF24305C),
+    primary: Color(0xFF34C77B),
+    primaryInk: Color(0xFF9BE7C2),
+    primarySoft: Color(0xFF173627),
     success: Color(0xFF3FBF7F),
     successSoft: Color(0xFF15362B),
     warn: Color(0xFFE0A83C),
+    warnSoft: Color(0xFF3A2F16),
+    warnInk: Color(0xFFEFCB85),
     danger: Color(0xFFE26868),
     dangerSoft: Color(0xFF3D2020),
+    dangerInk: Color(0xFFF1AFAF),
     violet: Color(0xFF9E8CFC),
-    brandA: Color(0xFF5E79F0),
-    brandB: Color(0xFF3B5BFD),
+    brandA: Color(0xFF34C77B),
+    brandB: Color(0xFF16A34A),
   );
 
   @override
@@ -204,6 +220,10 @@ ThemeData _build(AppTokens t, Brightness brightness) {
         borderSide: BorderSide(color: t.border),
       ),
       enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppConst.radiusCtrl),
+        borderSide: BorderSide(color: t.border),
+      ),
+      disabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(AppConst.radiusCtrl),
         borderSide: BorderSide(color: t.border),
       ),

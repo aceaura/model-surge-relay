@@ -1,0 +1,811 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:msr_admin/api_client.dart';
+import 'package:msr_admin/models.dart';
+import 'package:msr_admin/pages/policies_page.dart';
+import 'package:msr_admin/theme.dart';
+import 'package:msr_admin/ui/collapsible_section.dart';
+import 'package:msr_admin/ui/draft_guard.dart';
+import 'package:msr_admin/ui/form_page.dart';
+import 'package:msr_admin/ui/hover_card.dart';
+import 'package:msr_admin/ui/page_header.dart';
+import 'package:msr_admin/ui/summary_band.dart';
+
+import 'test_support.dart';
+
+Map<String, dynamic> _bindingJson(
+  Map<String, dynamic> upstream,
+  String id, {
+  bool enabled = true,
+  int position = 0,
+}) => {
+  'upstream_id': id,
+  'enabled': enabled,
+  'position': position,
+  'upstream': upstream,
+};
+
+Map<String, dynamic> _policyJson({
+  required String id,
+  required String name,
+  required List<Map<String, dynamic>> upstreams,
+  List<String> upstreamIds = const [],
+  Set<String> disabledMembers = const {},
+  String note = '',
+  bool enabled = true,
+  String mode = 'failover',
+  Map<String, dynamic>? custom,
+  int downstreamCount = 0,
+}) => {
+  'id': id,
+  'name': name,
+  'note': note,
+  'enabled': enabled,
+  'mode': mode,
+  'custom': ?custom,
+  'upstreams': [
+    for (var index = 0; index < upstreamIds.length; index++)
+      _bindingJson(
+        upstreams.firstWhere((item) => item['id'] == upstreamIds[index]),
+        upstreamIds[index],
+        enabled: !disabledMembers.contains(upstreamIds[index]),
+        position: index,
+      ),
+  ],
+  'upstream_count': upstreamIds.length,
+  'downstream_count': downstreamCount,
+  'created_at': '2026-11-28T08:00:00Z',
+  'updated_at': '2026-11-28T09:00:00Z',
+};
+
+class _Server {
+  _Server({
+    List<Map<String, dynamic>>? policies,
+    List<Map<String, dynamic>>? upstreams,
+  }) : upstreams =
+           upstreams ??
+           [
+             upstreamJson(id: 'u1', name: 'Alpha', nativeModel: 'gpt-alpha'),
+             upstreamJson(
+               id: 'u2',
+               name: 'Beta',
+               protocol: 'anthropic',
+               nativeModel: 'claude-beta',
+             ),
+           ],
+       policies = policies ?? const [];
+
+  List<Map<String, dynamic>> policies;
+  List<Map<String, dynamic>> upstreams;
+  final requests = <http.Request>[];
+  bool failWrites = false;
+  bool rejectDelete = false;
+  Completer<void>? writeGate;
+  var _generated = 0;
+
+  ApiClient client() => fakeClient(handle);
+
+  Map<String, dynamic> _summary(Map<String, dynamic> policy) {
+    final summary = Map<String, dynamic>.from(policy);
+    summary.remove('upstreams');
+    summary['upstream_count'] = (policy['upstreams'] as List).length;
+    return summary;
+  }
+
+  Map<String, dynamic> _detail(Map<String, dynamic> policy) {
+    final detail = Map<String, dynamic>.from(policy);
+    detail.remove('upstream_count');
+    detail.remove('downstream_count');
+    return detail;
+  }
+
+  Map<String, dynamic> _saved(
+    String id,
+    Map<String, dynamic> write, {
+    Map<String, dynamic>? previous,
+  }) {
+    final bindings = (write['upstreams'] as List).cast<Map<String, dynamic>>();
+    final upstreamIds = [
+      for (final binding in bindings) binding['upstream_id'] as String,
+    ];
+    final saved = _policyJson(
+      id: id,
+      name: write['name'] as String,
+      note: write['note'] as String? ?? '',
+      enabled: write['enabled'] as bool,
+      mode: write['mode'] as String,
+      custom: (write['custom'] as Map?)?.cast<String, dynamic>(),
+      upstreams: upstreams,
+      upstreamIds: upstreamIds,
+      disabledMembers: {
+        for (final binding in bindings)
+          if (binding['enabled'] == false) binding['upstream_id'] as String,
+      },
+      downstreamCount: previous?['downstream_count'] as int? ?? 0,
+    );
+    // 保留服务端真实成员启停，而不仅是 disabled ID 投影。
+    saved['upstreams'] = [
+      for (var index = 0; index < bindings.length; index++)
+        _bindingJson(
+          upstreams.firstWhere((item) => item['id'] == upstreamIds[index]),
+          upstreamIds[index],
+          enabled: bindings[index]['enabled'] as bool,
+          position: index,
+        ),
+    ];
+    return saved;
+  }
+
+  Future<http.Response> handle(http.Request request) async {
+    requests.add(request);
+    final path = request.url.path;
+    final segments = request.url.pathSegments;
+    if (request.method == 'GET' && path == '/admin/policies') {
+      return http.Response(
+        jsonEncode({
+          'policies': [for (final policy in policies) _summary(policy)],
+        }),
+        200,
+      );
+    }
+    if (request.method == 'GET' && path == '/admin/upstreams') {
+      return http.Response(jsonEncode({'upstreams': upstreams}), 200);
+    }
+    if (request.method == 'GET' && path == '/admin/downstreams') {
+      return http.Response(
+        jsonEncode({
+          'downstreams': [
+            for (final policy in policies)
+              if ((policy['downstream_count'] as int? ?? 0) > 0) ...[
+                {
+                  'id': 'd1',
+                  'name': 'public-a',
+                  'policy_id': policy['id'],
+                  'enabled': true,
+                },
+                {
+                  'id': 'd2',
+                  'name': 'public-b',
+                  'policy_id': policy['id'],
+                  'enabled': true,
+                },
+              ],
+          ],
+        }),
+        200,
+      );
+    }
+    if (segments.length == 3 &&
+        segments[0] == 'admin' &&
+        segments[1] == 'policies') {
+      final id = segments[2];
+      final previous = policies
+          .where((policy) => policy['id'] == id)
+          .firstOrNull;
+      if (previous == null) return http.Response('{}', 404);
+      if (request.method == 'GET') {
+        return http.Response(jsonEncode(_detail(previous)), 200);
+      }
+      if (request.method == 'PUT') {
+        if (failWrites) return _rejected();
+        if (writeGate != null) await writeGate!.future;
+        final write = jsonDecode(request.body) as Map<String, dynamic>;
+        final saved = _saved(id, write, previous: previous);
+        policies = [
+          for (final policy in policies)
+            if (policy['id'] == id) saved else policy,
+        ];
+        return http.Response(jsonEncode(_detail(saved)), 200);
+      }
+      if (request.method == 'DELETE') {
+        if (rejectDelete) {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'error': {
+                  'code': 'policy_in_use',
+                  'message': '策略仍被下游引用',
+                  'retryable': false,
+                  'details': {
+                    'downstreams': [
+                      {'id': 'd1', 'name': 'public-a'},
+                      {'id': 'd2', 'name': 'public-b'},
+                    ],
+                  },
+                },
+              }),
+            ),
+            409,
+          );
+        }
+        policies = policies.where((policy) => policy['id'] != id).toList();
+        return http.Response('', 204);
+      }
+    }
+    if (request.method == 'POST' && path == '/admin/policies') {
+      if (failWrites) return _rejected();
+      if (writeGate != null) await writeGate!.future;
+      final write = jsonDecode(request.body) as Map<String, dynamic>;
+      final saved = _saved('generated-${++_generated}', write);
+      policies = [...policies, saved];
+      return http.Response(jsonEncode(_detail(saved)), 201);
+    }
+    return http.Response('{}', 404);
+  }
+
+  http.Response _rejected() => http.Response(
+    jsonEncode({
+      'error': {
+        'code': 'invalid_request',
+        'message': 'write rejected',
+        'field': 'name',
+        'retryable': false,
+      },
+    }),
+    400,
+  );
+
+  List<http.Request> get writes => requests
+      .where((request) => request.method == 'POST' || request.method == 'PUT')
+      .toList();
+
+  Map<String, dynamic> writeBody([int index = -1]) =>
+      jsonDecode(writes[index < 0 ? writes.length + index : index].body)
+          as Map<String, dynamic>;
+
+  int get listLoads => requests
+      .where(
+        (request) =>
+            request.method == 'GET' && request.url.path == '/admin/policies',
+      )
+      .length;
+}
+
+Map<String, dynamic> _custom({
+  String order = 'round_robin',
+  int maxAttempts = 4,
+  List<String> retryOn = const ['transport', 'status_429', 'status_5xx'],
+}) => {'order': order, 'max_attempts': maxAttempts, 'retry_on': retryOn};
+
+Future<void> _pump(
+  WidgetTester tester,
+  _Server server, {
+  DraftGuardRegistry? registry,
+  bool active = true,
+}) => pumpPage(
+  tester,
+  PoliciesPage(
+    client: server.client(),
+    onOpenSettings: () {},
+    draftRegistry: registry,
+    active: active,
+  ),
+);
+
+Future<void> _enter(WidgetTester tester, Finder finder, String value) async {
+  await tester.ensureVisible(finder);
+  await tester.enterText(finder, value);
+  await tester.pump();
+}
+
+Future<void> _tap(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.tap(finder);
+  await tester.pump();
+}
+
+Future<void> _openCreate(WidgetTester tester) async {
+  await tester.tap(find.byKey(const Key('policies-create')));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _selectOption(WidgetTester tester, String id) async {
+  await _tap(tester, find.byKey(Key('policy-upstream-option-$id')));
+}
+
+Future<void> _selectDropdown(WidgetTester tester, Key key, String label) async {
+  await _tap(tester, find.byKey(key));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(label).last);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _save(WidgetTester tester, [String label = '创建']) async {
+  await _tap(tester, find.text(label));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('列表采用 Upstream 页头摘要带与纵向 HoverCard，并显示完整策略摘要', (tester) async {
+    final upstreams = [
+      upstreamJson(id: 'u1', name: 'Alpha'),
+      upstreamJson(id: 'u2', name: 'Beta'),
+    ];
+    final server = _Server(
+      upstreams: upstreams,
+      policies: [
+        _policyJson(
+          id: 'p1',
+          name: 'Primary',
+          note: 'production pool',
+          upstreams: upstreams,
+          upstreamIds: const ['u1', 'u2'],
+          downstreamCount: 2,
+        ),
+        _policyJson(
+          id: 'p2',
+          name: 'Backup',
+          note: 'standby',
+          enabled: false,
+          mode: 'round_robin',
+          upstreams: upstreams,
+        ),
+        _policyJson(
+          id: 'p3',
+          name: 'Adaptive',
+          mode: 'custom',
+          custom: _custom(),
+          upstreams: upstreams,
+        ),
+      ],
+    );
+    await _pump(tester, server);
+
+    expect(find.byType(PageHeader), findsOneWidget);
+    expect(find.byType(SummaryBand), findsOneWidget);
+    expect(find.byType(HoverCard), findsNWidgets(3));
+    expect(find.text('策略'), findsOneWidget);
+    expect(find.text('已配置 3 个策略'), findsOneWidget);
+    expect(find.text('故障转移'), findsOneWidget);
+    expect(find.text('轮询'), findsOneWidget);
+    expect(find.text('自定义'), findsOneWidget);
+    expect(find.text('上游成员 2 个 · 下游引用 2 个'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('summary-search-field')),
+      'standby ',
+    );
+    await tester.pump();
+    expect(find.text('Primary'), findsNothing);
+    expect(find.text('Backup'), findsOneWidget);
+    expect(find.text('Adaptive'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('policies-toggle-disabled')));
+    await tester.pump();
+    expect(find.text('Backup'), findsNothing);
+    expect(find.text('没有符合当前搜索与过滤条件的策略。'), findsOneWidget);
+  });
+
+  testWidgets('复选目录去重，按钮排序和成员启停随策略本体一次 POST 聚合保存', (tester) async {
+    final server = _Server();
+    await _pump(tester, server);
+    await _openCreate(tester);
+
+    expect(find.byType(FormPage), findsOneWidget);
+    expect(find.byType(CollapsibleSection), findsNWidgets(3));
+    expect(find.text('启用策略'), findsNothing);
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-name-field')),
+      'Ordered pool',
+    );
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-note-field')),
+      'ordered note',
+    );
+    await _selectOption(tester, 'u1');
+    await _selectOption(tester, 'u2');
+    expect(find.byKey(const Key('policy-upstream-option-u1')), findsOneWidget);
+    expect(find.byKey(const Key('policy-member-u1')), findsOneWidget);
+    expect(
+      tester
+          .widget<CheckboxListTile>(
+            find.byKey(const Key('policy-upstream-option-u1')),
+          )
+          .value,
+      isTrue,
+    );
+
+    await _tap(tester, find.byKey(const Key('policy-member-up-u2')));
+    await _tap(tester, find.byKey(const Key('policy-member-toggle-u1')));
+    await _save(tester);
+
+    expect(server.writes, hasLength(1));
+    expect(server.writes.single.method, 'POST');
+    expect(server.writes.single.url.path, '/admin/policies');
+    expect(server.writeBody(), {
+      'name': 'Ordered pool',
+      'note': 'ordered note',
+      'enabled': true,
+      'mode': 'failover',
+      'upstreams': [
+        {'upstream_id': 'u2', 'enabled': true},
+        {'upstream_id': 'u1', 'enabled': false},
+      ],
+    });
+    expect(find.text('Ordered pool'), findsOneWidget);
+  });
+
+  testWidgets('custom 条件字段执行客户端边界校验，并提交去重后的有序 retry_on', (tester) async {
+    final server = _Server(policies: const []);
+    await _pump(tester, server);
+    await _openCreate(tester);
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-name-field')),
+      'Custom pool',
+    );
+    await _selectOption(tester, 'u1');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '自定义');
+
+    expect(find.byKey(const Key('policy-custom-order-field')), findsOneWidget);
+    expect(
+      find.byKey(const Key('policy-custom-max-attempts-field')),
+      findsOneWidget,
+    );
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-custom-max-attempts-field')),
+      '0',
+    );
+    await _save(tester);
+    expect(find.text('尝试次数必须是 1 至 32 的整数'), findsOneWidget);
+    expect(server.writes, isEmpty);
+
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-custom-max-attempts-field')),
+      '2',
+    );
+    for (final condition in retryConditions) {
+      await _tap(tester, find.byKey(Key('policy-retry-$condition')));
+    }
+    await _save(tester);
+    expect(find.text('多次尝试至少需要选择一个切换条件'), findsOneWidget);
+    expect(server.writes, isEmpty);
+
+    await _tap(tester, find.byKey(const Key('policy-retry-status_5xx')));
+    await _tap(tester, find.byKey(const Key('policy-retry-status_429')));
+    await _selectDropdown(tester, const Key('policy-custom-order-field'), '轮询');
+    await _save(tester);
+
+    expect(server.writes, hasLength(1));
+    expect(server.writeBody()['custom'], {
+      'order': 'round_robin',
+      'max_attempts': 2,
+      'retry_on': ['status_429', 'status_5xx'],
+    });
+  });
+
+  testWidgets('启用策略空成员会被拦截，固定模式不发送保留的 custom 草稿', (tester) async {
+    final server = _Server(policies: const []);
+    await _pump(tester, server);
+    await _openCreate(tester);
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-name-field')),
+      'Empty pool',
+    );
+    await _save(tester);
+    expect(find.text('启用策略至少需要一个上游成员'), findsOneWidget);
+    expect(server.writes, isEmpty);
+
+    await _selectOption(tester, 'u1');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '自定义');
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-custom-max-attempts-field')),
+      '8',
+    );
+    await _selectDropdown(tester, const Key('policy-mode-field'), '故障转移');
+    expect(find.byKey(const Key('policy-custom-order-field')), findsNothing);
+    await _save(tester);
+    expect(server.writeBody().containsKey('custom'), isFalse);
+  });
+
+  testWidgets('保存失败保留名称、成员顺序启停与 custom 草稿，active 刷新不清脏表单', (tester) async {
+    final registry = DraftGuardRegistry();
+    final upstreams = [
+      upstreamJson(id: 'u1', name: 'Alpha'),
+      upstreamJson(id: 'u2', name: 'Beta'),
+    ];
+    final server = _Server(
+      upstreams: upstreams,
+      policies: [
+        _policyJson(
+          id: 'p1',
+          name: 'Original',
+          mode: 'custom',
+          custom: _custom(),
+          upstreams: upstreams,
+          upstreamIds: const ['u1', 'u2'],
+        ),
+      ],
+    )..failWrites = true;
+    var active = true;
+    late StateSetter setHostState;
+    await pumpPage(
+      tester,
+      StatefulBuilder(
+        builder: (context, setState) {
+          setHostState = setState;
+          return PoliciesPage(
+            client: server.client(),
+            onOpenSettings: () {},
+            active: active,
+            draftRegistry: registry,
+          );
+        },
+      ),
+    );
+    await tester.tap(find.byTooltip('编辑策略'));
+    await tester.pumpAndSettle();
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-name-field')),
+      'Dirty draft',
+    );
+    await _tap(tester, find.byKey(const Key('policy-member-up-u2')));
+    await _tap(tester, find.byKey(const Key('policy-member-toggle-u1')));
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-custom-max-attempts-field')),
+      '7',
+    );
+    await _save(tester, '保存');
+    expect(find.textContaining('write rejected'), findsWidgets);
+    expect(
+      tester
+          .widget<TextField>(
+            find.descendant(
+              of: find.byKey(const Key('policy-name-field')),
+              matching: find.byType(TextField),
+            ),
+          )
+          .controller!
+          .text,
+      'Dirty draft',
+    );
+
+    final loads = server.listLoads;
+    setHostState(() => active = false);
+    await tester.pump();
+    setHostState(() => active = true);
+    await tester.pumpAndSettle();
+    expect(server.listLoads, loads);
+    expect(find.byKey(const Key('policy-name-field')), findsOneWidget);
+
+    final leave = registry.confirmLeave('policies', '切换页面');
+    await tester.pumpAndSettle();
+    expect(find.text('有未保存改动'), findsOneWidget);
+    await tester.tap(find.text('继续编辑'));
+    await tester.pumpAndSettle();
+    expect(await leave, isFalse);
+
+    server.failWrites = false;
+    await _save(tester, '保存');
+    expect(server.writes, hasLength(2));
+    expect(server.writeBody()['name'], 'Dirty draft');
+    expect(server.writeBody()['custom'], {
+      'order': 'round_robin',
+      'max_attempts': 7,
+      'retry_on': ['transport', 'status_429', 'status_5xx'],
+    });
+    expect(server.writeBody()['upstreams'], [
+      {'upstream_id': 'u2', 'enabled': true},
+      {'upstream_id': 'u1', 'enabled': false},
+    ]);
+  });
+
+  testWidgets('保存中的 DraftGuard 拒绝离开，完成后允许关闭干净表单', (tester) async {
+    final registry = DraftGuardRegistry();
+    final upstreams = [upstreamJson(id: 'u1', name: 'Alpha')];
+    final server = _Server(
+      upstreams: upstreams,
+      policies: [
+        _policyJson(
+          id: 'p1',
+          name: 'Busy pool',
+          upstreams: upstreams,
+          upstreamIds: const ['u1'],
+        ),
+      ],
+    );
+    await _pump(tester, server, registry: registry);
+    await tester.tap(find.byTooltip('编辑策略'));
+    await tester.pumpAndSettle();
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-name-field')),
+      'Busy changed',
+    );
+    server.writeGate = Completer<void>();
+    await tester.tap(find.text('保存'));
+    await tester.pump();
+    await tester.enterText(
+      find.byKey(const Key('policy-name-field')),
+      'late-edit-must-not-stick',
+    );
+    expect(
+      tester
+          .widget<TextField>(
+            find.descendant(
+              of: find.byKey(const Key('policy-name-field')),
+              matching: find.byType(TextField),
+            ),
+          )
+          .controller!
+          .text,
+      'Busy changed',
+    );
+    expect(await registry.confirmLeave('policies', '切换页面'), isFalse);
+    expect(find.byKey(const Key('policy-name-field')), findsOneWidget);
+    server.writeGate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('policy-name-field')), findsNothing);
+    expect(await registry.confirmLeave('policies', '切换页面'), isTrue);
+  });
+
+  testWidgets('卡片启停先取详情并完整 PUT；删除 409 展示下游名称', (tester) async {
+    final upstreams = [
+      upstreamJson(id: 'u1', name: 'Alpha'),
+      upstreamJson(id: 'u2', name: 'Beta'),
+    ];
+    final server = _Server(
+      upstreams: upstreams,
+      policies: [
+        _policyJson(
+          id: 'p1',
+          name: 'Referenced',
+          mode: 'custom',
+          custom: _custom(),
+          downstreamCount: 2,
+          upstreams: upstreams,
+          upstreamIds: const ['u1', 'u2'],
+          disabledMembers: const {'u2'},
+        ),
+      ],
+    )..rejectDelete = true;
+    await _pump(tester, server);
+    await tester.tap(find.byKey(const Key('policy-toggle-p1')));
+    await tester.pumpAndSettle();
+
+    expect(server.writes.single.method, 'PUT');
+    expect(server.writeBody()['enabled'], isFalse);
+    expect(server.writeBody()['mode'], 'custom');
+    expect(server.writeBody()['custom'], _custom());
+    expect(server.writeBody()['upstreams'], [
+      {'upstream_id': 'u1', 'enabled': true},
+      {'upstream_id': 'u2', 'enabled': false},
+    ]);
+    expect(find.text('上游成员 2 个 · 下游引用 2 个'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('删除策略'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2 个下游引用'), findsOneWidget);
+    await tester.tap(find.text('确认删除'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('public-a、public-b'), findsWidgets);
+    expect(find.byKey(const Key('policy-p1')), findsOneWidget);
+
+    server.rejectDelete = false;
+    await tester.tap(find.byTooltip('删除策略'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认删除'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('policy-p1')), findsNothing);
+    expect(server.upstreams, hasLength(2));
+  });
+
+  testWidgets('拷贝读取详情并去重预填有序成员，按新建 POST 且不携带来源 id', (tester) async {
+    final upstreams = [upstreamJson(id: 'u1', name: 'Alpha')];
+    final server = _Server(
+      upstreams: upstreams,
+      policies: [
+        _policyJson(
+          id: 'p1',
+          name: 'Source',
+          note: 'copy me',
+          enabled: false,
+          mode: 'custom',
+          custom: _custom(),
+          upstreams: upstreams,
+          upstreamIds: const ['u1'],
+        ),
+      ],
+    );
+    final bindings = server.policies.single['upstreams'] as List;
+    server.policies.single['upstreams'] = [...bindings, bindings.single];
+    await _pump(tester, server);
+    await tester.tap(find.byTooltip('拷贝创建'));
+    await tester.pumpAndSettle();
+    expect(find.text('拷贝 Source'), findsOneWidget);
+    expect(find.byKey(const Key('policy-member-u1')), findsOneWidget);
+    await _enter(tester, find.byKey(const Key('policy-note-field')), 'changed');
+    await _enter(tester, find.byKey(const Key('policy-note-field')), 'copy me');
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.text('有未保存改动'), findsNothing);
+    await tester.tap(find.byTooltip('拷贝创建'));
+    await tester.pumpAndSettle();
+    await _save(tester);
+
+    expect(server.writes.single.method, 'POST');
+    expect(server.writeBody()['name'], 'Source-copy');
+    expect(server.writeBody()['enabled'], isFalse);
+    expect(server.writeBody().containsKey('id'), isFalse);
+    expect(server.writeBody()['upstreams'], [
+      {'upstream_id': 'u1', 'enabled': true},
+    ]);
+  });
+
+  testWidgets('取消编辑使用统一脏草稿确认，放弃后恢复纵向列表', (tester) async {
+    final upstreams = [upstreamJson(id: 'u1', name: 'Alpha')];
+    final server = _Server(
+      upstreams: upstreams,
+      policies: [
+        _policyJson(
+          id: 'p1',
+          name: 'Cancel pool',
+          upstreams: upstreams,
+          upstreamIds: const ['u1'],
+        ),
+      ],
+    );
+    await _pump(tester, server);
+    await tester.tap(find.byTooltip('编辑策略'));
+    await tester.pumpAndSettle();
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-note-field')),
+      'unsaved note',
+    );
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.text('有未保存改动'), findsOneWidget);
+    await tester.tap(find.text('继续编辑'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('policy-note-field')), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('放弃并离开'));
+    await tester.pumpAndSettle();
+    expect(find.byType(FormPage), findsNothing);
+    expect(find.byKey(const Key('policy-p1')), findsOneWidget);
+  });
+
+  testWidgets('最小窗口下目录、custom 字段、成员按钮与提交动作均可访问且无溢出', (tester) async {
+    tester.view.physicalSize = const Size(900, 600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final server = _Server(policies: const []);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: PoliciesPage(client: server.client(), onOpenSettings: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _openCreate(tester);
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-name-field')),
+      'Narrow pool',
+    );
+    await _selectOption(tester, 'u1');
+    await _selectOption(tester, 'u2');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '自定义');
+    await _tap(tester, find.byKey(const Key('policy-member-up-u2')));
+    await tester.ensureVisible(find.text('创建'));
+    expect(find.text('创建'), findsOneWidget);
+    expect(find.byKey(const Key('policy-member-toggle-u1')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+}

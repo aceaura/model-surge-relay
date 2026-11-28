@@ -20,40 +20,40 @@ import (
 )
 
 // Snapshot is the new PostgreSQL representation of one validated offline
-// SQLite backup. Legacy member ownership is represented only by binding rows.
+// SQLite backup. Every legacy public group becomes a same-ID Policy and
+// Downstream, with the Downstream directly referencing that Policy.
 type Snapshot struct {
-	Groups           []domain.Group
-	Upstreams        []domain.Upstream
-	GroupUpstreams   []GroupUpstreamBinding
-	Downstreams      []domain.Downstream
-	DownstreamGroups []DownstreamGroupBinding
-	Runtime          []domain.Runtime
+	Policies        []domain.Policy
+	Upstreams       []domain.Upstream
+	PolicyUpstreams []PolicyUpstreamBinding
+	Downstreams     []domain.Downstream
+	Runtime         []domain.Runtime
 }
 
-// GroupUpstreamBinding includes the parent ID omitted by the domain edge.
-type GroupUpstreamBinding struct {
-	GroupID    string
+// PolicyUpstreamBinding includes the parent ID omitted by the domain edge.
+type PolicyUpstreamBinding struct {
+	PolicyID   string
 	UpstreamID string
 	Enabled    bool
 	Position   int
 }
 
-// DownstreamGroupBinding includes the parent ID omitted by the domain edge.
-type DownstreamGroupBinding struct {
-	DownstreamID string
-	GroupID      string
-	Enabled      bool
-	Position     int
+// legacyMember retains only the source-only ownership fields needed to build
+// independent Upstreams and their Policy bindings.
+type legacyMember struct {
+	ID       string
+	GroupID  string
+	Position int
+	Upstream domain.Upstream
 }
 
 func newSnapshot() *Snapshot {
 	return &Snapshot{
-		Groups:           make([]domain.Group, 0),
-		Upstreams:        make([]domain.Upstream, 0),
-		GroupUpstreams:   make([]GroupUpstreamBinding, 0),
-		Downstreams:      make([]domain.Downstream, 0),
-		DownstreamGroups: make([]DownstreamGroupBinding, 0),
-		Runtime:          make([]domain.Runtime, 0),
+		Policies:        make([]domain.Policy, 0),
+		Upstreams:       make([]domain.Upstream, 0),
+		PolicyUpstreams: make([]PolicyUpstreamBinding, 0),
+		Downstreams:     make([]domain.Downstream, 0),
+		Runtime:         make([]domain.Runtime, 0),
 	}
 }
 
@@ -91,26 +91,23 @@ func ReadSnapshot(ctx context.Context, path string) (*Snapshot, error) {
 		return nil, err
 	}
 	snapshot := newSnapshot()
-	if err := readGroups(ctx, db, snapshot); err != nil {
+	if err := readPolicies(ctx, db, snapshot); err != nil {
 		return nil, err
 	}
 	members, err := readMembers(ctx, db)
 	if err != nil {
 		return nil, err
 	}
-	for _, group := range snapshot.Groups {
+	for _, policy := range snapshot.Policies {
 		snapshot.Downstreams = append(snapshot.Downstreams, domain.Downstream{
-			ID: group.ID, Name: group.Name, Note: group.Note, Enabled: group.Enabled,
-			CreatedAt: group.CreatedAt, UpdatedAt: group.UpdatedAt,
-		})
-		snapshot.DownstreamGroups = append(snapshot.DownstreamGroups, DownstreamGroupBinding{
-			DownstreamID: group.ID, GroupID: group.ID, Enabled: true, Position: 0,
+			ID: policy.ID, Name: policy.Name, Note: policy.Note, Enabled: policy.Enabled, PolicyID: policy.ID,
+			CreatedAt: policy.CreatedAt, UpdatedAt: policy.UpdatedAt,
 		})
 	}
 	for _, member := range members {
 		snapshot.Upstreams = append(snapshot.Upstreams, member.Upstream)
-		snapshot.GroupUpstreams = append(snapshot.GroupUpstreams, GroupUpstreamBinding{
-			GroupID: member.GroupID, UpstreamID: member.ID, Enabled: true, Position: member.Position,
+		snapshot.PolicyUpstreams = append(snapshot.PolicyUpstreams, PolicyUpstreamBinding{
+			PolicyID: member.GroupID, UpstreamID: member.ID, Enabled: true, Position: member.Position,
 		})
 	}
 	if err := readRuntime(ctx, db, snapshot); err != nil {
@@ -181,7 +178,7 @@ func checkIntegrity(ctx context.Context, db *sql.DB) error {
 	return rows.Err()
 }
 
-func readGroups(ctx context.Context, db *sql.DB, snapshot *Snapshot) error {
+func readPolicies(ctx context.Context, db *sql.DB, snapshot *Snapshot) error {
 	rows, err := db.QueryContext(ctx, `SELECT id, name, note, enabled, created_at, updated_at FROM groups ORDER BY id`)
 	if err != nil {
 		return errors.New("read SQLite groups")
@@ -189,30 +186,30 @@ func readGroups(ctx context.Context, db *sql.DB, snapshot *Snapshot) error {
 	defer rows.Close()
 	ids, names := make(map[string]struct{}), make(map[string]struct{})
 	for rows.Next() {
-		var group domain.Group
+		policy := domain.Policy{Mode: domain.StrategyFailover}
 		var created, updated string
-		if err := rows.Scan(&group.ID, &group.Name, &group.Note, &group.Enabled, &created, &updated); err != nil {
+		if err := rows.Scan(&policy.ID, &policy.Name, &policy.Note, &policy.Enabled, &created, &updated); err != nil {
 			return errors.New("scan SQLite group")
 		}
-		if _, exists := ids[group.ID]; exists {
+		if _, exists := ids[policy.ID]; exists {
 			return errors.New("duplicate SQLite group id")
 		}
-		if _, exists := names[group.Name]; exists {
+		if _, exists := names[policy.Name]; exists {
 			return errors.New("duplicate SQLite group name")
 		}
-		ids[group.ID], names[group.Name] = struct{}{}, struct{}{}
-		if group.CreatedAt, err = sqliteTime(created); err != nil {
+		ids[policy.ID], names[policy.Name] = struct{}{}, struct{}{}
+		if policy.CreatedAt, err = sqliteTime(created); err != nil {
 			return fmt.Errorf("invalid SQLite group timestamp: %w", err)
 		}
-		if group.UpdatedAt, err = sqliteTime(updated); err != nil {
+		if policy.UpdatedAt, err = sqliteTime(updated); err != nil {
 			return fmt.Errorf("invalid SQLite group timestamp: %w", err)
 		}
-		snapshot.Groups = append(snapshot.Groups, group)
+		snapshot.Policies = append(snapshot.Policies, policy)
 	}
 	return rows.Err()
 }
 
-func readMembers(ctx context.Context, db *sql.DB) ([]domain.LegacyMember, error) {
+func readMembers(ctx context.Context, db *sql.DB) ([]legacyMember, error) {
 	columns, err := sqliteMemberColumns(ctx, db)
 	if err != nil {
 		return nil, err
@@ -229,10 +226,10 @@ func readMembers(ctx context.Context, db *sql.DB) ([]domain.LegacyMember, error)
 		return nil, errors.New("read SQLite members")
 	}
 	defer rows.Close()
-	members := make([]domain.LegacyMember, 0)
+	members := make([]legacyMember, 0)
 	ids := make(map[string]struct{})
 	for rows.Next() {
-		var member domain.LegacyMember
+		var member legacyMember
 		upstream := &member.Upstream
 		var protocol, headers, created, updated string
 		var defaults, overrides, strip sql.NullString

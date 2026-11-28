@@ -4,6 +4,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../api_client.dart';
+import 'confirm_dialog.dart';
 import 'top_toast.dart';
 
 /// describeError 把异常转成面向运维者的文案。
@@ -125,22 +126,10 @@ Future<bool> confirm(
 }) async {
   final ok = await showDialog<bool>(
     context: context,
-    builder: (ctx) => AlertDialog(
-      title: Text(title),
-      content: Text(message),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(false),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(ctx).pop(true),
-          style: FilledButton.styleFrom(
-            backgroundColor: Theme.of(ctx).colorScheme.error,
-          ),
-          child: Text(confirmLabel),
-        ),
-      ],
+    builder: (_) => ConfirmDialog(
+      title: title,
+      message: message,
+      confirmLabel: confirmLabel,
     ),
   );
   return ok ?? false;

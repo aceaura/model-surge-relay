@@ -31,7 +31,7 @@ class _RuntimePageState extends State<RuntimePage> {
   Object? _error;
   bool _refreshing = false;
   final _resetting = <String>{};
-  String _groupFilter = 'all';
+  String _policyFilter = 'all';
   String _upstreamFilter = 'all';
   String _statusFilter = 'all';
 
@@ -64,7 +64,7 @@ class _RuntimePageState extends State<RuntimePage> {
     final seed = widget.seed?.value;
     if (seed == null) return;
     void apply() {
-      _groupFilter = 'all';
+      _policyFilter = 'all';
       _upstreamFilter = seed.upstreamId;
       _statusFilter = 'all';
     }
@@ -124,7 +124,8 @@ class _RuntimePageState extends State<RuntimePage> {
 
   List<RuntimeState> get _visible {
     return (_states ?? const <RuntimeState>[]).where((state) {
-      return (_groupFilter == 'all' || state.groupIds.contains(_groupFilter)) &&
+      return (_policyFilter == 'all' ||
+              state.policyIds.contains(_policyFilter)) &&
           (_upstreamFilter == 'all' || state.upstreamId == _upstreamFilter) &&
           (_statusFilter == 'all' || _statusOf(state) == _statusFilter);
     }).toList();
@@ -158,8 +159,7 @@ class _RuntimePageState extends State<RuntimePage> {
       children: [
         PageHeader(
           title: '运行态',
-          subtitle: '按 Upstream 查看健康、冷却与累计用量',
-          count: visible.length,
+          count: states.length,
           trailing: [
             if (_refreshing)
               const Padding(
@@ -206,7 +206,7 @@ class _RuntimePageState extends State<RuntimePage> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
             child: states.isEmpty
-                ? _empty('暂无可展示的 Upstream。请先在上游管理中配置端点。')
+                ? _empty('暂无可展示的 Upstream。请先在上游页配置端点。')
                 : visible.isEmpty
                 ? _empty('没有符合当前过滤条件的 Upstream；全量统计不受影响。')
                 : Container(
@@ -230,24 +230,24 @@ class _RuntimePageState extends State<RuntimePage> {
   }
 
   Widget _filters(List<RuntimeState> states) {
-    final groups = <String, String>{};
+    final policies = <String, String>{};
     final upstreams = <String, String>{};
     for (final state in states) {
-      for (var index = 0; index < state.groupIds.length; index++) {
-        final id = state.groupIds[index];
+      for (var index = 0; index < state.policyIds.length; index++) {
+        final id = state.policyIds[index];
         if (id.isEmpty) continue;
-        final name = index < state.groupNames.length
-            ? state.groupNames[index]
+        final name = index < state.policyNames.length
+            ? state.policyNames[index]
             : '';
-        groups[id] = name.isEmpty ? id : name;
+        policies[id] = name.isEmpty ? id : name;
       }
-      if (_groupFilter == 'all' || state.groupIds.contains(_groupFilter)) {
+      if (_policyFilter == 'all' || state.policyIds.contains(_policyFilter)) {
         upstreams[state.upstreamId] = state.upstreamName;
       }
     }
-    String groupLabel(String id) {
-      if (id == 'all') return '全部 Group';
-      return groups[id] ?? '已移除 Group ($id)';
+    String policyLabel(String id) {
+      if (id == 'all') return '全部策略';
+      return policies[id] ?? '已移除策略 ($id)';
     }
 
     String upstreamLabel(String id) {
@@ -266,17 +266,17 @@ class _RuntimePageState extends State<RuntimePage> {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           StyledDropdown(
-            key: const Key('runtime-group-filter'),
-            value: _groupFilter,
-            options: ['all', ...groups.keys],
-            labelOf: groupLabel,
+            key: const Key('runtime-policy-filter'),
+            value: _policyFilter,
+            options: ['all', ...policies.keys],
+            labelOf: policyLabel,
             fitContent: true,
             decoration: const InputDecoration(
-              labelText: 'Group',
+              labelText: '策略',
               border: OutlineInputBorder(),
             ),
             onChanged: (value) => setState(() {
-              _groupFilter = value ?? 'all';
+              _policyFilter = value ?? 'all';
               _upstreamFilter = 'all';
             }),
           ),
@@ -341,7 +341,7 @@ class _RuntimePageState extends State<RuntimePage> {
       columnSpacing: 22,
       horizontalMargin: 16,
       columns: const [
-        DataColumn(label: Text('Group / Upstream')),
+        DataColumn(label: Text('策略 / Upstream')),
         DataColumn(label: Text('状态')),
         DataColumn(label: Text('冷却截止')),
         DataColumn(label: Text('连续失败'), numeric: true),
@@ -364,9 +364,9 @@ class _RuntimePageState extends State<RuntimePage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        state.groupNames.isEmpty
+                        state.policyNames.isEmpty
                             ? '—'
-                            : state.groupNames.join('、'),
+                            : state.policyNames.join('、'),
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 11, color: t.faint),
                       ),

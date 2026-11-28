@@ -134,7 +134,7 @@ class _SettingsPageState extends State<SettingsPage> {
         widget.clientFactory?.call(draft) ??
         ApiClient(baseUrl: draft.baseUrl, adminKey: draft.adminKey);
     try {
-      final groups = await client.listGroups();
+      final policies = await client.listPolicies();
       if (!mounted) return;
       final allowed = await widget.beforeSave?.call() ?? true;
       if (!mounted) return;
@@ -152,7 +152,7 @@ class _SettingsPageState extends State<SettingsPage> {
       if (!mounted) return;
       _baseline = draft;
       _dirty = false;
-      setState(() => _probeResult = '连接成功，已读取 ${groups.length} 个组；新连接已生效');
+      setState(() => _probeResult = '连接成功，已读取 ${policies.length} 个策略；新连接已生效');
     } catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {

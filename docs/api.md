@@ -2,7 +2,7 @@
 
 独立三协议模型网关的客户端与管理接口。Docker Compose 与 Go 直跑默认将管理面监听在 `:12346`（本机 Base URL 为 `http://127.0.0.1:12346`），公共协议面监听在 `:12347`（本机 Base URL 为 `http://127.0.0.1:12347`）。两个监听仅挂载各自接口与 `/healthz`，不能跨端口访问另一面的路由。
 
-> 当前架构为 **Downstream → Group → Upstream**。Downstream 名是公开模型名；Group 是内部编排层；Upstream 是独立端点。两类关系均为有序、可启停的 N:N 绑定。旧 `/admin/groups/{id}/members` 和 Group dry-run 不再挂载。
+> 当前架构为 **Downstream → Policy → Upstream**。Downstream 名是公开模型名且恰好引用一个 Policy；Policy 是有序上游分组及 relay 调度配置；Upstream 是独立端点。旧 `/admin/groups*` 与 `/admin/downstreams/{id}/groups` 已移除。
 
 ## 认证与通用约定
 
@@ -29,7 +29,7 @@ GET /v1/models
 Authorization: Bearer <gateway-key>
 ```
 
-返回已启用 Downstream，并根据当前有效的 Downstream—Group 与 Group—Upstream 绑定动态推导协议，不包含上游 URL 或凭据。
+返回已启用 Downstream，并根据其唯一 Policy 的有效成员动态推导协议，不包含上游 URL 或凭据。
 
 ```json
 {"data":[{"id":"fast","name":"fast","object":"model","protocols":["openai_chat","anthropic"]}]}
@@ -43,7 +43,9 @@ Authorization: Bearer <gateway-key>
 | `POST /v1/responses` | OpenAI Responses | `openai_responses` |
 | `POST /v1/messages` | Anthropic Messages | `anthropic` |
 
-body 必须为对应协议的原生 JSON，`model` 为 Downstream 名。Relay 先按下游绑定组的 `position`，再按组内绑定上游的 `position` 展开候选；同协议、实体及绑定均启用且未冷却的上游才可执行。共享 Upstream 在一次请求中至多尝试一次。
+body 必须为对应协议的原生 JSON，`model` 为 Downstream 名。Relay 只展开该下游唯一 Policy 的成员，先过滤策略、成员、Upstream 启停、协议不匹配、冷却与已尝试项，再按策略顺序执行；同一 Upstream 在一次请求中至多尝试一次。
+
+固定 `failover` 按成员 `position` 故障转移；固定 `round_robin` 通过 PostgreSQL 持久化游标轮换有效候选起点。`custom` 使用 `order` 选择顺序，以 `max_attempts` 限制整次客户端请求尝试数，并仅对 `retry_on` 中的 `transport`、401、403、408、429、5xx 条件切换。单请求内重试复用首次偏移。
 
 选中 Upstream 后，Relay 将 body 中的 `model` 改为 `native_model`，随后依次应用 `defaults`（根键缺失才填）、`overrides`（根键强制覆盖）与 `strip`（按点路径最后删除）。其余请求字段保持原样。
 
@@ -117,60 +119,49 @@ PUT /admin/upstreams/{id}
 DELETE /admin/upstreams/{id}
 ```
 
-PUT 接收完整 Upstream 写 DTO。已有 Upstream 的 `api_key` 缺省表示保留，显式空串表示清除；新建可空密钥以支持无认证上游。DELETE 返回 204，并级联删除所有组绑定和该上游运行态。
+PUT 接收完整 Upstream 写 DTO。已有 Upstream 的 `api_key` 缺省表示保留，显式空串表示清除；新建可空密钥以支持无认证上游。DELETE 返回 204，并级联删除所有策略成员绑定和该上游运行态，不删除 Policy 或 Downstream 本体。
 
 Base URL 去尾部 `/` 后，若已以 `/v1` 结尾则直接追加资源名，否则先补 `/v1`。自定义 headers 不能覆盖 `Authorization`、`x-api-key` 等由 Relay 管理的认证字段。
 
-## 管理接口：Group
+## 管理接口：Policy
 
-### CRUD
-
-```http
-GET /admin/groups
-POST /admin/groups
-GET /admin/groups/{id}
-PUT /admin/groups/{id}
-DELETE /admin/groups/{id}
-```
-
-Group 字段为 `{id,name,note,enabled,created_at,updated_at}`。`name` 是唯一的内部名称，不作为公开模型名，也不使用公开模型名字符正则。禁用 Group 后，所有引用它的 Downstream 都跳过该组。
-
-POST 返回 201；PUT 接收完整 `{name,note,enabled}`；DELETE 返回 204，只级联删除绑定，不删除 Upstream、Downstream 或运行态。
-
-### Group ↔ Upstream N:N 绑定
+### 策略摘要与聚合 CRUD
 
 ```http
-GET /admin/groups/{id}/upstreams
-PUT /admin/groups/{id}/upstreams
+GET /admin/policies
+POST /admin/policies
+GET /admin/policies/{id}
+PUT /admin/policies/{id}
+DELETE /admin/policies/{id}
 ```
 
-PUT body 是最终有序绑定数组：
+GET 列表返回 `{"policies":[...]}`，每项包含 Policy 本体及 `upstream_count`、`downstream_count`。GET 详情返回完整聚合，包含有序 `upstreams`。POST 返回 201；PUT 接收完整聚合写 DTO，并在同一 PostgreSQL 事务中替换本体、调度参数和成员顺序。
 
 ```json
 {
-  "bindings":[
+  "name":"fast-pool",
+  "note":"主模型池",
+  "enabled":true,
+  "mode":"custom",
+  "custom":{
+    "order":"round_robin",
+    "max_attempts":3,
+    "retry_on":["transport","status_429","status_5xx"]
+  },
+  "upstreams":[
     {"upstream_id":"upstream-2","enabled":true},
     {"upstream_id":"upstream-1","enabled":false}
   ]
 }
 ```
 
-数组顺序生成 `position`；同一组内 Upstream 不可重复。空数组表示解除全部绑定，但不删除任何 Upstream。整个替换在一个事务中执行，目标不存在、重复或非法时全部回滚。
+`mode` 为 `failover`、`round_robin` 或 `custom`。固定模式不得携带 `custom`；自定义模式必须包含 `order/max_attempts/retry_on`。`max_attempts` 为 1–32；大于 1 时 `retry_on` 不得为空，条件必须去重且只能来自 `transport/status_401/status_403/status_408/status_429/status_5xx`。
 
-GET/PUT 返回：
+启用策略至少需要一个 Upstream；同一策略内 Upstream 不可重复。成员数组顺序生成 `position`，成员 `enabled` 只影响当前策略，不改变 Upstream 全局启停。目标不存在、成员重复或任一部分校验失败时整个事务回滚。
 
-```json
-{
-  "bindings":[{
-    "upstream_id":"upstream-2",
-    "enabled":true,
-    "position":0,
-    "upstream":{"id":"upstream-2","name":"backup","protocol":"openai_chat","native_model":"gpt-5.2"}
-  }]
-}
-```
+策略详情中的成员读结构为 `{upstream_id,enabled,position,upstream}`，`upstream` 是完整 UpstreamRead，不返回 API Key。
 
-`upstream` 是完整 UpstreamRead 的安全子集示例，实际响应包含全部读字段且不含密钥。
+DELETE 返回 204。若策略仍被 Downstream 引用，则返回 409，不删除任何数据，并在 `error.details.downstreams` 返回 `[{id,name}]` 引用清单；未引用删除只级联策略成员和轮询游标，不删除 Upstream 或运行态。
 
 ## 管理接口：Downstream
 
@@ -184,27 +175,9 @@ PUT /admin/downstreams/{id}
 DELETE /admin/downstreams/{id}
 ```
 
-Downstream 字段为 `{id,name,note,enabled,created_at,updated_at}`。`name` 是唯一的公开模型名，匹配 `[A-Za-z0-9._-]+`；禁用后客户端调用返回 403，改名会影响存量客户端。
+Downstream 字段为 `{id,name,note,enabled,policy_id,created_at,updated_at}`，响应另含 `policy:{name,mode,upstream_count}` 摘要。`name` 是唯一的公开模型名，匹配 `[A-Za-z0-9._-]+`；禁用后客户端调用返回 403，改名会影响存量客户端。
 
-POST 返回 201；PUT 接收完整 `{name,note,enabled}`；DELETE 返回 204，只删除 Downstream 及其组绑定，不删除 Group 或 Upstream。
-
-### Downstream ↔ Group N:N 绑定
-
-```http
-GET /admin/downstreams/{id}/groups
-PUT /admin/downstreams/{id}/groups
-```
-
-```json
-{
-  "bindings":[
-    {"group_id":"group-2","enabled":true},
-    {"group_id":"group-1","enabled":false}
-  ]
-}
-```
-
-数组顺序生成组级 `position`；同一下游内 Group 不可重复。空数组只解除绑定。响应包含每条 `{group_id,enabled,position,group}`，`group` 是完整 Group。
+POST/PUT 写 DTO 均为完整 `{name,note,enabled,policy_id}`。`policy_id` 必填且必须存在，每个 Downstream 恰好引用一个 Policy，不再接受多策略数组或绑定级启停。POST 返回 201；PUT 返回更新后的 Downstream；DELETE 返回 204，只删除 Downstream，不删除 Policy、Upstream 或运行态。
 
 ## Dry-run
 
@@ -216,32 +189,36 @@ POST /admin/downstreams/{id}/dry-run
 {"protocol":"openai_chat","tried_ids":["upstream-uuid"]}
 ```
 
-返回完整三级展开结果：
+返回唯一策略的实际执行预览：
 
 ```json
 {
+  "policy_id":"policy-1",
+  "policy_name":"fast-pool",
+  "mode":"custom",
+  "effective_order":"round_robin",
+  "max_attempts":3,
+  "offset":8,
   "candidates":[{
     "id":"upstream-2",
     "name":"backup",
     "protocol":"openai_chat",
     "native_model":"gpt-5.2",
     "position":1,
-    "group_id":"group-1",
-    "group_name":"fast-pool",
-    "group_position":0,
-    "upstream_position":1
+    "policy_id":"policy-1",
+    "policy_name":"fast-pool"
   }],
   "excluded":[{
     "upstream_id":"upstream-1",
     "name":"primary",
-    "group_id":"group-1",
-    "group_name":"fast-pool",
+    "policy_id":"policy-1",
+    "policy_name":"fast-pool",
     "reason":"cooling"
   }]
 }
 ```
 
-排除原因包括 `disabled`、`group_disabled`、`binding_disabled`、`protocol_mismatch`、`cooling`、`already_tried`。共享上游只按第一次出现的位置进入结果。Dry-run 不访问上游、不写运行态。
+`max_attempts=0` 表示不额外限制尝试次数，固定策略也可能返回当前有效候选数作为实际上限。排除原因包括 `disabled`、`policy_disabled`、`binding_disabled`、`protocol_mismatch`、`cooling`、`already_tried`。Dry-run 不访问上游、不写运行态；轮询只读 `CurrentOffset`，不推进 PostgreSQL 游标。
 
 ## 运行态
 
@@ -251,15 +228,15 @@ POST /admin/downstreams/{id}/dry-run
 GET /admin/runtime
 ```
 
-返回所有 Upstream，包括未绑定或尚未产生记录的 Upstream。一个上游可显示多个组位置：
+返回所有 Upstream，包括未绑定或尚未产生记录的 Upstream。一个上游可显示多个策略归属：
 
 ```json
 {
   "runtime":[{
     "upstream_id":"upstream-1",
     "upstream_name":"primary",
-    "group_ids":["group-1","group-2"],
-    "group_names":["fast-pool","backup-pool"],
+    "policy_ids":["policy-1","policy-2"],
+    "policy_names":["fast-pool","backup-pool"],
     "enabled":true,
     "has_record":true,
     "cooling":true,
@@ -291,15 +268,15 @@ GET /healthz
 {"ready":true,"process":true,"database":true,"cache":true,"configuration":true,"status":"ok"}
 ```
 
-PostgreSQL 是唯一权威存储，数据库不可用返回 503。Redis 仅作可降级配置缓存，未配置或不可用时 `cache=false`，但仍返回 200；运行态始终直读 PostgreSQL。
+PostgreSQL 是唯一权威存储，数据库不可用返回 503。Redis 仅作可降级配置缓存，未配置或不可用时 `cache=false`，但仍返回 200；运行态与轮询游标始终直读直写 PostgreSQL。
 
 ## 管理错误码
 
 | code | HTTP | retryable | 含义 |
 | --- | --- | --- | --- |
 | `unauthorized` | 401 | 否 | 管理密钥错误或缺失 |
-| `not_found` | 404 | 否 | Downstream、Group、Upstream 或绑定目标不存在 |
-| `invalid_request` | 400 | 否 | 字段、JSON 或绑定数组校验失败 |
-| `conflict` | 409 | 否 | 唯一名称冲突 |
+| `not_found` | 404 | 否 | Downstream、Policy、Upstream 或引用目标不存在 |
+| `invalid_request` | 400 | 否 | 字段、JSON、策略参数或成员数组校验失败 |
+| `conflict` | 409 | 否 | 唯一名称冲突或删除仍被引用的 Policy |
 | `disabled` | 403 | 否 | Downstream 禁用 |
 | `internal_error` | 500 | 是 | 内部失败，底层细节和凭据不外泄 |

@@ -13,8 +13,8 @@ import '../ui/page_header.dart';
 import '../ui/styled_dropdown.dart';
 import '../ui/summary_band.dart';
 
-/// 独立上游管理页。组绑定由组管理页维护，本页所有变更都直接作用于
-/// 单个 Upstream，不加载组，也不经过整组保存。
+/// 独立上游模型中心。策略只保存 Upstream 引用，本页所有变更都直接作用于
+/// 单个 Upstream；视觉与交互高保真对齐 ModelSurge Upstream 配置中心。
 class UpstreamsPage extends StatefulWidget {
   const UpstreamsPage({
     super.key,
@@ -44,8 +44,7 @@ class UpstreamsPageState extends State<UpstreamsPage> {
 
   final _searchController = TextEditingController();
   String _query = '';
-  String _protocolFilter = 'all';
-  String _enabledFilter = 'all';
+  bool _hideDisabled = false;
 
   bool _showForm = false;
   bool _formDirty = false;
@@ -129,18 +128,12 @@ class UpstreamsPageState extends State<UpstreamsPage> {
         upstream.baseUrl.toLowerCase(),
         upstream.protocol.toLowerCase(),
         protocolLabel(upstream.protocol).toLowerCase(),
+        upstream.enabled ? '启用' : '禁用',
       ];
       final searchHit = keywords.every(
         (keyword) => fields.any((field) => field.contains(keyword)),
       );
-      final protocolHit =
-          _protocolFilter == 'all' || upstream.protocol == _protocolFilter;
-      final enabledHit = switch (_enabledFilter) {
-        'enabled' => upstream.enabled,
-        'disabled' => !upstream.enabled,
-        _ => true,
-      };
-      return searchHit && protocolHit && enabledHit;
+      return searchHit && (!_hideDisabled || upstream.enabled);
     }).toList();
   }
 
@@ -218,7 +211,7 @@ class UpstreamsPageState extends State<UpstreamsPage> {
     final confirmed = await confirm(
       context,
       title: '删除上游 ${upstream.name}？',
-      message: '将删除此上游，并移除其所有 N:N 组绑定和运行态。该操作不可撤销。',
+      message: '将删除此上游，并移除其所有策略绑定和运行态。该操作不可撤销。',
       confirmLabel: '确认删除',
     );
     if (!confirmed || !mounted) return;
@@ -279,96 +272,52 @@ class UpstreamsPageState extends State<UpstreamsPage> {
     return Column(
       children: [
         PageHeader(
-          title: '上游管理',
-          subtitle: '独立管理上游端点；组通过 N:N 绑定复用',
-          count: visible.length,
+          title: '上游',
+          count: upstreams.length,
           trailing: [
-            if (_refreshing)
-              const Padding(
-                padding: EdgeInsets.only(right: 10),
-                child: SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              ),
-            OutlinedButton.icon(
-              key: const Key('upstreams-refresh'),
-              onPressed: _refreshing ? null : _load,
-              icon: const Icon(Icons.refresh, size: 17),
-              label: const Text('刷新'),
-            ),
-            const SizedBox(width: 8),
             FilledButton.icon(
               key: const Key('upstreams-create'),
               onPressed: _refreshing ? null : _openCreate,
-              icon: const Icon(Icons.add, size: 17),
+              icon: const Icon(Icons.add, size: 16),
               label: const Text('新建上游'),
             ),
           ],
         ),
         SummaryBand(
-          summary: '共 ${upstreams.length} 个上游',
+          summary: '已配置 ${upstreams.length} 个上游',
           stats: [
             BandStat('启用', enabled, tone: BandTone.success),
             BandStat('禁用', upstreams.length - enabled),
-            for (final protocol in protocols)
+            for (var index = 0; index < protocols.length; index++)
               BandStat(
-                protocolLabel(protocol),
+                protocolLabel(protocols[index]),
                 upstreams
-                    .where((upstream) => upstream.protocol == protocol)
+                    .where((upstream) => upstream.protocol == protocols[index])
                     .length,
-                tone: BandTone.primary,
+                tone: switch (index) {
+                  0 => BandTone.primary,
+                  1 => BandTone.violet,
+                  _ => BandTone.warn,
+                },
               ),
           ],
-          description: '默认参数补缺根键，覆盖参数强制压盖，strip 最后删除',
-          searchHint: '搜索名称、真实模型或地址，空格分隔多关键字',
+          searchHint: '搜索名称、真实模型或地址，空格分隔多关键字取交集',
           controller: _searchController,
+          clickableStats: true,
           onSearch: (value) => setState(() => _query = value),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 0, 24, 14),
-          child: Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              StyledDropdown(
-                key: const Key('upstreams-protocol-filter'),
-                value: _protocolFilter,
-                options: const ['all', ...protocols],
-                labelOf: (value) =>
-                    value == 'all' ? '全部协议' : protocolLabel(value),
-                fitContent: true,
-                decoration: const InputDecoration(
-                  labelText: '协议',
-                  border: OutlineInputBorder(),
-                ),
-                onChanged: (value) =>
-                    setState(() => _protocolFilter = value ?? 'all'),
-              ),
-              StyledDropdown(
-                key: const Key('upstreams-enabled-filter'),
-                value: _enabledFilter,
-                options: const ['all', 'enabled', 'disabled'],
-                labelOf: (value) => switch (value) {
-                  'enabled' => '仅启用',
-                  'disabled' => '仅禁用',
-                  _ => '全部启停状态',
-                },
-                fitContent: true,
-                decoration: const InputDecoration(
-                  labelText: '启停',
-                  border: OutlineInputBorder(),
-                ),
-                onChanged: (value) =>
-                    setState(() => _enabledFilter = value ?? 'all'),
-              ),
-              Text(
-                '显示 ${visible.length} / ${upstreams.length}',
-                style: TextStyle(fontSize: 12, color: context.tokens.faint),
-              ),
-            ],
+          trailing: IconButton(
+            key: const Key('upstreams-toggle-disabled'),
+            tooltip: _hideDisabled ? '显示已停用上游' : '隐藏已停用上游',
+            icon: Icon(
+              _hideDisabled
+                  ? Icons.visibility_outlined
+                  : Icons.visibility_off_outlined,
+              size: 18,
+              color: context.tokens.faint,
+            ),
+            splashRadius: 18,
+            visualDensity: VisualDensity.compact,
+            onPressed: () => setState(() => _hideDisabled = !_hideDisabled),
           ),
         ),
         if (_error != null)
@@ -402,14 +351,9 @@ class UpstreamsPageState extends State<UpstreamsPage> {
     );
   }
 
-  Widget _empty(String message) => Container(
-    margin: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-    decoration: BoxDecoration(
-      color: context.tokens.surface,
-      border: Border.all(color: context.tokens.border),
-      borderRadius: BorderRadius.circular(AppConst.radiusCard),
-    ),
-    child: Center(
+  Widget _empty(String message) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(24),
       child: Text(message, style: TextStyle(color: context.tokens.faint)),
     ),
   );
@@ -428,6 +372,12 @@ class UpstreamsPageState extends State<UpstreamsPage> {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         child: Row(
           children: [
+            CircleAvatar(
+              radius: 20,
+              backgroundColor: t.primarySoft,
+              child: Icon(Icons.dns_outlined, size: 20, color: t.primaryInk),
+            ),
+            const SizedBox(width: 13),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -585,7 +535,7 @@ class _UpstreamFormState extends State<UpstreamForm> {
   final _apiKey = TextEditingController();
 
   late String _protocol = _source?.protocol ?? protocols.first;
-  late bool _enabled = _source?.enabled ?? true;
+  late final bool _enabled = _source?.enabled ?? true;
   late final List<_StripRow> _stripRows = [
     for (final path in _source?.strip ?? const <String>[]) _StripRow(path),
   ];
@@ -662,7 +612,6 @@ class _UpstreamFormState extends State<UpstreamForm> {
       _defaults.text != prettyJson(_source?.defaults) ||
       _overrides.text != prettyJson(_source?.overrides) ||
       !_sameStrip() ||
-      _enabled != (_source?.enabled ?? true) ||
       _keyTouched ||
       _clearKey;
 
@@ -799,7 +748,7 @@ class _UpstreamFormState extends State<UpstreamForm> {
         : '新建上游';
     return FormPage(
       breadcrumbs: [
-        CrumbLevel('上游管理', onTap: _cancel),
+        CrumbLevel('上游', onTap: _cancel),
         CrumbLevel(title),
       ],
       avatar: const ModelConfigAvatar(),
@@ -808,19 +757,25 @@ class _UpstreamFormState extends State<UpstreamForm> {
       submitEnabled: _headersValid && _defaultsValid && _overridesValid,
       submitLabel: _isEdit ? '保存' : '创建',
       busy: _busy,
-      child: Form(
-        key: _formKey,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _basicSection(),
-            const SizedBox(height: 26),
-            _headersSection(),
-            const SizedBox(height: 26),
-            _paramsSection(),
-            const SizedBox(height: 26),
-            _stripSection(),
-          ],
+      child: FocusScope(
+        canRequestFocus: !_busy,
+        child: AbsorbPointer(
+          absorbing: _busy,
+          child: Form(
+            key: _formKey,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _basicSection(),
+                const SizedBox(height: 26),
+                _headersSection(),
+                const SizedBox(height: 26),
+                _paramsSection(),
+                const SizedBox(height: 26),
+                _stripSection(),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -935,19 +890,6 @@ class _UpstreamFormState extends State<UpstreamForm> {
             subtitle: const Text('保存后改为无认证上游；关闭开关不会恢复原密钥'),
             contentPadding: EdgeInsets.zero,
           ),
-        const SizedBox(height: 8),
-        SwitchListTile(
-          key: const Key('upstream-enabled-field'),
-          value: _enabled,
-          onChanged: (value) {
-            _enabled = value;
-            _changed();
-            setState(() {});
-          },
-          title: const Text('启用上游'),
-          subtitle: const Text('禁用上游不会进入任何路由候选'),
-          contentPadding: EdgeInsets.zero,
-        ),
       ],
     ),
   );

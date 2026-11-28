@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:msr_admin/api_client.dart';
+import 'package:msr_admin/theme.dart';
+import 'package:msr_admin/ui/confirm_dialog.dart';
+import 'package:msr_admin/ui/dialog_band.dart';
 import 'package:msr_admin/ui/feedback.dart';
 import 'package:msr_admin/ui/json_field.dart';
 
@@ -51,6 +54,39 @@ void main() {
       tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
       isNull,
     );
+  });
+
+  testWidgets('删除确认使用 Upstream 通栏色带与描边取消按钮', (tester) async {
+    var confirmed = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => FilledButton(
+              onPressed: () async {
+                confirmed = await confirm(
+                  context,
+                  title: '删除策略？',
+                  message: '不可撤销',
+                  confirmLabel: '确认删除',
+                );
+              },
+              child: const Text('打开'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ConfirmDialog), findsOneWidget);
+    expect(find.byType(DialogBand), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, '取消'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, '确认删除'), findsOneWidget);
+    await tester.tap(find.text('确认删除'));
+    await tester.pumpAndSettle();
+    expect(confirmed, isTrue);
   });
 
   group('headers JSON', () {

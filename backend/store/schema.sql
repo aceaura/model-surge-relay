@@ -1,11 +1,26 @@
-CREATE TABLE IF NOT EXISTS groups (
-    id         TEXT PRIMARY KEY,
-    name       TEXT NOT NULL UNIQUE,
-    note       TEXT NOT NULL DEFAULT '',
-    enabled    BOOLEAN NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL
-);
+-- This file runs in one transaction under store.migrate's advisory lock.
+-- The old N:N preflight must remain the first statement: any invalid downstream
+-- binding cardinality aborts before PostgreSQL applies even the first DDL change.
+DO $$
+DECLARE
+    invalid_downstreams TEXT;
+BEGIN
+    IF to_regclass('downstream_groups') IS NOT NULL THEN
+        SELECT string_agg(name || ' (' || binding_count || ' group bindings)', ', ' ORDER BY name)
+        INTO invalid_downstreams
+        FROM (
+            SELECT d.name, COUNT(dg.group_id) AS binding_count
+            FROM downstreams d
+            LEFT JOIN downstream_groups dg ON dg.downstream_id = d.id
+            GROUP BY d.id, d.name
+            HAVING COUNT(dg.group_id) <> 1
+        ) invalid;
+        IF invalid_downstreams IS NOT NULL THEN
+            RAISE EXCEPTION 'policy migration precheck failed; each downstream must have exactly one group: %', invalid_downstreams;
+        END IF;
+    END IF;
+END
+$$;
 
 CREATE TABLE IF NOT EXISTS upstreams (
     id           TEXT PRIMARY KEY,
@@ -23,31 +38,6 @@ CREATE TABLE IF NOT EXISTS upstreams (
     updated_at   TIMESTAMPTZ NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS downstreams (
-    id         TEXT PRIMARY KEY,
-    name       TEXT NOT NULL UNIQUE,
-    note       TEXT NOT NULL DEFAULT '',
-    enabled    BOOLEAN NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS group_upstreams (
-    group_id    TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
-    upstream_id TEXT NOT NULL REFERENCES upstreams(id) ON DELETE CASCADE,
-    enabled     BOOLEAN NOT NULL,
-    position    INTEGER NOT NULL,
-    PRIMARY KEY (group_id, upstream_id)
-);
-
-CREATE TABLE IF NOT EXISTS downstream_groups (
-    downstream_id TEXT NOT NULL REFERENCES downstreams(id) ON DELETE CASCADE,
-    group_id      TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
-    enabled       BOOLEAN NOT NULL,
-    position      INTEGER NOT NULL,
-    PRIMARY KEY (downstream_id, group_id)
-);
-
 CREATE TABLE IF NOT EXISTS upstream_runtime (
     upstream_id          TEXT PRIMARY KEY REFERENCES upstreams(id) ON DELETE CASCADE,
     cooling_until        TIMESTAMPTZ,
@@ -59,15 +49,56 @@ CREATE TABLE IF NOT EXISTS upstream_runtime (
     updated_at           TIMESTAMPTZ NOT NULL
 );
 
--- One-way, transactional upgrade from the original Group 1:N Member schema.
--- Parameter columns were added during the old schema's lifetime, so normalize
--- them before copying even when upgrading directly from the earliest release.
+-- Build the previous N:N shape only when it is needed for a fresh database or
+-- the original Group 1:N Member upgrade. It is renamed to Policy below in the
+-- same transaction, so none of these legacy tables survive a successful Open.
+DO $$
+BEGIN
+    IF to_regclass('policies') IS NULL AND to_regclass('groups') IS NULL THEN
+        CREATE TABLE groups (
+            id         TEXT PRIMARY KEY,
+            name       TEXT NOT NULL UNIQUE,
+            note       TEXT NOT NULL DEFAULT '',
+            enabled    BOOLEAN NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL
+        );
+    END IF;
+    IF to_regclass('downstreams') IS NULL THEN
+        CREATE TABLE downstreams (
+            id         TEXT PRIMARY KEY,
+            name       TEXT NOT NULL UNIQUE,
+            note       TEXT NOT NULL DEFAULT '',
+            enabled    BOOLEAN NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL
+        );
+    END IF;
+    IF to_regclass('groups') IS NOT NULL THEN
+        CREATE TABLE IF NOT EXISTS group_upstreams (
+            group_id    TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+            upstream_id TEXT NOT NULL REFERENCES upstreams(id) ON DELETE CASCADE,
+            enabled     BOOLEAN NOT NULL,
+            position    INTEGER NOT NULL,
+            PRIMARY KEY (group_id, upstream_id)
+        );
+        CREATE TABLE IF NOT EXISTS downstream_groups (
+            downstream_id TEXT NOT NULL REFERENCES downstreams(id) ON DELETE CASCADE,
+            group_id      TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+            enabled       BOOLEAN NOT NULL,
+            position      INTEGER NOT NULL,
+            PRIMARY KEY (downstream_id, group_id)
+        );
+    END IF;
+END
+$$;
+
+-- One-way upgrade from the original Group 1:N Member schema. Parameter columns
+-- were added during that schema's lifetime, so normalize them before copying.
 ALTER TABLE IF EXISTS members ADD COLUMN IF NOT EXISTS defaults JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE IF EXISTS members ADD COLUMN IF NOT EXISTS overrides JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE IF EXISTS members ADD COLUMN IF NOT EXISTS strip JSONB NOT NULL DEFAULT '[]'::jsonb;
 
--- Each old public Group becomes both an internal Group and a Downstream with
--- the same name. Member IDs and runtime IDs are preserved as Upstream IDs.
 DO $$
 BEGIN
     IF to_regclass('members') IS NOT NULL THEN
@@ -101,11 +132,94 @@ BEGIN
 END
 $$;
 
-CREATE INDEX IF NOT EXISTS group_upstreams_order_idx
-    ON group_upstreams(group_id, position, upstream_id);
-CREATE INDEX IF NOT EXISTS group_upstreams_upstream_idx
-    ON group_upstreams(upstream_id, group_id);
-CREATE INDEX IF NOT EXISTS downstream_groups_order_idx
-    ON downstream_groups(downstream_id, position, group_id);
-CREATE INDEX IF NOT EXISTS downstream_groups_group_idx
-    ON downstream_groups(group_id, downstream_id);
+-- Preserve Group and binding IDs, member order, timestamps, runtime and usage.
+-- A disabled legacy downstream binding becomes a disabled downstream itself.
+DO $$
+BEGIN
+    IF to_regclass('groups') IS NOT NULL THEN
+        ALTER TABLE groups RENAME TO policies;
+        ALTER TABLE group_upstreams RENAME TO policy_upstreams;
+        ALTER TABLE policy_upstreams RENAME COLUMN group_id TO policy_id;
+
+        ALTER TABLE downstreams ADD COLUMN policy_id TEXT;
+        UPDATE downstreams d
+        SET policy_id = dg.group_id,
+            enabled = d.enabled AND dg.enabled
+        FROM downstream_groups dg
+        WHERE dg.downstream_id = d.id;
+        ALTER TABLE downstreams ALTER COLUMN policy_id SET NOT NULL;
+        ALTER TABLE downstreams
+            ADD CONSTRAINT downstreams_policy_id_fkey
+            FOREIGN KEY (policy_id) REFERENCES policies(id) ON DELETE RESTRICT;
+        DROP TABLE downstream_groups;
+    END IF;
+END
+$$;
+
+CREATE TABLE IF NOT EXISTS policies (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL UNIQUE,
+    note       TEXT NOT NULL DEFAULT '',
+    enabled    BOOLEAN NOT NULL,
+    mode       TEXT NOT NULL DEFAULT 'failover',
+    custom     JSONB,
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL
+);
+
+ALTER TABLE policies ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'failover';
+ALTER TABLE policies ADD COLUMN IF NOT EXISTS custom JSONB;
+
+CREATE TABLE IF NOT EXISTS policy_upstreams (
+    policy_id   TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
+    upstream_id TEXT NOT NULL REFERENCES upstreams(id) ON DELETE CASCADE,
+    enabled     BOOLEAN NOT NULL,
+    position    INTEGER NOT NULL,
+    PRIMARY KEY (policy_id, upstream_id)
+);
+
+ALTER TABLE IF EXISTS downstreams ADD COLUMN IF NOT EXISTS policy_id TEXT;
+ALTER TABLE downstreams ALTER COLUMN policy_id SET NOT NULL;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'downstreams'::regclass AND conname = 'downstreams_policy_id_fkey'
+    ) THEN
+        ALTER TABLE downstreams
+            ADD CONSTRAINT downstreams_policy_id_fkey
+            FOREIGN KEY (policy_id) REFERENCES policies(id) ON DELETE RESTRICT;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'policies'::regclass AND conname = 'policies_mode_check'
+    ) THEN
+        ALTER TABLE policies ADD CONSTRAINT policies_mode_check
+            CHECK (mode IN ('failover', 'round_robin', 'custom'));
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'policies'::regclass AND conname = 'policies_custom_check'
+    ) THEN
+        ALTER TABLE policies ADD CONSTRAINT policies_custom_check
+            CHECK ((mode = 'custom') = (custom IS NOT NULL));
+    END IF;
+END
+$$;
+
+-- Cursor rows are deliberately created before any router/gateway cursor user.
+-- They are authoritative PostgreSQL scheduling state, never Redis-only state.
+CREATE TABLE IF NOT EXISTS policy_cursors (
+    policy_id   TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
+    protocol    TEXT NOT NULL,
+    next_offset BIGINT NOT NULL DEFAULT 0 CHECK (next_offset >= 0),
+    PRIMARY KEY (policy_id, protocol)
+);
+
+CREATE INDEX IF NOT EXISTS policy_upstreams_order_idx
+    ON policy_upstreams(policy_id, position, upstream_id);
+CREATE INDEX IF NOT EXISTS policy_upstreams_upstream_idx
+    ON policy_upstreams(upstream_id, policy_id);
+CREATE INDEX IF NOT EXISTS downstreams_policy_idx
+    ON downstreams(policy_id, id);

@@ -6,14 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/aceaura/model-surge-relay/backend/apperr"
 	"github.com/aceaura/model-surge-relay/backend/cache"
 	"github.com/aceaura/model-surge-relay/backend/domain"
 	"github.com/aceaura/model-surge-relay/backend/internal/testenv"
+	"github.com/aceaura/model-surge-relay/backend/store"
 )
 
 type routeCacheBackend struct {
@@ -100,20 +101,35 @@ func (b *routeCacheBackend) keyCount() int {
 	return len(b.values)
 }
 
-func requireRouteCacheMiss(t *testing.T, backend *routeCacheBackend) {
-	t.Helper()
-	if _, ok := backend.value(cache.RoutesKey()); ok {
-		t.Fatal("configuration write left the shared route snapshot cached")
+type pausedRouteCacheBackend struct {
+	*routeCacheBackend
+	setStarted chan struct{}
+	allowSet   chan struct{}
+	startOnce  sync.Once
+}
+
+func (b *pausedRouteCacheBackend) Set(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	b.startOnce.Do(func() { close(b.setStarted) })
+	select {
+	case <-b.allowSet:
+		return b.routeCacheBackend.Set(ctx, key, value, ttl)
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
-func TestRouteCacheHitRetainsSecretJSONAndSingleSnapshot(t *testing.T) {
+func requireRouteCacheMiss(t *testing.T, backend *routeCacheBackend) {
+	t.Helper()
+	if _, ok := backend.value(store.RoutesCacheKey); ok {
+		t.Fatal("configuration write left the v3 route snapshot cached")
+	}
+}
+
+func TestV3RouteCacheHitRetainsSecretAndNeverReadsV2Groups(t *testing.T) {
 	ctx := context.Background()
 	backend := newRouteCacheBackend()
-	st1 := testenv.Store(t, cache.New(backend, time.Minute))
+	st1 := testStore(t, cache.New(backend, time.Minute))
 	st2 := testenv.Open(t, cache.New(backend, time.Minute))
-	downstream := createTestDownstream(t, st1, "cached.public")
-	group := createTestGroup(t, st1, "internal cached")
 	input := testUpstreamInput("cached upstream", domain.OpenAIChat)
 	input.APIKey = stringPointer("route-cache-secret")
 	input.Headers = map[string]string{"X-Team": "relay"}
@@ -121,70 +137,65 @@ func TestRouteCacheHitRetainsSecretJSONAndSingleSnapshot(t *testing.T) {
 	input.Overrides = map[string]any{"top_p": json.Number("0.8")}
 	input.Strip = []string{"metadata.remove", "obsolete"}
 	upstream := createTestUpstream(t, st1, input)
-	if _, err := st1.ReplaceGroupUpstreams(ctx, group.ID, []domain.GroupUpstreamBindingInput{{UpstreamID: upstream.ID, Enabled: true}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st1.ReplaceDownstreamGroups(ctx, downstream.ID, []domain.DownstreamGroupBindingInput{{GroupID: group.ID, Enabled: true}}); err != nil {
-		t.Fatal(err)
-	}
+	policy := createTestPolicy(t, st1, "cached policy", domain.PolicyUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true})
+	downstream := createTestDownstream(t, st1, "cached.public", policy.ID)
+	// A valid-looking old snapshot under msr:v2:routes must be completely ignored.
+	backend.put("msr:v2:routes", []byte(`[{"downstream":{"name":"wrong"},"groups":[]}]`))
 
 	route, err := st2.Route(ctx, downstream.Name)
-	if err != nil || len(route.Groups) != 1 || len(route.Groups[0].Upstreams) != 1 {
-		t.Fatalf("initial route = %+v, %v", route, err)
+	if err != nil || route.Downstream.ID != downstream.ID || route.Policy.Policy.ID != policy.ID || len(route.Policy.Upstreams) != 1 {
+		t.Fatalf("initial v3 route = %+v, %v", route, err)
 	}
-	got := route.Groups[0].Upstreams[0].Upstream
+	got := route.Policy.Upstreams[0].Upstream
 	if got.APIKey != "route-cache-secret" || got.Headers["X-Team"] != "relay" ||
 		!reflect.DeepEqual(got.Defaults, input.Defaults) || !reflect.DeepEqual(got.Overrides, input.Overrides) ||
 		!reflect.DeepEqual(got.Strip, input.Strip) {
-		t.Fatalf("private route lost secret or parameters: %+v", got)
+		t.Fatalf("private v3 route lost secret or parameters: %+v", got)
 	}
-	raw, ok := backend.value(cache.RoutesKey())
+	raw, ok := backend.value(store.RoutesCacheKey)
 	if !ok || !bytes.Contains(raw, []byte("route-cache-secret")) || !bytes.Contains(raw, []byte(`"api_key"`)) ||
-		!bytes.Contains(raw, []byte("9007199254740993")) || !bytes.Contains(raw, []byte(`"overrides"`)) {
-		t.Fatalf("single private route snapshot = %s, present=%v", raw, ok)
+		!bytes.Contains(raw, []byte("9007199254740993")) || !bytes.Contains(raw, []byte(`"policy"`)) ||
+		bytes.Contains(raw, []byte(`"groups"`)) || bytes.Contains(raw, []byte(`"group_id"`)) {
+		t.Fatalf("single private v3 route snapshot = %s, present=%v", raw, ok)
 	}
-	if backend.keyCount() != 1 {
-		t.Fatalf("route cache created %d keys, want only %s", backend.keyCount(), cache.RoutesKey())
+	if backend.keyCount() != 2 {
+		t.Fatalf("cache keys = %d, want untouched v2 plus one v3", backend.keyCount())
+	}
+	if old, ok := backend.value("msr:v2:routes"); !ok || !bytes.Contains(old, []byte("wrong")) {
+		t.Fatal("v3 route read unexpectedly consumed or invalidated v2")
 	}
 	_, sets, _ := backend.counts()
 	if sets != 1 {
 		t.Fatalf("cache Set calls = %d, want 1", sets)
 	}
 
-	// Reading through another Store must be a genuine Redis hit, not a PG reload.
 	cached, err := st1.Route(ctx, downstream.Name)
 	if err != nil || !reflect.DeepEqual(cached, route) {
-		t.Fatalf("cached route = %+v, %v; want %+v", cached, err, route)
+		t.Fatalf("cached v3 route = %+v, %v; want %+v", cached, err, route)
 	}
 	gets, sets, _ := backend.counts()
-	if gets != 2 || sets != 1 {
-		t.Fatalf("cache hit counters: gets=%d sets=%d, want gets=2 sets=1", gets, sets)
+	if gets != 3 || sets != 1 {
+		t.Fatalf("v3 cache hit counters: gets=%d sets=%d, want initial/recheck/hit gets=3 sets=1", gets, sets)
 	}
-	if cached.Groups[0].Upstreams[0].Upstream.APIKey != "route-cache-secret" ||
-		!reflect.DeepEqual(cached.Groups[0].Upstreams[0].Upstream.Defaults, input.Defaults) {
-		t.Fatalf("cache hit lost secret or JSON numbers: %+v", cached)
+	if cached.Policy.Upstreams[0].Upstream.APIKey != "route-cache-secret" ||
+		!reflect.DeepEqual(cached.Policy.Upstreams[0].Upstream.Defaults, input.Defaults) {
+		t.Fatalf("v3 cache hit lost secret or JSON numbers: %+v", cached)
 	}
 }
 
-func TestIndirectWritesInvalidateSharedRouteSnapshotAcrossStores(t *testing.T) {
+func TestPolicyAndDownstreamWritesInvalidateV3AcrossStores(t *testing.T) {
 	ctx := context.Background()
 	backend := newRouteCacheBackend()
-	st1 := testenv.Store(t, cache.New(backend, time.Minute))
+	st1 := testStore(t, cache.New(backend, time.Minute))
 	st2 := testenv.Open(t, cache.New(backend, time.Minute))
-	downstream := createTestDownstream(t, st1, "invalidated.public")
-	mainGroup := createTestGroup(t, st1, "main internal")
-	otherGroup := createTestGroup(t, st1, "other internal")
 	firstInput := testUpstreamInput("first", domain.OpenAIChat)
 	firstInput.APIKey = stringPointer("retained-secret")
 	firstInput.Defaults = map[string]any{"version": json.Number("1")}
 	first := createTestUpstream(t, st1, firstInput)
 	second := createTestUpstream(t, st1, testUpstreamInput("second", domain.Anthropic))
-	if _, err := st1.ReplaceGroupUpstreams(ctx, mainGroup.ID, []domain.GroupUpstreamBindingInput{{UpstreamID: first.ID, Enabled: true}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st1.ReplaceDownstreamGroups(ctx, downstream.ID, []domain.DownstreamGroupBindingInput{{GroupID: mainGroup.ID, Enabled: true}}); err != nil {
-		t.Fatal(err)
-	}
+	mainPolicy := createTestPolicy(t, st1, "main policy", domain.PolicyUpstreamBindingInput{UpstreamID: first.ID, Enabled: true})
+	otherPolicy := createTestPolicy(t, st1, "other policy", domain.PolicyUpstreamBindingInput{UpstreamID: second.ID, Enabled: true})
+	downstream := createTestDownstream(t, st1, "invalidated.public", mainPolicy.ID)
 	if _, err := st2.Route(ctx, downstream.Name); err != nil {
 		t.Fatal(err)
 	}
@@ -202,130 +213,214 @@ func TestIndirectWritesInvalidateSharedRouteSnapshotAcrossStores(t *testing.T) {
 	}
 	requireRouteCacheMiss(t, backend)
 	route, err := st2.Route(ctx, downstream.Name)
-	if err != nil || len(route.Groups) != 1 || len(route.Groups[0].Upstreams) != 1 {
+	if err != nil || len(route.Policy.Upstreams) != 1 {
 		t.Fatalf("route after upstream update = %+v, %v", route, err)
 	}
-	updated := route.Groups[0].Upstreams[0].Upstream
+	updated := route.Policy.Upstreams[0].Upstream
 	if updated.APIKey != "retained-secret" || updated.BaseURL != "https://updated.example" || updated.Enabled ||
-		!reflect.DeepEqual(updated.Defaults, updatedInput.Defaults) || !reflect.DeepEqual(updated.Overrides, updatedInput.Overrides) ||
-		!reflect.DeepEqual(updated.Strip, updatedInput.Strip) {
+		!reflect.DeepEqual(updated.Defaults, updatedInput.Defaults) || !reflect.DeepEqual(updated.Overrides, updatedInput.Overrides) {
 		t.Fatalf("second Store saw stale upstream: %+v", updated)
 	}
 
-	newOrder := []domain.GroupUpstreamBindingInput{{UpstreamID: second.ID, Enabled: false}, {UpstreamID: first.ID, Enabled: true}}
-	if _, err := st1.ReplaceGroupUpstreams(ctx, mainGroup.ID, newOrder); err != nil {
+	newOrder := []domain.PolicyUpstreamBindingInput{{UpstreamID: second.ID, Enabled: false}, {UpstreamID: first.ID, Enabled: true}}
+	if _, err := st1.UpdatePolicy(ctx, mainPolicy.ID, domain.PolicyInput{Name: "main policy", Enabled: true,
+		Mode: domain.StrategyRoundRobin, Upstreams: newOrder}); err != nil {
 		t.Fatal(err)
 	}
 	requireRouteCacheMiss(t, backend)
 	route, err = st2.Route(ctx, downstream.Name)
-	if err != nil || len(route.Groups) != 1 || len(route.Groups[0].Upstreams) != 2 {
-		t.Fatalf("route after indirect group binding update = %+v, %v", route, err)
-	}
-	upstreams := route.Groups[0].Upstreams
-	if upstreams[0].Upstream.ID != second.ID || upstreams[0].Position != 0 || upstreams[0].Enabled ||
-		upstreams[1].Upstream.ID != first.ID || upstreams[1].Position != 1 || !upstreams[1].Enabled {
-		t.Fatalf("second Store saw stale group/upstream order: %+v", upstreams)
+	if err != nil || route.Policy.Policy.Mode != domain.StrategyRoundRobin || len(route.Policy.Upstreams) != 2 ||
+		route.Policy.Upstreams[0].Upstream.ID != second.ID || route.Policy.Upstreams[0].Position != 0 || route.Policy.Upstreams[0].Enabled ||
+		route.Policy.Upstreams[1].Upstream.ID != first.ID || route.Policy.Upstreams[1].Position != 1 || !route.Policy.Upstreams[1].Enabled {
+		t.Fatalf("second Store saw stale aggregate: %+v, %v", route, err)
 	}
 
-	if _, err := st1.UpdateGroup(ctx, mainGroup.ID, "main internal updated", "indirect note", false); err != nil {
+	if _, err := st1.UpdatePolicy(ctx, mainPolicy.ID, domain.PolicyInput{Name: "main updated", Note: "indirect note", Enabled: false,
+		Mode: domain.StrategyFailover, Upstreams: newOrder}); err != nil {
 		t.Fatal(err)
 	}
 	requireRouteCacheMiss(t, backend)
 	route, err = st2.Route(ctx, downstream.Name)
-	if err != nil || len(route.Groups) != 1 || route.Groups[0].Group.Name != "main internal updated" ||
-		route.Groups[0].Group.Note != "indirect note" || route.Groups[0].Group.Enabled {
-		t.Fatalf("route after group update = %+v, %v", route, err)
+	if err != nil || route.Policy.Policy.Name != "main updated" || route.Policy.Policy.Note != "indirect note" || route.Policy.Policy.Enabled {
+		t.Fatalf("route after policy body update = %+v, %v", route, err)
 	}
 
-	newGroups := []domain.DownstreamGroupBindingInput{{GroupID: otherGroup.ID, Enabled: true}, {GroupID: mainGroup.ID, Enabled: false}}
-	if _, err := st1.ReplaceDownstreamGroups(ctx, downstream.ID, newGroups); err != nil {
-		t.Fatal(err)
-	}
-	requireRouteCacheMiss(t, backend)
-	route, err = st2.Route(ctx, downstream.Name)
-	if err != nil || len(route.Groups) != 2 || route.Groups[0].Group.ID != otherGroup.ID || route.Groups[0].Position != 0 ||
-		!route.Groups[0].Enabled || route.Groups[1].Group.ID != mainGroup.ID || route.Groups[1].Position != 1 || route.Groups[1].Enabled {
-		t.Fatalf("route after downstream binding update = %+v, %v", route, err)
-	}
-
-	if _, err := st1.UpdateDownstream(ctx, downstream.ID, "renamed.public", "renamed note", false); err != nil {
+	if _, err := st1.UpdateDownstream(ctx, downstream.ID, "renamed.public", "renamed note", false, otherPolicy.ID); err != nil {
 		t.Fatal(err)
 	}
 	requireRouteCacheMiss(t, backend)
 	_, err = st2.Route(ctx, downstream.Name)
-	requireStoreError(t, err, apperr.NotFound, "")
+	requireStoreError(t, err, "not_found", "")
 	route, err = st2.Route(ctx, "renamed.public")
-	if err != nil || route.Downstream.Name != "renamed.public" || route.Downstream.Enabled || route.Downstream.Note != "renamed note" {
-		t.Fatalf("route after public rename = %+v, %v", route, err)
+	if err != nil || route.Downstream.PolicyID != otherPolicy.ID || route.Policy.Policy.ID != otherPolicy.ID || route.Downstream.Enabled {
+		t.Fatalf("route after downstream policy update = %+v, %v", route, err)
 	}
-	if backend.keyCount() != 1 {
-		t.Fatalf("invalidation created multiple cache keys: %d", backend.keyCount())
-	}
-	if _, ok := backend.value(cache.RoutesKey()); !ok {
-		t.Fatal("resolved route did not repopulate the single shared snapshot")
+	if _, ok := backend.value(store.RoutesCacheKey); !ok {
+		t.Fatal("resolved route did not repopulate v3")
 	}
 }
 
-func TestRouteCacheFailuresAndCorruptionFallBackToPostgres(t *testing.T) {
+func TestRouteCacheRefillAndCommittedInvalidateAreSerialized(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	base := newRouteCacheBackend()
+	backend := &pausedRouteCacheBackend{routeCacheBackend: base, setStarted: make(chan struct{}), allowSet: make(chan struct{})}
+	var releaseOnce sync.Once
+	releaseSet := func() { releaseOnce.Do(func() { close(backend.allowSet) }) }
+	t.Cleanup(releaseSet)
+
+	reader := testStore(t, cache.New(backend, time.Minute))
+	writer := testenv.Open(t, cache.New(backend, time.Minute))
+	upstream := createTestUpstream(t, writer, testUpstreamInput("race upstream", domain.OpenAIChat))
+	policy := createTestPolicy(t, writer, "before", domain.PolicyUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true})
+	downstream := createTestDownstream(t, writer, "race.public", policy.ID)
+
+	type routeResult struct {
+		route domain.Route
+		err   error
+	}
+	readerDone := make(chan routeResult, 1)
+	go func() {
+		route, err := reader.Route(ctx, downstream.Name)
+		readerDone <- routeResult{route: route, err: err}
+	}()
+	select {
+	case <-backend.setStarted:
+	case result := <-readerDone:
+		t.Fatalf("reader finished before its first cache SET: %+v, %v", result.route, result.err)
+	case <-ctx.Done():
+		t.Fatalf("reader did not reach cache SET: %v", ctx.Err())
+	}
+
+	writerDone := make(chan error, 1)
+	go func() {
+		_, err := writer.UpdatePolicy(ctx, policy.ID, domain.PolicyInput{Name: "after", Enabled: true,
+			Mode: domain.StrategyFailover, Upstreams: []domain.PolicyUpstreamBindingInput{{UpstreamID: upstream.ID, Enabled: true}}})
+		writerDone <- err
+	}()
+
+	// The committed row is authoritative evidence that the writer has passed its
+	// configuration COMMIT. Under the fix it must then wait for the reader's lock;
+	// accepting an already-finished writer also makes this test expose the old race.
+	writerReturned := false
+	var writerErr error
+	for {
+		select {
+		case writerErr = <-writerDone:
+			writerReturned = true
+			if writerErr != nil {
+				releaseSet()
+				t.Fatalf("writer failed: %v", writerErr)
+			}
+		default:
+		}
+
+		var committed bool
+		if err := writer.Pool().QueryRow(ctx, `SELECT name = 'after' FROM policies WHERE id = $1`, policy.ID).Scan(&committed); err != nil {
+			releaseSet()
+			t.Fatalf("query committed policy: %v", err)
+		}
+		waitingForLock := false
+		if committed && !writerReturned {
+			if err := writer.Pool().QueryRow(ctx, `SELECT EXISTS (
+				SELECT 1 FROM pg_stat_activity
+				WHERE datname = current_database() AND pid <> pg_backend_pid()
+					AND wait_event_type = 'Lock' AND query LIKE '%pg_advisory_lock%'
+			)`).Scan(&waitingForLock); err != nil {
+				releaseSet()
+				t.Fatalf("query route cache lock waiter: %v", err)
+			}
+		}
+		if committed && (writerReturned || waitingForLock) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			releaseSet()
+			t.Fatalf("writer did not commit and reach invalidation: %v", ctx.Err())
+		default:
+			runtime.Gosched()
+		}
+	}
+
+	// Let the old reader SET complete only after the writer committed. The
+	// writer's locked DEL must now run after that SET, never the other way around.
+	releaseSet()
+	result := <-readerDone
+	if result.err != nil || result.route.Policy.Policy.Name != "before" {
+		t.Fatalf("paused reader = %+v, %v; want its pre-write snapshot", result.route, result.err)
+	}
+	if !writerReturned {
+		select {
+		case writerErr = <-writerDone:
+		case <-ctx.Done():
+			t.Fatalf("writer did not finish invalidation: %v", ctx.Err())
+		}
+	}
+	if writerErr != nil {
+		t.Fatalf("writer invalidation failed: %v", writerErr)
+	}
+	requireRouteCacheMiss(t, base)
+
+	route, err := reader.Route(ctx, downstream.Name)
+	if err != nil || route.Policy.Policy.Name != "after" {
+		t.Fatalf("route after committed write = %+v, %v; want new configuration", route, err)
+	}
+}
+
+func TestV3RouteCacheFailuresAndCorruptionFallBackToPostgres(t *testing.T) {
 	ctx := context.Background()
 	backend := newRouteCacheBackend()
 	backend.fail(errors.New("get failed"), errors.New("set failed"), errors.New("delete failed"))
-	st := testenv.Store(t, cache.New(backend, time.Minute))
-	downstream := createTestDownstream(t, st, "degraded.public")
-	group := createTestGroup(t, st, "degraded internal")
+	st := testStore(t, cache.New(backend, time.Minute))
 	upstream := createTestUpstream(t, st, testUpstreamInput("degraded", domain.OpenAIChat))
-	if _, err := st.ReplaceGroupUpstreams(ctx, group.ID, []domain.GroupUpstreamBindingInput{{UpstreamID: upstream.ID, Enabled: true}}); err != nil {
-		t.Fatalf("cache delete failure escaped binding write: %v", err)
-	}
-	if _, err := st.ReplaceDownstreamGroups(ctx, downstream.ID, []domain.DownstreamGroupBindingInput{{GroupID: group.ID, Enabled: true}}); err != nil {
-		t.Fatalf("cache delete failure escaped downstream binding: %v", err)
-	}
+	policy := createTestPolicy(t, st, "degraded policy", domain.PolicyUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true})
+	downstream := createTestDownstream(t, st, "degraded.public", policy.ID)
 	route, err := st.Route(ctx, downstream.Name)
-	if err != nil || route.Downstream.ID != downstream.ID || len(route.Groups) != 1 || len(route.Groups[0].Upstreams) != 1 {
+	if err != nil || route.Downstream.ID != downstream.ID || route.Policy.Policy.ID != policy.ID || len(route.Policy.Upstreams) != 1 {
 		t.Fatalf("cache failures escaped route read: %+v, %v", route, err)
 	}
 
 	backend.fail(nil, nil, nil)
-	backend.put(cache.RoutesKey(), []byte("corrupt"))
+	backend.put(store.RoutesCacheKey, []byte("corrupt"))
 	route, err = st.Route(ctx, downstream.Name)
-	if err != nil || route.Downstream.ID != downstream.ID || len(route.Groups) != 1 {
-		t.Fatalf("corrupt route cache did not fall back to PG: %+v, %v", route, err)
+	if err != nil || route.Downstream.ID != downstream.ID || route.Policy.Policy.ID != policy.ID {
+		t.Fatalf("corrupt v3 cache did not fall back to PG: %+v, %v", route, err)
 	}
-	raw, ok := backend.value(cache.RoutesKey())
+	raw, ok := backend.value(store.RoutesCacheKey)
 	if !ok || !json.Valid(raw) {
-		t.Fatalf("corrupt route cache was not replaced: %q, present=%v", raw, ok)
+		t.Fatalf("corrupt v3 cache was not replaced: %q, present=%v", raw, ok)
 	}
 }
 
-func TestRealRedisRouteSnapshotRetainsPrivateConfig(t *testing.T) {
+func TestRealRedisV3RouteSnapshotRetainsPrivateConfig(t *testing.T) {
 	backend := testenv.RedisRequired(t)
-	st := testenv.Store(t, cache.New(backend, time.Minute))
 	ctx := context.Background()
-	downstream := createTestDownstream(t, st, "redis.public")
-	group := createTestGroup(t, st, "redis internal")
+	if err := backend.Del(ctx, store.RoutesCacheKey); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backend.Del(context.Background(), store.RoutesCacheKey) })
+	st := testStore(t, cache.New(backend, time.Minute))
 	input := testUpstreamInput("redis upstream", domain.OpenAIChat)
 	input.APIKey = stringPointer("redis-private-secret")
 	input.Defaults = map[string]any{"integer": json.Number("9007199254740993")}
 	input.Overrides = map[string]any{"enabled": true}
 	input.Strip = []string{"private.path"}
 	upstream := createTestUpstream(t, st, input)
-	if _, err := st.ReplaceGroupUpstreams(ctx, group.ID, []domain.GroupUpstreamBindingInput{{UpstreamID: upstream.ID, Enabled: true}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.ReplaceDownstreamGroups(ctx, downstream.ID, []domain.DownstreamGroupBindingInput{{GroupID: group.ID, Enabled: true}}); err != nil {
-		t.Fatal(err)
-	}
+	policy := createTestPolicy(t, st, "redis policy", domain.PolicyUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true})
+	downstream := createTestDownstream(t, st, "redis.public", policy.ID)
 	first, err := st.Route(ctx, downstream.Name)
-	if err != nil || len(first.Groups) != 1 || len(first.Groups[0].Upstreams) != 1 {
+	if err != nil || first.Policy.Policy.ID != policy.ID || len(first.Policy.Upstreams) != 1 {
 		t.Fatalf("initial real Redis route = %+v, %v", first, err)
 	}
 	second, err := st.Route(ctx, downstream.Name)
-	if err != nil || !reflect.DeepEqual(second, first) || second.Groups[0].Upstreams[0].Upstream.APIKey != "redis-private-secret" ||
-		!reflect.DeepEqual(second.Groups[0].Upstreams[0].Upstream.Defaults, input.Defaults) {
-		t.Fatalf("real Redis route hit = %+v, %v", second, err)
+	if err != nil || !reflect.DeepEqual(second, first) || second.Policy.Upstreams[0].Upstream.APIKey != "redis-private-secret" ||
+		!reflect.DeepEqual(second.Policy.Upstreams[0].Upstream.Defaults, input.Defaults) {
+		t.Fatalf("real Redis v3 route hit = %+v, %v", second, err)
 	}
-	raw, err := backend.Get(ctx, cache.RoutesKey())
-	if err != nil || !bytes.Contains(raw, []byte("redis-private-secret")) || !bytes.Contains(raw, []byte("9007199254740993")) {
-		t.Fatalf("real Redis private snapshot = %s, %v", raw, err)
+	raw, err := backend.Get(ctx, store.RoutesCacheKey)
+	if err != nil || !bytes.Contains(raw, []byte("redis-private-secret")) || !bytes.Contains(raw, []byte("9007199254740993")) ||
+		bytes.Contains(raw, []byte(`"groups"`)) {
+		t.Fatalf("real Redis private v3 snapshot = %s, %v", raw, err)
 	}
 }

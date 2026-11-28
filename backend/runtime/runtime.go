@@ -200,7 +200,7 @@ func (m *Manager) List(ctx context.Context) ([]domain.RuntimeView, error) {
 	if err != nil {
 		return nil, err
 	}
-	locations, err := m.Store.UpstreamGroups(ctx)
+	locations, err := m.Store.UpstreamPolicies(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -211,13 +211,13 @@ func (m *Manager) List(ctx context.Context) ([]domain.RuntimeView, error) {
 	now := m.now()
 	views := make([]domain.RuntimeView, 0, len(upstreams))
 	for _, upstream := range upstreams {
-		groups := locations[upstream.ID]
+		policies := locations[upstream.ID]
 		view := domain.RuntimeView{UpstreamID: upstream.ID, UpstreamName: upstream.Name,
-			GroupIDs: make([]string, 0, len(groups)), GroupNames: make([]string, 0, len(groups)),
+			PolicyIDs: make([]string, 0, len(policies)), PolicyNames: make([]string, 0, len(policies)),
 			Enabled: upstream.Enabled, Usage: domain.Usage{}}
-		for _, group := range groups {
-			view.GroupIDs = append(view.GroupIDs, group.ID)
-			view.GroupNames = append(view.GroupNames, group.Name)
+		for _, policy := range policies {
+			view.PolicyIDs = append(view.PolicyIDs, policy.ID)
+			view.PolicyNames = append(view.PolicyNames, policy.Name)
 		}
 		if state, ok := states[upstream.ID]; ok {
 			view.HasRecord = true

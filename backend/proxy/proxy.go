@@ -24,14 +24,42 @@ type Result struct {
 	Status     int
 	Committed  bool
 	Complete   bool
+	Transport  bool
 	Usage      domain.Usage
 	RetryAfter *time.Time
 	Err        error
 }
 
+// RetryPolicy is resolved once per client request and shared by all attempts.
+// Status5xx is a range check so callers do not need to enumerate status codes.
+type RetryPolicy struct {
+	Transport bool
+	Statuses  map[int]bool
+	Status5xx bool
+}
+
+func (p RetryPolicy) RetryStatus(status int) bool {
+	return p.Statuses[status] || (p.Status5xx && status >= 500 && status <= 599)
+}
+
+// DefaultRetryPolicy preserves the fixed failover and round-robin behavior.
+func DefaultRetryPolicy() RetryPolicy {
+	return RetryPolicy{
+		Transport: true,
+		Statuses: map[int]bool{
+			http.StatusUnauthorized:    true,
+			http.StatusForbidden:       true,
+			http.StatusRequestTimeout:  true,
+			http.StatusTooManyRequests: true,
+		},
+		Status5xx: true,
+	}
+}
+
 type Attempt struct {
-	Client  *http.Client
-	Adapter protocol.Adapter
+	Client      *http.Client
+	Adapter     protocol.Adapter
+	RetryPolicy RetryPolicy
 }
 
 func NewClient(responseHeaderTimeout time.Duration) *http.Client {
@@ -53,12 +81,7 @@ func NewClient(responseHeaderTimeout time.Duration) *http.Client {
 	}
 }
 
-func RetryableStatus(status int) bool {
-	return status == http.StatusUnauthorized || status == http.StatusForbidden ||
-		status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500
-}
-
-// Execute returns retryable statuses without committing them to the client.
+// Execute returns statuses selected by RetryPolicy without committing them to the client.
 // Every other response is streamed as-is; once WriteHeader is called there is
 // deliberately no route back into the gateway retry loop.
 func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *http.Request, upstream domain.Upstream, raw []byte, stream bool) Result {
@@ -87,10 +110,10 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 
 	response, err := a.Client.Do(request)
 	if err != nil {
-		return Result{Err: errors.New("upstream transport failure")}
+		return Result{Transport: true, Err: errors.New("upstream transport failure")}
 	}
 	defer response.Body.Close()
-	if RetryableStatus(response.StatusCode) {
+	if a.RetryPolicy.RetryStatus(response.StatusCode) {
 		return Result{
 			Status:     response.StatusCode,
 			RetryAfter: a.Adapter.RetryAfter(response.Header, time.Now().UTC()),

@@ -7,7 +7,10 @@ import '../ui/collapsible_section.dart';
 import '../ui/feedback.dart';
 import '../ui/styled_dropdown.dart';
 import '../ui/summary_band.dart';
+import 'downstream_form.dart';
 
+/// 当前已保存下游配置的无副作用路由预览。面板只调用管理 API，不在本地
+/// 旋转候选、累加 offset 或把上次候选作为 tried_ids 传回服务端。
 class DryRunPanel extends StatefulWidget {
   const DryRunPanel({
     super.key,
@@ -30,7 +33,17 @@ class _DryRunPanelState extends State<DryRunPanel> {
   Object? _error;
   bool _busy = false;
 
+  @override
+  void didUpdateWidget(DryRunPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.downstreamId != widget.downstreamId) {
+      _selection = null;
+      _error = null;
+    }
+  }
+
   Future<void> _run() async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -55,7 +68,7 @@ class _DryRunPanelState extends State<DryRunPanel> {
     return CollapsibleSection(
       icon: Icons.science_outlined,
       title: '路由 dry-run',
-      subtitle: '只读已保存配置，不访问真实上游，也不写运行态',
+      subtitle: '只读已保存配置，不访问真实上游、不写运行态、不推进轮询游标',
       initiallyExpanded: widget.initiallyExpanded,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 360),
@@ -71,33 +84,48 @@ class _DryRunPanelState extends State<DryRunPanel> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
-                  children: [
-                    SizedBox(
-                      width: 280,
-                      child: StyledDropdown(
-                        key: const Key('dry-run-protocol-field'),
-                        value: _protocol,
-                        options: protocols,
-                        labelOf: protocolLabel,
-                        decoration: const InputDecoration(
-                          labelText: '入口协议',
-                          border: OutlineInputBorder(),
-                        ),
-                        onChanged: (value) => setState(() {
-                          _protocol = value ?? _protocol;
-                          _selection = null;
-                          _error = null;
-                        }),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final dropdown = StyledDropdown(
+                      key: const Key('dry-run-protocol-field'),
+                      value: _protocol,
+                      options: protocols,
+                      labelOf: protocolLabel,
+                      decoration: const InputDecoration(
+                        labelText: '入口协议',
+                        border: OutlineInputBorder(),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    BusyButton(
+                      enabled: !_busy,
+                      onChanged: (value) => setState(() {
+                        _protocol = value ?? _protocol;
+                        _selection = null;
+                        _error = null;
+                      }),
+                    );
+                    final run = BusyButton(
+                      key: const Key('dry-run-run'),
                       busy: _busy,
                       onPressed: _run,
                       child: const Text('安全试运行'),
-                    ),
-                  ],
+                    );
+                    if (constraints.maxWidth < 430) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          dropdown,
+                          const SizedBox(height: 10),
+                          Align(alignment: Alignment.centerLeft, child: run),
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        SizedBox(width: 280, child: dropdown),
+                        const SizedBox(width: 12),
+                        run,
+                      ],
+                    );
+                  },
                 ),
                 if (_error != null)
                   Padding(
@@ -111,6 +139,7 @@ class _DryRunPanelState extends State<DryRunPanel> {
                           ),
                         ),
                         TextButton(
+                          key: const Key('dry-run-retry'),
                           onPressed: _busy ? null : _run,
                           child: const Text('重试'),
                         ),
@@ -141,6 +170,47 @@ class _DryRunPanelState extends State<DryRunPanel> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                '策略 ${selection.policyName}',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: t.ink,
+                ),
+              ),
+              StatusPill(
+                label: policyModeLabel(selection.mode),
+                color: t.primaryInk,
+                background: t.primarySoft,
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 14,
+            runSpacing: 5,
+            children: [
+              _metric('实际顺序', selectionOrderLabel(selection.effectiveOrder)),
+              _metric(
+                '尝试上限',
+                selection.mode == 'custom' && selection.maxAttempts > 0
+                    ? '${selection.maxAttempts} 次'
+                    : '全部有效候选',
+              ),
+              _metric('本次偏移', '${selection.offset}'),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '策略 ID：${selection.policyId}',
+            style: TextStyle(fontSize: 11, color: t.faint),
+          ),
+          const Divider(height: 22),
           Text(
             '候选顺序',
             style: TextStyle(
@@ -154,7 +224,7 @@ class _DryRunPanelState extends State<DryRunPanel> {
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
               child: Text(
-                '没有可用候选。请检查 Upstream 协议、启用状态与冷却状态。',
+                '没有可用候选。请检查上游协议、策略与成员启停及冷却状态。',
                 style: TextStyle(fontSize: 12, color: t.faint),
               ),
             )
@@ -164,7 +234,7 @@ class _DryRunPanelState extends State<DryRunPanel> {
           if (selection.excluded.isNotEmpty) ...[
             const Divider(height: 22),
             Text(
-              '排除上游',
+              '排除上游与原因',
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w600,
@@ -172,38 +242,38 @@ class _DryRunPanelState extends State<DryRunPanel> {
               ),
             ),
             const SizedBox(height: 6),
-            for (final excluded in selection.excluded)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        excluded.groupName.isEmpty
-                            ? excluded.name
-                            : '${excluded.groupName} / ${excluded.name}',
-                        style: TextStyle(fontSize: 12, color: t.dim),
-                      ),
-                    ),
-                    StatusPill(
-                      label: exclusionReasonLabel(excluded.reason),
-                      color: t.warn,
-                      background: t.warn.withValues(alpha: .12),
-                    ),
-                  ],
-                ),
-              ),
+            for (final excluded in selection.excluded) _excluded(excluded),
           ],
         ],
       ),
     );
   }
 
+  Widget _metric(String label, String value) {
+    final t = context.tokens;
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: '$label  ',
+            style: TextStyle(color: t.faint),
+          ),
+          TextSpan(
+            text: value,
+            style: TextStyle(fontWeight: FontWeight.w600, color: t.ink),
+          ),
+        ],
+      ),
+      style: const TextStyle(fontSize: 12),
+    );
+  }
+
   Widget _candidate(Candidate candidate, int index) {
     final t = context.tokens;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(vertical: 5),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           CircleAvatar(
             radius: 12,
@@ -215,18 +285,52 @@ class _DryRunPanelState extends State<DryRunPanel> {
           ),
           const SizedBox(width: 9),
           Expanded(
-            child: Text(
-              '${candidate.groupName} / ${candidate.name} · ${candidate.nativeModel}',
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w500,
-                color: t.ink,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${candidate.policyName} / ${candidate.name}',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: t.ink,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${candidate.nativeModel} · ${protocolLabel(candidate.protocol)} · 成员位置 ${candidate.upstreamPosition}',
+                  style: TextStyle(fontSize: 11, color: t.faint),
+                ),
+              ],
             ),
           ),
-          Text(
-            '组优先级 ${candidate.groupPosition} · 上游优先级 ${candidate.upstreamPosition}',
-            style: TextStyle(fontSize: 11, color: t.faint),
+        ],
+      ),
+    );
+  }
+
+  Widget _excluded(ExcludedUpstream excluded) {
+    final t = context.tokens;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Text(
+              excluded.policyName.isEmpty
+                  ? excluded.name
+                  : '${excluded.policyName} / ${excluded.name}',
+              style: TextStyle(fontSize: 12, color: t.dim),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: StatusPill(
+              label: exclusionReasonLabel(excluded.reason),
+              color: t.warn,
+              background: t.warn.withValues(alpha: .12),
+            ),
           ),
         ],
       ),

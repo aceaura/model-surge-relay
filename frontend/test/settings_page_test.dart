@@ -14,7 +14,7 @@ void main() {
     ApiClient clientFactory(_) => fakeClient((_) async {
       calls++;
       if (calls == 1) return http.Response('{}', 401);
-      return http.Response('{"groups":[]}', 200);
+      return http.Response('{"policies":[]}', 200);
     });
     await pumpPage(
       tester,
@@ -64,7 +64,7 @@ void main() {
         embedded: true,
         clientFactory: (_) {
           created++;
-          return fakeClient((_) async => http.Response('{"groups":[]}', 200));
+          return fakeClient((_) async => http.Response('{"policies":[]}', 200));
         },
       ),
     );

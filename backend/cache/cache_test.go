@@ -83,6 +83,48 @@ func TestReadThroughDegradesAndRejectsCorruptValues(t *testing.T) {
 	}
 }
 
+func TestReadThroughLockedRechecksCache(t *testing.T) {
+	ctx := context.Background()
+	backend := &memoryBackend{ready: true, values: make(map[string][]byte)}
+	c := cache.New(backend, time.Minute)
+	loads := 0
+	value, err := cache.ReadThroughLocked(ctx, c, "key", func(locked func() error) error {
+		// Simulate another reader populating the key while this reader waited.
+		backend.mu.Lock()
+		backend.values["key"] = []byte(`"cached-while-waiting"`)
+		backend.mu.Unlock()
+		return locked()
+	}, func() (string, error) {
+		loads++
+		return "from-pg", nil
+	})
+	if err != nil || value != "cached-while-waiting" || loads != 0 {
+		t.Fatalf("locked read through = %q, %v, loads=%d", value, err, loads)
+	}
+	if backend.getCalls != 2 || backend.setCalls != 0 {
+		t.Fatalf("locked cache counters: gets=%d sets=%d, want gets=2 sets=0", backend.getCalls, backend.setCalls)
+	}
+}
+
+func TestReadThroughLockedReturnsLockReleaseError(t *testing.T) {
+	ctx := context.Background()
+	backend := &memoryBackend{ready: true, values: make(map[string][]byte)}
+	c := cache.New(backend, time.Minute)
+	releaseErr := errors.New("unlock failed")
+	value, err := cache.ReadThroughLocked(ctx, c, "key", func(locked func() error) error {
+		if err := locked(); err != nil {
+			return err
+		}
+		return releaseErr
+	}, func() (string, error) { return "from-pg", nil })
+	if value != "" || !errors.Is(err, releaseErr) {
+		t.Fatalf("lock release result = %q, %v; want zero value and release error", value, err)
+	}
+	if backend.setCalls != 1 {
+		t.Fatalf("cache Set calls = %d, want the locked refill before release", backend.setCalls)
+	}
+}
+
 func TestNilBackendDoesNotCacheNegativeResultsAndReadyIsObservational(t *testing.T) {
 	ctx := context.Background()
 	c := cache.New(nil, time.Minute)

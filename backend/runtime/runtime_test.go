@@ -15,7 +15,7 @@ import (
 type fixture struct {
 	store    *store.Store
 	manager  *Manager
-	group    domain.Group
+	policy   domain.PolicyDetail
 	upstream domain.Upstream
 	now      time.Time
 }
@@ -32,27 +32,29 @@ func createUpstream(t *testing.T, st *store.Store, name string, enabled bool) do
 	return upstream
 }
 
-func bindUpstream(t *testing.T, st *store.Store, groupID, upstreamID string) {
+func createPolicy(t *testing.T, st *store.Store, name, upstreamID string) domain.PolicyDetail {
 	t.Helper()
-	if _, err := st.ReplaceGroupUpstreams(context.Background(), groupID, []domain.GroupUpstreamBindingInput{{
-		UpstreamID: upstreamID, Enabled: true,
-	}}); err != nil {
+	policy, err := st.CreatePolicy(context.Background(), domain.PolicyInput{
+		Name: name, Enabled: true, Mode: domain.StrategyFailover,
+		Upstreams: []domain.PolicyUpstreamBindingInput{{UpstreamID: upstreamID, Enabled: true}},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
+	return policy
 }
 
 func newFixture(t *testing.T, threshold int) *fixture {
 	t.Helper()
-	st := testenv.Store(t)
-	ctx := context.Background()
-	group, err := st.CreateGroup(ctx, "model", "", true)
-	if err != nil {
-		t.Fatal(err)
+	st := testenv.Open(t)
+	if _, err := st.Pool().Exec(context.Background(), `TRUNCATE upstream_runtime, policy_cursors,
+		downstreams, policy_upstreams, policies, upstreams CASCADE`); err != nil {
+		t.Fatalf("truncate policy runtime tables: %v", err)
 	}
 	upstream := createUpstream(t, st, "upstream", true)
-	bindUpstream(t, st, group.ID, upstream.ID)
+	policy := createPolicy(t, st, "model", upstream.ID)
 	f := &fixture{
-		store: st, group: group, upstream: upstream,
+		store: st, policy: policy, upstream: upstream,
 		now: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 	}
 	f.manager = New(st, threshold, time.Minute)
@@ -207,7 +209,7 @@ func TestListIncludesDisabledAndNoRecordAndResetUnknown(t *testing.T) {
 	for _, view := range views {
 		if view.UpstreamID == disabled.ID {
 			found = true
-			if view.Enabled || view.HasRecord || view.GroupIDs == nil || view.GroupNames == nil {
+			if view.Enabled || view.HasRecord || view.PolicyIDs == nil || view.PolicyNames == nil {
 				t.Fatalf("disabled upstream view = %+v", view)
 			}
 		}
@@ -217,14 +219,10 @@ func TestListIncludesDisabledAndNoRecordAndResetUnknown(t *testing.T) {
 	}
 }
 
-func TestRuntimeViewIncludesEveryGroupForSharedUpstream(t *testing.T) {
+func TestRuntimeViewIncludesEveryPolicyForSharedUpstream(t *testing.T) {
 	f := newFixture(t, 3)
 	ctx := context.Background()
-	another, err := f.store.CreateGroup(ctx, "another", "", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bindUpstream(t, f.store, another.ID, f.upstream.ID)
+	another := createPolicy(t, f.store, "another", f.upstream.ID)
 	usage := domain.Usage{InputTokens: 7, OutputTokens: 11, CacheReadTokens: 13, RequestCount: 17}
 	if err := f.manager.AddUsage(ctx, f.upstream.ID, usage); err != nil {
 		t.Fatal(err)
@@ -247,10 +245,10 @@ func TestRuntimeViewIncludesEveryGroupForSharedUpstream(t *testing.T) {
 	if view.UpstreamName != f.upstream.Name || !view.HasRecord || view.Usage != usage {
 		t.Fatalf("shared runtime view = %+v", view)
 	}
-	wantIDs := []string{another.ID, f.group.ID}
+	wantIDs := []string{another.ID, f.policy.ID}
 	wantNames := []string{"another", "model"}
-	if !reflect.DeepEqual(view.GroupIDs, wantIDs) || !reflect.DeepEqual(view.GroupNames, wantNames) {
-		t.Fatalf("groups = (%v, %v), want (%v, %v)", view.GroupIDs, view.GroupNames, wantIDs, wantNames)
+	if !reflect.DeepEqual(view.PolicyIDs, wantIDs) || !reflect.DeepEqual(view.PolicyNames, wantNames) {
+		t.Fatalf("policies = (%v, %v), want (%v, %v)", view.PolicyIDs, view.PolicyNames, wantIDs, wantNames)
 	}
 }
 

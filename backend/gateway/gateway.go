@@ -24,6 +24,7 @@ type LogEntry struct {
 	RequestID  string
 	Model      string
 	Protocol   domain.Protocol
+	PolicyID   string
 	UpstreamID string
 	Attempts   int
 	Status     int
@@ -127,6 +128,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, adapter protocol.
 	// Only a stored public Downstream name is safe for logs. An unknown model is
 	// attacker-controlled text and could otherwise be used to inject secrets.
 	entry.Model = route.Downstream.Name
+	entry.PolicyID = route.Policy.Policy.ID
 	if !route.Downstream.Enabled {
 		writeError(http.StatusForbidden, string(apperr.Disabled), "downstream model is disabled")
 		return
@@ -137,10 +139,28 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, adapter protocol.
 		return
 	}
 
+	policy := route.Policy.Policy
+	retryPolicy := retryPolicyFor(policy)
+	maxAttempts := maxAttemptsFor(policy)
+	options := router.SelectionOptions{}
+	if router.EffectiveOrder(policy) == domain.OrderRoundRobin {
+		// Reserve exactly once for a new client request. Retries reuse this value
+		// even though their eligible candidate set shrinks as upstreams are tried.
+		options.Offset, err = s.Store.ReserveOffset(r.Context(), policy.ID, adapter.Protocol())
+		if err != nil {
+			writeError(http.StatusInternalServerError, string(apperr.Internal), "reserve policy offset")
+			return
+		}
+	}
+
 	tried := make(map[string]bool)
-	attempt := proxy.Attempt{Client: s.Client, Adapter: adapter}
+	attempt := proxy.Attempt{Client: s.Client, Adapter: adapter, RetryPolicy: retryPolicy}
 	for {
-		selection := router.Select(route, states, adapter.Protocol(), tried)
+		if maxAttempts > 0 && entry.Attempts >= maxAttempts {
+			writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
+			return
+		}
+		selection := router.Select(route, states, adapter.Protocol(), tried, options)
 		if len(selection.Candidates) == 0 {
 			writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
 			return
@@ -157,16 +177,20 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, adapter protocol.
 				return
 			}
 			retryAfter := (*time.Time)(nil)
-			responded := false
-			if result.Status != 0 {
+			responded := result.Status != 0
+			if responded {
 				retryAfter = result.RetryAfter
-				responded = true
 			}
 			if err := s.Runtime.RecordFailure(r.Context(), upstream.ID, retryAfter, responded); err != nil {
 				writeError(http.StatusInternalServerError, string(apperr.Internal), "record upstream failure")
 				return
 			}
-			continue
+			canSwitch := responded || (result.Transport && retryPolicy.Transport)
+			if canSwitch {
+				continue
+			}
+			writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
+			return
 		}
 		entry.Status = result.Status
 		if result.Committed {
@@ -191,6 +215,31 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, adapter protocol.
 		writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
 		return
 	}
+}
+
+func retryPolicyFor(policy domain.Policy) proxy.RetryPolicy {
+	retry := proxy.RetryPolicy{Statuses: make(map[int]bool)}
+	for _, condition := range policy.EffectiveStrategy().RetryOn {
+		switch condition {
+		case domain.RetryTransport:
+			retry.Transport = true
+		case domain.RetryStatus401:
+			retry.Statuses[http.StatusUnauthorized] = true
+		case domain.RetryStatus403:
+			retry.Statuses[http.StatusForbidden] = true
+		case domain.RetryStatus408:
+			retry.Statuses[http.StatusRequestTimeout] = true
+		case domain.RetryStatus429:
+			retry.Statuses[http.StatusTooManyRequests] = true
+		case domain.RetryStatus5xx:
+			retry.Status5xx = true
+		}
+	}
+	return retry
+}
+
+func maxAttemptsFor(policy domain.Policy) int {
+	return policy.EffectiveStrategy().MaxAttempts
 }
 
 func (s *Server) writeStoreError(w http.ResponseWriter, adapter protocol.Adapter, entry *LogEntry, err error) {

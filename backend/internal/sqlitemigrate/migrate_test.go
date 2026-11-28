@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/aceaura/model-surge-relay/backend/cache"
+	"github.com/aceaura/model-surge-relay/backend/domain"
 	"github.com/aceaura/model-surge-relay/backend/internal/testenv"
 )
 
@@ -20,7 +23,7 @@ CREATE INDEX members_group_position_idx ON members(group_id, position);
 CREATE TABLE member_runtime (member_id TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE, cooling_until TEXT, consecutive_failures INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, request_count INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);`
 
 const (
-	groupID   = "11111111-1111-4111-8111-111111111111"
+	policyID  = "11111111-1111-4111-8111-111111111111"
 	memberOne = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 	memberTwo = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 )
@@ -43,7 +46,7 @@ func seedSQLite(t *testing.T, db *sql.DB) {
 	t.Helper()
 	created := "2025-01-02T03:04:05.123456Z"
 	updated := "2025-02-03T04:05:06.654321Z"
-	if _, err := db.Exec(`INSERT INTO groups VALUES (?, ?, ?, ?, ?, ?)`, groupID, "public.model", "note with unicode 世界", true, created, updated); err != nil {
+	if _, err := db.Exec(`INSERT INTO groups VALUES (?, ?, ?, ?, ?, ?)`, policyID, "public.model", "note with unicode 世界", true, created, updated); err != nil {
 		t.Fatal(err)
 	}
 	members := []struct {
@@ -55,7 +58,7 @@ func seedSQLite(t *testing.T, db *sql.DB) {
 		{memberTwo, "second", "anthropic", "https://two.example", "", "native-two", `{}`, false, 19},
 	}
 	for _, member := range members {
-		if _, err := db.Exec(`INSERT INTO members VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, member.id, groupID, member.name,
+		if _, err := db.Exec(`INSERT INTO members VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, member.id, policyID, member.name,
 			member.protocol, member.base, member.key, member.native, member.headers, member.enabled, member.position, created, updated); err != nil {
 			t.Fatal(err)
 		}
@@ -89,23 +92,26 @@ func TestBackupAndReadSnapshotAllFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snapshot.Groups) != 1 || len(snapshot.Upstreams) != 2 || len(snapshot.GroupUpstreams) != 2 ||
-		len(snapshot.Downstreams) != 1 || len(snapshot.DownstreamGroups) != 1 || len(snapshot.Runtime) != 2 {
+	if len(snapshot.Policies) != 1 || len(snapshot.Upstreams) != 2 || len(snapshot.PolicyUpstreams) != 2 ||
+		len(snapshot.Downstreams) != 1 || len(snapshot.Runtime) != 2 {
 		t.Fatalf("snapshot counts = %+v", snapshot)
 	}
-	if snapshot.GroupUpstreams[0].Position != 7 || snapshot.GroupUpstreams[1].Position != 19 ||
-		snapshot.GroupUpstreams[0].GroupID != groupID || !snapshot.GroupUpstreams[0].Enabled || !snapshot.GroupUpstreams[1].Enabled ||
+	policy := snapshot.Policies[0]
+	if policy.ID != policyID || policy.Mode != domain.StrategyFailover || policy.Custom != nil {
+		t.Fatalf("legacy group did not become a default failover policy: %+v", policy)
+	}
+	if snapshot.PolicyUpstreams[0].Position != 7 || snapshot.PolicyUpstreams[1].Position != 19 ||
+		snapshot.PolicyUpstreams[0].PolicyID != policyID || !snapshot.PolicyUpstreams[0].Enabled || !snapshot.PolicyUpstreams[1].Enabled ||
 		snapshot.Upstreams[0].APIKey != "one-secret" || snapshot.Upstreams[0].Headers["X-A"] != "first" {
-		t.Fatalf("snapshot did not retain binding positions, key or headers")
+		t.Fatalf("snapshot did not retain policy binding positions, key or headers")
 	}
 	if snapshot.Upstreams[0].ID != memberOne || snapshot.Upstreams[1].ID != memberTwo ||
 		snapshot.Runtime[0].UpstreamID != memberOne || snapshot.Runtime[1].UpstreamID != memberTwo {
 		t.Fatal("member IDs were not preserved as upstream IDs")
 	}
-	if snapshot.Downstreams[0].ID != groupID || snapshot.Downstreams[0].Name != snapshot.Groups[0].Name ||
-		snapshot.DownstreamGroups[0].DownstreamID != groupID || snapshot.DownstreamGroups[0].GroupID != groupID ||
-		!snapshot.DownstreamGroups[0].Enabled || snapshot.DownstreamGroups[0].Position != 0 {
-		t.Fatal("legacy group was not converted to its downstream and binding")
+	if snapshot.Downstreams[0].ID != policyID || snapshot.Downstreams[0].Name != policy.Name ||
+		snapshot.Downstreams[0].PolicyID != policyID || snapshot.Downstreams[0].Enabled != policy.Enabled {
+		t.Fatal("legacy group was not converted to a downstream with a direct policy reference")
 	}
 	if snapshot.Upstreams[0].Defaults == nil || snapshot.Upstreams[0].Overrides == nil || snapshot.Upstreams[0].Strip == nil ||
 		len(snapshot.Upstreams[0].Defaults) != 0 || len(snapshot.Upstreams[0].Overrides) != 0 || len(snapshot.Upstreams[0].Strip) != 0 {
@@ -129,7 +135,7 @@ func TestReadSnapshotNormalizesSubMicroseconds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := snapshot.Groups[0].CreatedAt.Nanosecond(); got != 123456000 {
+	if got := snapshot.Policies[0].CreatedAt.Nanosecond(); got != 123456000 {
 		t.Fatalf("created_at nanoseconds = %d, want microsecond normalization", got)
 	}
 }
@@ -179,13 +185,14 @@ func TestMigrateAllFieldsSumsAndIdempotence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.GroupsInserted != 1 || result.UpstreamsInserted != 2 || result.DownstreamsInserted != 1 ||
-		result.GroupUpstreamsInserted != 2 || result.DownstreamGroupsInserted != 1 || result.RuntimeInserted != 2 || result.Modified != 0 {
+	if result.PoliciesInserted != 1 || result.UpstreamsInserted != 2 || result.DownstreamsInserted != 1 ||
+		result.PolicyUpstreamsInserted != 2 || result.RuntimeInserted != 2 || result.Modified != 0 {
 		t.Fatalf("insert result = %+v", result)
 	}
-	group, err := target.GetGroup(ctx, groupID)
-	if err != nil || group.Name != "public.model" || group.Note != "note with unicode 世界" || group.CreatedAt.Nanosecond() != 123456000 {
-		t.Fatalf("group migration = %+v, %v", group, err)
+	policy, err := target.GetPolicy(ctx, policyID)
+	if err != nil || policy.Name != "public.model" || policy.Note != "note with unicode 世界" ||
+		policy.Mode != domain.StrategyFailover || policy.Custom != nil || policy.CreatedAt.Nanosecond() != 123456000 {
+		t.Fatalf("policy migration = %+v, %v", policy, err)
 	}
 	first, err := target.GetUpstream(ctx, memberOne)
 	if err != nil || first.APIKey != "one-secret" || first.BaseURL != "https://one.example/prefix/" || first.Headers["X-Z"] != "last" {
@@ -198,20 +205,15 @@ func TestMigrateAllFieldsSumsAndIdempotence(t *testing.T) {
 	if second.Enabled {
 		t.Fatalf("upstream enabled changed: %+v", second)
 	}
-	bindings, err := target.ListGroupUpstreams(ctx, groupID)
-	if err != nil || len(bindings) != 2 || bindings[0].Position != 7 || bindings[0].UpstreamID != memberOne ||
+	bindings := policy.Upstreams
+	if len(bindings) != 2 || bindings[0].Position != 7 || bindings[0].UpstreamID != memberOne ||
 		bindings[1].Position != 19 || bindings[1].UpstreamID != memberTwo || !bindings[0].Enabled || !bindings[1].Enabled {
-		t.Fatalf("group upstream bindings changed: %+v, %v", bindings, err)
+		t.Fatalf("policy upstream bindings changed: %+v", bindings)
 	}
-	downstream, err := target.GetDownstream(ctx, groupID)
-	if err != nil || downstream.Name != group.Name || downstream.Note != group.Note || downstream.Enabled != group.Enabled ||
-		!downstream.CreatedAt.Equal(group.CreatedAt) || !downstream.UpdatedAt.Equal(group.UpdatedAt) {
-		t.Fatalf("downstream does not mirror legacy group: %+v, %v", downstream, err)
-	}
-	downstreamGroups, err := target.ListDownstreamGroups(ctx, groupID)
-	if err != nil || len(downstreamGroups) != 1 || downstreamGroups[0].GroupID != groupID ||
-		!downstreamGroups[0].Enabled || downstreamGroups[0].Position != 0 {
-		t.Fatalf("downstream group binding changed: %+v, %v", downstreamGroups, err)
+	downstream, err := target.GetDownstream(ctx, policyID)
+	if err != nil || downstream.Name != policy.Name || downstream.Note != policy.Note || downstream.Enabled != policy.Enabled ||
+		downstream.PolicyID != policyID || !downstream.CreatedAt.Equal(policy.CreatedAt) || !downstream.UpdatedAt.Equal(policy.UpdatedAt) {
+		t.Fatalf("downstream does not mirror legacy group and reference its policy: %+v, %v", downstream, err)
 	}
 	var input, output, cacheRead, requests int64
 	if err := target.Pool().QueryRow(ctx, `SELECT SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(request_count) FROM upstream_runtime`).Scan(&input, &output, &cacheRead, &requests); err != nil {
@@ -224,10 +226,10 @@ func TestMigrateAllFieldsSumsAndIdempotence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.GroupsInserted != 0 || result.UpstreamsInserted != 0 || result.DownstreamsInserted != 0 ||
-		result.GroupUpstreamsInserted != 0 || result.DownstreamGroupsInserted != 0 || result.RuntimeInserted != 0 ||
-		result.GroupsSkipped != 1 || result.UpstreamsSkipped != 2 || result.DownstreamsSkipped != 1 ||
-		result.GroupUpstreamsSkipped != 2 || result.DownstreamGroupsSkipped != 1 || result.RuntimeSkipped != 2 || result.Modified != 0 {
+	if result.PoliciesInserted != 0 || result.UpstreamsInserted != 0 || result.DownstreamsInserted != 0 ||
+		result.PolicyUpstreamsInserted != 0 || result.RuntimeInserted != 0 ||
+		result.PoliciesSkipped != 1 || result.UpstreamsSkipped != 2 || result.DownstreamsSkipped != 1 ||
+		result.PolicyUpstreamsSkipped != 2 || result.RuntimeSkipped != 2 || result.Modified != 0 {
 		t.Fatalf("idempotent result = %+v", result)
 	}
 }
@@ -295,7 +297,8 @@ func TestMigrateConflictAndExtraTargetRollBack(t *testing.T) {
 		ctx := context.Background()
 		created := time.Date(2025, 1, 2, 3, 4, 5, 123456000, time.UTC)
 		updated := time.Date(2025, 2, 3, 4, 5, 6, 654321000, time.UTC)
-		if _, err := target.Pool().Exec(ctx, `INSERT INTO groups VALUES ($1, $2, $3, $4, $5, $6)`, groupID, "public.model", "note with unicode 世界", true, created, updated); err != nil {
+		if _, err := target.Pool().Exec(ctx, `INSERT INTO policies (id, name, note, enabled, mode, custom, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, 'failover', NULL, $5, $6)`, policyID, "public.model", "note with unicode 世界", true, created, updated); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := target.Pool().Exec(ctx, `INSERT INTO upstreams
@@ -322,16 +325,68 @@ func TestMigrateConflictAndExtraTargetRollBack(t *testing.T) {
 		if _, err := Migrate(context.Background(), path, testenv.DSN(t)); err != nil {
 			t.Fatal(err)
 		}
-		extra, err := target.CreateGroup(context.Background(), "new-production", "do not overwrite", true)
+		extra, err := target.CreatePolicy(context.Background(), domain.PolicyInput{
+			Name: "new-production", Note: "do not overwrite", Enabled: false, Mode: domain.StrategyFailover,
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := Migrate(context.Background(), path, testenv.DSN(t)); err == nil {
 			t.Fatal("extra target row accepted")
 		}
-		got, err := target.GetGroup(context.Background(), extra.ID)
+		got, err := target.GetPolicy(context.Background(), extra.ID)
 		if err != nil || got.Note != "do not overwrite" {
 			t.Fatal("failed migration removed or changed extra target row")
 		}
 	})
+}
+
+func TestMigrateInvalidatesRouteCacheAfterCommit(t *testing.T) {
+	path, db := newSQLite(t)
+	seedSQLite(t, db)
+	target := testenv.Store(t)
+	backend := testenv.RedisRequired(t)
+	configured := cache.New(backend, time.Minute)
+	ctx := context.Background()
+	if err := backend.Set(ctx, cache.RoutesKey(), []byte("stale"), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Migrate(ctx, path, testenv.DSN(t), configured); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := backend.Get(ctx, cache.RoutesKey()); err == nil || len(raw) != 0 {
+		t.Fatalf("route cache was not invalidated after commit: %q, %v", raw, err)
+	}
+	if _, err := target.GetPolicy(ctx, policyID); err != nil {
+		t.Fatalf("migration did not commit before cache validation: %v", err)
+	}
+}
+
+func TestResultOutputContainsOnlyPolicyCounts(t *testing.T) {
+	result := Result{
+		PoliciesInserted: 1, PoliciesSkipped: 2, UpstreamsInserted: 3, UpstreamsSkipped: 4,
+		DownstreamsInserted: 5, DownstreamsSkipped: 6, PolicyUpstreamsInserted: 7, PolicyUpstreamsSkipped: 8,
+		RuntimeInserted: 9, RuntimeSkipped: 10, Modified: 11,
+	}
+	want := "policies=1/2 downstreams=5/6 upstreams=3/4 policy_upstreams=7/8 runtime=9/10 modified=11"
+	if got := result.String(); got != want {
+		t.Fatalf("Result.String() = %q, want %q", got, want)
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, legacy := range []string{"groups_inserted", "groups_skipped", "group_upstreams", "downstream_groups"} {
+		if strings.Contains(string(raw), legacy) {
+			t.Fatalf("CLI JSON contains legacy count %q: %s", legacy, raw)
+		}
+	}
+	var counts map[string]int
+	if err := json.Unmarshal(raw, &counts); err != nil {
+		t.Fatal(err)
+	}
+	if len(counts) != 11 || counts["policies_inserted"] != 1 || counts["policies_skipped"] != 2 ||
+		counts["policy_upstreams_inserted"] != 7 || counts["policy_upstreams_skipped"] != 8 || counts["modified"] != 11 {
+		t.Fatalf("CLI JSON counts = %s", raw)
+	}
 }

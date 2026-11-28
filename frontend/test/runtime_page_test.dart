@@ -11,8 +11,8 @@ import 'test_support.dart';
 Map<String, dynamic> _runtime({
   required String id,
   required String name,
-  List<String> groupIds = const ['g1'],
-  List<String> groupNames = const ['pool'],
+  List<String> policyIds = const ['g1'],
+  List<String> policyNames = const ['pool'],
   bool enabled = true,
   bool hasRecord = true,
   bool cooling = false,
@@ -20,8 +20,8 @@ Map<String, dynamic> _runtime({
 }) => {
   'upstream_id': id,
   'upstream_name': name,
-  'group_ids': groupIds,
-  'group_names': groupNames,
+  'policy_ids': policyIds,
+  'policy_names': policyNames,
   'enabled': enabled,
   'has_record': hasRecord,
   'cooling': cooling,
@@ -67,7 +67,7 @@ void main() {
     expect(find.text('重置'), findsNWidgets(3));
   });
 
-  testWidgets('多组上游按 groupIds 过滤并连接组名，空数组仍可展示', (tester) async {
+  testWidgets('多策略上游按 policyIds 过滤并连接策略名，空数组仍可展示', (tester) async {
     final client = fakeClient(
       (_) async => http.Response(
         jsonEncode({
@@ -75,20 +75,20 @@ void main() {
             _runtime(
               id: 'u1',
               name: 'Shared upstream',
-              groupIds: ['g1', 'g2'],
-              groupNames: ['Primary', 'Backup'],
+              policyIds: ['g1', 'g2'],
+              policyNames: ['Primary', 'Backup'],
             ),
             _runtime(
               id: 'u2',
               name: 'Backup only upstream',
-              groupIds: ['g2'],
-              groupNames: ['Backup'],
+              policyIds: ['g2'],
+              policyNames: ['Backup'],
             ),
             _runtime(
               id: 'u3',
               name: 'Ungrouped upstream',
-              groupIds: [],
-              groupNames: [],
+              policyIds: [],
+              policyNames: [],
             ),
           ],
         }),
@@ -100,7 +100,7 @@ void main() {
     expect(find.text('Primary、Backup'), findsOneWidget);
     expect(find.text('Ungrouped upstream'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('runtime-group-filter')));
+    await tester.tap(find.byKey(const Key('runtime-policy-filter')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Primary'));
     await tester.pumpAndSettle();
@@ -108,7 +108,7 @@ void main() {
     expect(find.text('Backup only upstream'), findsNothing);
     expect(find.text('Ungrouped upstream'), findsNothing);
 
-    await tester.tap(find.byKey(const Key('runtime-group-filter')));
+    await tester.tap(find.byKey(const Key('runtime-policy-filter')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Backup'));
     await tester.pumpAndSettle();

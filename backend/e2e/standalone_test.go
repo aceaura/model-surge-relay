@@ -28,6 +28,15 @@ const (
 	bodyMarker = "CLIENT-BODY-MUST-NOT-BE-LOGGED"
 )
 
+func newTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	st := testenv.Open(t)
+	if _, err := st.Pool().Exec(context.Background(), `TRUNCATE upstream_runtime, policy_cursors, policy_upstreams, downstreams, upstreams, policies CASCADE`); err != nil {
+		t.Fatalf("truncate policy test tables: %v", err)
+	}
+	return st
+}
+
 func assemble(st *store.Store, states *runtimepkg.Manager, log *slog.Logger) http.Handler {
 	data := &gateway.Server{Store: st, Runtime: states, Client: proxy.NewClient(2 * time.Second), GatewayKey: gatewayKey, Logger: httpapi.SlogLogger{Log: log}}
 	admin := &adminapi.Server{Store: st, Runtime: states, AdminKey: adminKey}
@@ -57,7 +66,7 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 		defer upstreams[p].Close()
 	}
 
-	st := testenv.Store(t)
+	st := newTestStore(t)
 	states := runtimepkg.New(st, 3, time.Minute)
 	var logs bytes.Buffer
 	server := httptest.NewServer(assemble(st, states, slog.New(slog.NewJSONHandler(&logs, nil))))
@@ -73,20 +82,9 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 		}
 		return response
 	}
-	response := adminRequest(http.MethodPost, "/admin/groups", map[string]any{"name": "internal-e2e", "note": "", "enabled": true})
-	var group domain.Group
-	if response.StatusCode != 201 || json.NewDecoder(response.Body).Decode(&group) != nil {
-		t.Fatalf("create group = %s", response.Status)
-	}
-	response.Body.Close()
-	response = adminRequest(http.MethodPost, "/admin/downstreams", map[string]any{"name": "public-e2e", "note": "", "enabled": true})
-	var downstream domain.Downstream
-	if response.StatusCode != 201 || json.NewDecoder(response.Body).Decode(&downstream) != nil {
-		t.Fatalf("create downstream = %s", response.Status)
-	}
-	response.Body.Close()
 	secret := "e2e-upstream-secret"
-	bindings := make([]domain.GroupUpstreamBindingInput, 0, 3)
+	bindings := make([]domain.PolicyUpstreamBindingInput, 0, 3)
+	var response *http.Response
 	for _, p := range domain.Protocols() {
 		response = adminRequest(http.MethodPost, "/admin/upstreams", domain.UpstreamInput{Name: string(p), Protocol: p, BaseURL: upstreams[p].URL, APIKey: &secret, NativeModel: "native-" + string(p), Headers: map[string]string{}, Enabled: true})
 		rawUpstream, _ := io.ReadAll(response.Body)
@@ -98,18 +96,24 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 		if err := json.Unmarshal(rawUpstream, &created); err != nil {
 			t.Fatal(err)
 		}
-		bindings = append(bindings, domain.GroupUpstreamBindingInput{UpstreamID: created.ID, Enabled: true})
+		bindings = append(bindings, domain.PolicyUpstreamBindingInput{UpstreamID: created.ID, Enabled: true})
 	}
-	response = adminRequest(http.MethodPut, "/admin/groups/"+group.ID+"/upstreams", map[string]any{"bindings": bindings})
+	response = adminRequest(http.MethodPost, "/admin/policies", domain.PolicyInput{
+		Name: "internal-e2e", Enabled: true, Mode: domain.StrategyFailover, Upstreams: bindings,
+	})
+	var policy domain.PolicyDetailRead
+	if response.StatusCode != 201 || json.NewDecoder(response.Body).Decode(&policy) != nil {
+		t.Fatalf("create policy = %s", response.Status)
+	}
 	response.Body.Close()
-	if response.StatusCode != 200 {
-		t.Fatalf("bind group upstreams = %s", response.Status)
+	response = adminRequest(http.MethodPost, "/admin/downstreams", map[string]any{
+		"name": "public-e2e", "note": "", "enabled": true, "policy_id": policy.ID,
+	})
+	var downstream domain.Downstream
+	if response.StatusCode != 201 || json.NewDecoder(response.Body).Decode(&downstream) != nil {
+		t.Fatalf("create downstream = %s", response.Status)
 	}
-	response = adminRequest(http.MethodPut, "/admin/downstreams/"+downstream.ID+"/groups", map[string]any{"bindings": []domain.DownstreamGroupBindingInput{{GroupID: group.ID, Enabled: true}}})
 	response.Body.Close()
-	if response.StatusCode != 200 {
-		t.Fatalf("bind downstream groups = %s", response.Status)
-	}
 
 	for _, p := range domain.Protocols() {
 		requestBody := `{"model":"public-e2e","prompt":"` + bodyMarker + `"}`
@@ -138,9 +142,12 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 		t.Fatalf("runtime = %s %+v", response.Status, runtimeBody.Runtime)
 	}
 	for _, view := range runtimeBody.Runtime {
-		if !view.HasRecord || view.Usage.RequestCount != 1 || view.Usage.InputTokens == 0 || view.Usage.OutputTokens != 2 || view.Usage.CacheReadTokens != 1 {
-			t.Fatalf("runtime usage = %+v", view)
+		if !view.HasRecord || view.Usage.RequestCount != 1 || view.Usage.InputTokens == 0 || view.Usage.OutputTokens != 2 || view.Usage.CacheReadTokens != 1 || len(view.PolicyIDs) != 1 || view.PolicyIDs[0] != policy.ID {
+			t.Fatalf("runtime usage/policy ownership = %+v", view)
 		}
+	}
+	if !strings.Contains(logs.String(), `"policy_id":"`+policy.ID+`"`) || strings.Contains(logs.String(), "group_id") {
+		t.Fatalf("gateway logs do not use policy dimension: %s", logs.String())
 	}
 	server.Close()
 	if err := st.Close(); err != nil {
@@ -164,4 +171,178 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 			t.Errorf("logs contain %q: %s", banned, logs.String())
 		}
 	}
+}
+
+func adminJSON(t *testing.T, client *http.Client, baseURL, method, path string, body any) (int, []byte) {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(method, baseURL+path, bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+adminKey)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	responseBody, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response.StatusCode, responseBody
+}
+
+func gatewayJSON(t *testing.T, client *http.Client, baseURL, model string) (int, []byte) {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodPost, baseURL+domain.OpenAIChat.Path(), strings.NewReader(`{"model":"`+model+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+gatewayKey)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response.StatusCode, body
+}
+
+func configurePolicyRoute(t *testing.T, client *http.Client, baseURL string, mode domain.StrategyMode, custom *domain.CustomStrategy, upstreamURLs ...string) string {
+	t.Helper()
+	bindings := make([]domain.PolicyUpstreamBindingInput, 0, len(upstreamURLs))
+	for index, upstreamURL := range upstreamURLs {
+		name := string(rune('a' + index))
+		status, body := adminJSON(t, client, baseURL, http.MethodPost, "/admin/upstreams", domain.UpstreamInput{
+			Name: name, Protocol: domain.OpenAIChat, BaseURL: upstreamURL,
+			NativeModel: "native-" + name, Headers: map[string]string{}, Enabled: true,
+		})
+		if status != http.StatusCreated {
+			t.Fatalf("create upstream = %d %s", status, body)
+		}
+		var upstream domain.UpstreamRead
+		if err := json.Unmarshal(body, &upstream); err != nil {
+			t.Fatal(err)
+		}
+		bindings = append(bindings, domain.PolicyUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true})
+	}
+	status, body := adminJSON(t, client, baseURL, http.MethodPost, "/admin/policies", domain.PolicyInput{
+		Name: "strategy", Enabled: true, Mode: mode, Custom: custom, Upstreams: bindings,
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create policy = %d %s", status, body)
+	}
+	var policy domain.PolicyDetailRead
+	if err := json.Unmarshal(body, &policy); err != nil {
+		t.Fatal(err)
+	}
+	status, body = adminJSON(t, client, baseURL, http.MethodPost, "/admin/downstreams", map[string]any{
+		"name": "public", "enabled": true, "policy_id": policy.ID,
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create downstream = %d %s", status, body)
+	}
+	return policy.ID
+}
+
+func TestRoundRobinCursorSurvivesServiceRestart(t *testing.T) {
+	newUpstream := func(id string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"`+id+`"}`)
+		}))
+	}
+	first := newUpstream("first")
+	defer first.Close()
+	second := newUpstream("second")
+	defer second.Close()
+	st := newTestStore(t)
+	states := runtimepkg.New(st, 10, time.Minute)
+	server := httptest.NewServer(assemble(st, states, nil))
+	policyID := configurePolicyRoute(t, server.Client(), server.URL, domain.StrategyRoundRobin, nil, first.URL, second.URL)
+
+	for index, want := range []string{`{"id":"first"}`, `{"id":"second"}`, `{"id":"first"}`} {
+		status, body := gatewayJSON(t, server.Client(), server.URL, "public")
+		if status != http.StatusOK || string(body) != want {
+			t.Fatalf("request %d = %d %s, want %s", index, status, body, want)
+		}
+	}
+	offset, err := st.CurrentOffset(context.Background(), policyID, domain.OpenAIChat)
+	if err != nil || offset != 3 {
+		t.Fatalf("offset before restart = %d, %v", offset, err)
+	}
+	server.Close()
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st = testenv.Open(t)
+	defer st.Close()
+	states = runtimepkg.New(st, 10, time.Minute)
+	server = httptest.NewServer(assemble(st, states, nil))
+	defer server.Close()
+	status, body := gatewayJSON(t, server.Client(), server.URL, "public")
+	if status != http.StatusOK || string(body) != `{"id":"second"}` {
+		t.Fatalf("request after restart = %d %s", status, body)
+	}
+	offset, err = st.CurrentOffset(context.Background(), policyID, domain.OpenAIChat)
+	if err != nil || offset != 4 {
+		t.Fatalf("offset after restart = %d, %v", offset, err)
+	}
+}
+
+func TestFixedFailoverAndCustomAttemptLimitEndToEnd(t *testing.T) {
+	t.Run("fixed failover", func(t *testing.T) {
+		first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, "private failure")
+		}))
+		defer first.Close()
+		second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"id":"second"}`)
+		}))
+		defer second.Close()
+		st := newTestStore(t)
+		server := httptest.NewServer(assemble(st, runtimepkg.New(st, 10, time.Minute), nil))
+		defer server.Close()
+		configurePolicyRoute(t, server.Client(), server.URL, domain.StrategyFailover, nil, first.URL, second.URL)
+		status, body := gatewayJSON(t, server.Client(), server.URL, "public")
+		if status != http.StatusOK || string(body) != `{"id":"second"}` {
+			t.Fatalf("fixed failover = %d %s", status, body)
+		}
+	})
+
+	t.Run("custom global max attempts", func(t *testing.T) {
+		var calls [3]int
+		servers := make([]*httptest.Server, 0, 3)
+		for index := range calls {
+			index := index
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls[index]++
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = io.WriteString(w, "private failure")
+			}))
+			defer server.Close()
+			servers = append(servers, server)
+		}
+		st := newTestStore(t)
+		server := httptest.NewServer(assemble(st, runtimepkg.New(st, 10, time.Minute), nil))
+		defer server.Close()
+		custom := &domain.CustomStrategy{Order: domain.OrderFailover, MaxAttempts: 2,
+			RetryOn: []domain.RetryCondition{domain.RetryStatus5xx}}
+		configurePolicyRoute(t, server.Client(), server.URL, domain.StrategyCustom, custom, servers[0].URL, servers[1].URL, servers[2].URL)
+		status, body := gatewayJSON(t, server.Client(), server.URL, "public")
+		if status != http.StatusServiceUnavailable || !strings.Contains(string(body), "no_available_upstream") || strings.Contains(string(body), "private failure") || calls != [3]int{1, 1, 0} {
+			t.Fatalf("custom attempts = %d %s calls=%v", status, body, calls)
+		}
+	})
 }

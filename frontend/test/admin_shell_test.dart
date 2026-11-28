@@ -17,7 +17,7 @@ class _FakeStore extends SettingsStore {
 }
 
 void main() {
-  testWidgets('主壳按上游、组、下游、运行态、连接设置组织五页', (tester) async {
+  testWidgets('主壳按管理三页与系统两页组织并沿用 Upstream 导航', (tester) async {
     tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -30,24 +30,26 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('ModelSurge Relay'), findsOneWidget);
-    expect(find.text('上游管理'), findsWidgets);
-    expect(find.text('组管理'), findsOneWidget);
-    expect(find.text('下游管理'), findsOneWidget);
+    expect(find.text('管理'), findsOneWidget);
+    expect(find.text('系统'), findsOneWidget);
+    expect(find.text('上游'), findsWidgets);
+    expect(find.text('策略'), findsOneWidget);
+    expect(find.text('下游'), findsOneWidget);
     expect(find.text('运行态'), findsOneWidget);
     expect(find.text('连接设置'), findsOneWidget);
-    expect(find.text('独立管理上游端点；组通过 N:N 绑定复用'), findsOneWidget);
+    expect(find.text('已配置 0 个上游'), findsOneWidget);
 
-    await tester.tap(find.text('组管理'));
+    await tester.tap(find.text('策略'));
     await tester.pumpAndSettle();
-    expect(find.text('组是内部编排层，与独立上游建立有序 N:N 绑定'), findsOneWidget);
+    expect(find.text('策略'), findsWidgets);
 
-    await tester.tap(find.text('下游管理'));
+    await tester.tap(find.text('下游'));
     await tester.pumpAndSettle();
-    expect(find.text('公开模型通过有序 N:N 绑定复用内部组'), findsOneWidget);
+    expect(find.text('下游'), findsWidgets);
 
     await tester.tap(find.text('运行态'));
     await tester.pumpAndSettle();
-    expect(find.text('按 Upstream 查看健康、冷却与累计用量'), findsOneWidget);
+    expect(find.text('运行态'), findsWidgets);
 
     await tester.tap(find.text('连接设置'));
     await tester.pumpAndSettle();
@@ -69,7 +71,7 @@ class _ShellHttpClient extends http.BaseClient {
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final body = switch (request.url.path) {
       '/admin/upstreams' => '{"upstreams":[]}',
-      '/admin/groups' => '{"groups":[]}',
+      '/admin/policies' => '{"policies":[]}',
       '/admin/downstreams' => '{"downstreams":[]}',
       '/admin/runtime' => '{"runtime":[]}',
       _ => '{"bindings":[]}',

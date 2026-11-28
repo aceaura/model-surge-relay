@@ -2,6 +2,16 @@
 library;
 
 const protocols = <String>['openai_chat', 'openai_responses', 'anthropic'];
+const policyModes = <String>['failover', 'round_robin', 'custom'];
+const selectionOrders = <String>['failover', 'round_robin'];
+const retryConditions = <String>[
+  'transport',
+  'status_401',
+  'status_403',
+  'status_408',
+  'status_429',
+  'status_5xx',
+];
 
 String protocolLabel(String protocol) => switch (protocol) {
   'openai_chat' => 'OpenAI Chat Completions',
@@ -12,7 +22,7 @@ String protocolLabel(String protocol) => switch (protocol) {
 
 String exclusionReasonLabel(String reason) => switch (reason) {
   'disabled' => '上游已禁用',
-  'group_disabled' => '组已禁用',
+  'policy_disabled' => '策略已禁用',
   'binding_disabled' => '绑定已禁用',
   'protocol_mismatch' => '协议不匹配',
   'cooling' => '上游冷却中',
@@ -54,12 +64,59 @@ List<String> _strings(Object? raw) {
   ];
 }
 
-class Group {
-  const Group({
+List<Map<String, dynamic>> _maps(Object? raw) {
+  if (raw is! List) return const [];
+  return [
+    for (final value in raw)
+      if (value is Map<String, dynamic>) value,
+  ];
+}
+
+class CustomStrategy {
+  const CustomStrategy({
+    this.order = 'failover',
+    this.maxAttempts = 3,
+    this.retryOn = retryConditions,
+  });
+
+  final String order;
+  final int maxAttempts;
+  final List<String> retryOn;
+
+  factory CustomStrategy.fromJson(Map<String, dynamic> json) => CustomStrategy(
+    order: _str(json['order']),
+    maxAttempts: _int(json['max_attempts']),
+    retryOn: _strings(json['retry_on']),
+  );
+
+  Map<String, dynamic> toWriteJson() => {
+    'order': order,
+    'max_attempts': maxAttempts,
+    'retry_on': retryOn,
+  };
+
+  CustomStrategy copyWith({
+    String? order,
+    int? maxAttempts,
+    List<String>? retryOn,
+  }) => CustomStrategy(
+    order: order ?? this.order,
+    maxAttempts: maxAttempts ?? this.maxAttempts,
+    retryOn: retryOn ?? this.retryOn,
+  );
+}
+
+class Policy {
+  const Policy({
     required this.id,
     required this.name,
     this.note = '',
     this.enabled = true,
+    this.mode = 'failover',
+    this.custom,
+    this.upstreams = const [],
+    this.upstreamCount = 0,
+    this.downstreamCount = 0,
     this.createdAt,
     this.updatedAt,
   });
@@ -68,32 +125,103 @@ class Group {
   final String name;
   final String note;
   final bool enabled;
+  final String mode;
+  final CustomStrategy? custom;
+  final List<PolicyUpstreamBinding> upstreams;
+  final int upstreamCount;
+  final int downstreamCount;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
-  factory Group.fromJson(Map<String, dynamic> json) => Group(
+  factory Policy.fromJson(Map<String, dynamic> json) => Policy(
     id: _str(json['id']),
     name: _str(json['name']),
     note: _str(json['note']),
     enabled: _bool(json['enabled']),
+    mode: _str(json['mode']),
+    custom: json['custom'] is Map<String, dynamic>
+        ? CustomStrategy.fromJson(json['custom'] as Map<String, dynamic>)
+        : null,
+    upstreams: _maps(
+      json['upstreams'],
+    ).map(PolicyUpstreamBinding.fromJson).toList(),
+    upstreamCount: _int(json['upstream_count']),
+    downstreamCount: _int(json['downstream_count']),
     createdAt: _time(json['created_at']),
     updatedAt: _time(json['updated_at']),
+  );
+
+  Policy copyWith({String? name, String? note, bool? enabled}) => Policy(
+    id: id,
+    name: name ?? this.name,
+    note: note ?? this.note,
+    enabled: enabled ?? this.enabled,
+    mode: mode,
+    custom: custom,
+    upstreams: upstreams,
+    upstreamCount: upstreamCount,
+    downstreamCount: downstreamCount,
+    createdAt: createdAt,
+    updatedAt: updatedAt,
+  );
+}
+
+/// 策略聚合写草稿；数组顺序就是服务端持久化的成员顺序。
+class PolicyDraft {
+  const PolicyDraft({
+    this.id = '',
+    required this.name,
+    this.note = '',
+    this.enabled = true,
+    this.mode = 'failover',
+    this.custom,
+    this.upstreams = const [],
+  });
+
+  final String id;
+  final String name;
+  final String note;
+  final bool enabled;
+  final String mode;
+  final CustomStrategy? custom;
+  final List<PolicyUpstreamBinding> upstreams;
+
+  factory PolicyDraft.fromPolicy(Policy policy) => PolicyDraft(
+    id: policy.id,
+    name: policy.name,
+    note: policy.note,
+    enabled: policy.enabled,
+    mode: policy.mode,
+    custom: policy.custom,
+    upstreams: policy.upstreams,
+  );
+
+  PolicyDraft copyWith({
+    String? name,
+    String? note,
+    bool? enabled,
+    String? mode,
+    CustomStrategy? custom,
+    bool clearCustom = false,
+    List<PolicyUpstreamBinding>? upstreams,
+  }) => PolicyDraft(
+    id: id,
+    name: name ?? this.name,
+    note: note ?? this.note,
+    enabled: enabled ?? this.enabled,
+    mode: mode ?? this.mode,
+    custom: clearCustom ? null : custom ?? this.custom,
+    upstreams: upstreams ?? this.upstreams,
   );
 
   Map<String, dynamic> toWriteJson() => {
     'name': name,
     'note': note,
     'enabled': enabled,
+    'mode': mode,
+    if (mode == 'custom' && custom != null) 'custom': custom!.toWriteJson(),
+    'upstreams': [for (final binding in upstreams) binding.toWriteJson()],
   };
-
-  Group copyWith({String? name, String? note, bool? enabled}) => Group(
-    id: id,
-    name: name ?? this.name,
-    note: note ?? this.note,
-    enabled: enabled ?? this.enabled,
-    createdAt: createdAt,
-    updatedAt: updatedAt,
-  );
 }
 
 class Upstream {
@@ -231,8 +359,8 @@ class UpstreamDraft {
   };
 }
 
-class GroupUpstreamBinding {
-  const GroupUpstreamBinding({
+class PolicyUpstreamBinding {
+  const PolicyUpstreamBinding({
     required this.upstreamId,
     required this.upstream,
     this.enabled = true,
@@ -244,11 +372,13 @@ class GroupUpstreamBinding {
   final bool enabled;
   final int position;
 
-  factory GroupUpstreamBinding.fromJson(Map<String, dynamic> json) =>
-      GroupUpstreamBinding(
+  factory PolicyUpstreamBinding.fromJson(Map<String, dynamic> json) =>
+      PolicyUpstreamBinding(
         upstreamId: _str(json['upstream_id']),
         upstream: Upstream.fromJson(
-          json['upstream'] as Map<String, dynamic>? ?? const {},
+          json['upstream'] is Map<String, dynamic>
+              ? json['upstream'] as Map<String, dynamic>
+              : const {},
         ),
         enabled: _bool(json['enabled']),
         position: _int(json['position']),
@@ -259,18 +389,23 @@ class GroupUpstreamBinding {
     'enabled': enabled,
   };
 
-  GroupUpstreamBinding copyWith({bool? enabled}) => GroupUpstreamBinding(
-    upstreamId: upstreamId,
-    upstream: upstream,
-    enabled: enabled ?? this.enabled,
-    position: position,
-  );
+  PolicyUpstreamBinding copyWith({bool? enabled, Upstream? upstream}) =>
+      PolicyUpstreamBinding(
+        upstreamId: upstreamId,
+        upstream: upstream ?? this.upstream,
+        enabled: enabled ?? this.enabled,
+        position: position,
+      );
 }
 
 class Downstream {
   const Downstream({
     required this.id,
     required this.name,
+    required this.policyId,
+    this.policyName = '',
+    this.policyMode = '',
+    this.upstreamCount = 0,
     this.note = '',
     this.enabled = true,
     this.createdAt,
@@ -281,69 +416,100 @@ class Downstream {
   final String name;
   final String note;
   final bool enabled;
+  final String policyId;
+  final String policyName;
+  final String policyMode;
+  final int upstreamCount;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
-  factory Downstream.fromJson(Map<String, dynamic> json) => Downstream(
-    id: _str(json['id']),
-    name: _str(json['name']),
-    note: _str(json['note']),
-    enabled: _bool(json['enabled']),
-    createdAt: _time(json['created_at']),
-    updatedAt: _time(json['updated_at']),
+  factory Downstream.fromJson(Map<String, dynamic> json) {
+    final policy = json['policy'] is Map<String, dynamic>
+        ? json['policy'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    return Downstream(
+      id: _str(json['id']),
+      name: _str(json['name']),
+      note: _str(json['note']),
+      enabled: _bool(json['enabled']),
+      policyId: _str(json['policy_id']),
+      policyName: _str(policy['name']),
+      policyMode: _str(policy['mode']),
+      upstreamCount: _int(policy['upstream_count']),
+      createdAt: _time(json['created_at']),
+      updatedAt: _time(json['updated_at']),
+    );
+  }
+
+  Map<String, dynamic> toWriteJson() => {
+    'name': name,
+    'note': note,
+    'enabled': enabled,
+    'policy_id': policyId,
+  };
+
+  Downstream copyWith({
+    String? name,
+    String? note,
+    bool? enabled,
+    String? policyId,
+  }) => Downstream(
+    id: id,
+    name: name ?? this.name,
+    note: note ?? this.note,
+    enabled: enabled ?? this.enabled,
+    policyId: policyId ?? this.policyId,
+    policyName: policyName,
+    policyMode: policyMode,
+    upstreamCount: upstreamCount,
+    createdAt: createdAt,
+    updatedAt: updatedAt,
+  );
+}
+
+class DownstreamDraft {
+  const DownstreamDraft({
+    this.id = '',
+    required this.name,
+    required this.policyId,
+    this.note = '',
+    this.enabled = true,
+  });
+
+  final String id;
+  final String name;
+  final String note;
+  final bool enabled;
+  final String policyId;
+
+  factory DownstreamDraft.fromDownstream(Downstream downstream) =>
+      DownstreamDraft(
+        id: downstream.id,
+        name: downstream.name,
+        note: downstream.note,
+        enabled: downstream.enabled,
+        policyId: downstream.policyId,
+      );
+
+  DownstreamDraft copyWith({
+    String? name,
+    String? note,
+    bool? enabled,
+    String? policyId,
+  }) => DownstreamDraft(
+    id: id,
+    name: name ?? this.name,
+    note: note ?? this.note,
+    enabled: enabled ?? this.enabled,
+    policyId: policyId ?? this.policyId,
   );
 
   Map<String, dynamic> toWriteJson() => {
     'name': name,
     'note': note,
     'enabled': enabled,
+    'policy_id': policyId,
   };
-
-  Downstream copyWith({String? name, String? note, bool? enabled}) =>
-      Downstream(
-        id: id,
-        name: name ?? this.name,
-        note: note ?? this.note,
-        enabled: enabled ?? this.enabled,
-        createdAt: createdAt,
-        updatedAt: updatedAt,
-      );
-}
-
-class DownstreamGroupBinding {
-  const DownstreamGroupBinding({
-    required this.groupId,
-    required this.group,
-    this.enabled = true,
-    this.position = 0,
-  });
-
-  final String groupId;
-  final Group group;
-  final bool enabled;
-  final int position;
-
-  factory DownstreamGroupBinding.fromJson(Map<String, dynamic> json) =>
-      DownstreamGroupBinding(
-        groupId: _str(json['group_id']),
-        group: Group.fromJson(
-          json['group'] as Map<String, dynamic>? ?? const {},
-        ),
-        enabled: _bool(json['enabled']),
-        position: _int(json['position']),
-      );
-
-  Map<String, dynamic> toWriteJson() => {
-    'group_id': groupId,
-    'enabled': enabled,
-  };
-
-  DownstreamGroupBinding copyWith({bool? enabled}) => DownstreamGroupBinding(
-    groupId: groupId,
-    group: group,
-    enabled: enabled ?? this.enabled,
-    position: position,
-  );
 }
 
 class Candidate {
@@ -353,9 +519,8 @@ class Candidate {
     required this.protocol,
     required this.nativeModel,
     required this.position,
-    this.groupId = '',
-    this.groupName = '',
-    this.groupPosition = 0,
+    this.policyId = '',
+    this.policyName = '',
     this.upstreamPosition = 0,
   });
 
@@ -364,9 +529,8 @@ class Candidate {
   final String protocol;
   final String nativeModel;
   final int position;
-  final String groupId;
-  final String groupName;
-  final int groupPosition;
+  final String policyId;
+  final String policyName;
   final int upstreamPosition;
 
   factory Candidate.fromJson(Map<String, dynamic> json) => Candidate(
@@ -375,10 +539,9 @@ class Candidate {
     protocol: _str(json['protocol']),
     nativeModel: _str(json['native_model']),
     position: _int(json['position']),
-    groupId: _str(json['group_id']),
-    groupName: _str(json['group_name']),
-    groupPosition: _int(json['group_position']),
-    upstreamPosition: _int(json['upstream_position']),
+    policyId: _str(json['policy_id']),
+    policyName: _str(json['policy_name']),
+    upstreamPosition: _int(json['upstream_position'] ?? json['position']),
   );
 }
 
@@ -387,39 +550,56 @@ class ExcludedUpstream {
     required this.upstreamId,
     required this.name,
     required this.reason,
-    this.groupId = '',
-    this.groupName = '',
+    this.policyId = '',
+    this.policyName = '',
   });
 
   final String upstreamId;
   final String name;
   final String reason;
-  final String groupId;
-  final String groupName;
+  final String policyId;
+  final String policyName;
 
   factory ExcludedUpstream.fromJson(Map<String, dynamic> json) =>
       ExcludedUpstream(
         upstreamId: _str(json['upstream_id']),
         name: _str(json['name']),
         reason: _str(json['reason']),
-        groupId: _str(json['group_id']),
-        groupName: _str(json['group_name']),
+        policyId: _str(json['policy_id']),
+        policyName: _str(json['policy_name']),
       );
 }
 
 class Selection {
-  const Selection({this.candidates = const [], this.excluded = const []});
+  const Selection({
+    this.policyId = '',
+    this.policyName = '',
+    this.mode = '',
+    this.effectiveOrder = '',
+    this.maxAttempts = 0,
+    this.offset = 0,
+    this.candidates = const [],
+    this.excluded = const [],
+  });
 
+  final String policyId;
+  final String policyName;
+  final String mode;
+  final String effectiveOrder;
+  final int maxAttempts;
+  final int offset;
   final List<Candidate> candidates;
   final List<ExcludedUpstream> excluded;
 
   factory Selection.fromJson(Map<String, dynamic> json) => Selection(
-    candidates: (json['candidates'] as List<dynamic>? ?? const [])
-        .map((e) => Candidate.fromJson(e as Map<String, dynamic>))
-        .toList(),
-    excluded: (json['excluded'] as List<dynamic>? ?? const [])
-        .map((e) => ExcludedUpstream.fromJson(e as Map<String, dynamic>))
-        .toList(),
+    policyId: _str(json['policy_id']),
+    policyName: _str(json['policy_name']),
+    mode: _str(json['mode']),
+    effectiveOrder: _str(json['effective_order']),
+    maxAttempts: _int(json['max_attempts']),
+    offset: _int(json['offset']),
+    candidates: _maps(json['candidates']).map(Candidate.fromJson).toList(),
+    excluded: _maps(json['excluded']).map(ExcludedUpstream.fromJson).toList(),
   );
 }
 
@@ -457,8 +637,8 @@ class RuntimeState {
     required this.enabled,
     required this.hasRecord,
     required this.cooling,
-    this.groupIds = const [],
-    this.groupNames = const [],
+    this.policyIds = const [],
+    this.policyNames = const [],
     this.coolingUntil,
     this.consecutiveFailures = 0,
     this.usage = const Usage(),
@@ -467,8 +647,8 @@ class RuntimeState {
 
   final String upstreamId;
   final String upstreamName;
-  final List<String> groupIds;
-  final List<String> groupNames;
+  final List<String> policyIds;
+  final List<String> policyNames;
   final bool enabled;
   final bool hasRecord;
   final bool cooling;
@@ -480,8 +660,8 @@ class RuntimeState {
   factory RuntimeState.fromJson(Map<String, dynamic> json) => RuntimeState(
     upstreamId: _str(json['upstream_id']),
     upstreamName: _str(json['upstream_name']),
-    groupIds: _strings(json['group_ids']),
-    groupNames: _strings(json['group_names']),
+    policyIds: _strings(json['policy_ids']),
+    policyNames: _strings(json['policy_names']),
     enabled: _bool(json['enabled']),
     hasRecord: _bool(json['has_record']),
     cooling: _bool(json['cooling']),

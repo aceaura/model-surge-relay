@@ -4,7 +4,10 @@ package domain
 import (
 	"crypto/rand"
 	"fmt"
+	"strings"
 	"time"
+
+	"github.com/aceaura/model-surge-relay/backend/apperr"
 )
 
 // Protocol identifies a native client/upstream wire protocol.
@@ -43,14 +46,225 @@ func Protocols() []Protocol {
 	return []Protocol{OpenAIChat, OpenAIResponses, Anthropic}
 }
 
-// Group is an internal, reusable routing layer. Its name is not a public model.
-type Group struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Note      string    `json:"note"`
-	Enabled   bool      `json:"enabled"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+// StrategyMode selects either a fixed relay strategy or a structured custom one.
+type StrategyMode string
+
+const (
+	StrategyFailover   StrategyMode = "failover"
+	StrategyRoundRobin StrategyMode = "round_robin"
+	StrategyCustom     StrategyMode = "custom"
+)
+
+// SelectionOrder controls the order in which effective candidates are attempted.
+type SelectionOrder string
+
+const (
+	OrderFailover   SelectionOrder = "failover"
+	OrderRoundRobin SelectionOrder = "round_robin"
+)
+
+// RetryCondition identifies a failure category that permits another attempt.
+type RetryCondition string
+
+const (
+	RetryTransport RetryCondition = "transport"
+	RetryStatus401 RetryCondition = "status_401"
+	RetryStatus403 RetryCondition = "status_403"
+	RetryStatus408 RetryCondition = "status_408"
+	RetryStatus429 RetryCondition = "status_429"
+	RetryStatus5xx RetryCondition = "status_5xx"
+)
+
+// CustomStrategy is the complete, non-scripted custom policy configuration.
+type CustomStrategy struct {
+	Order       SelectionOrder   `json:"order"`
+	MaxAttempts int              `json:"max_attempts"`
+	RetryOn     []RetryCondition `json:"retry_on"`
+}
+
+// Policy is both a reusable ordered upstream group and its relay strategy.
+type Policy struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Note      string          `json:"note"`
+	Enabled   bool            `json:"enabled"`
+	Mode      StrategyMode    `json:"mode"`
+	Custom    *CustomStrategy `json:"custom,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at"`
+}
+
+// PolicyUpstreamBindingInput deliberately has no client-controlled position;
+// its array index is the persisted position.
+type PolicyUpstreamBindingInput struct {
+	UpstreamID string `json:"upstream_id"`
+	Enabled    bool   `json:"enabled"`
+}
+
+type PolicyInput struct {
+	Name      string                       `json:"name"`
+	Note      string                       `json:"note"`
+	Enabled   bool                         `json:"enabled"`
+	Mode      StrategyMode                 `json:"mode"`
+	Custom    *CustomStrategy              `json:"custom,omitempty"`
+	Upstreams []PolicyUpstreamBindingInput `json:"upstreams"`
+}
+
+// Normalized returns a detached input with stable array and whitespace semantics.
+// It does not silently discard custom on fixed modes: validation must reject it.
+func (input PolicyInput) Normalized() PolicyInput {
+	input.Name = strings.TrimSpace(input.Name)
+	upstreams := make([]PolicyUpstreamBindingInput, len(input.Upstreams))
+	copy(upstreams, input.Upstreams)
+	for index := range upstreams {
+		upstreams[index].UpstreamID = strings.TrimSpace(upstreams[index].UpstreamID)
+	}
+	input.Upstreams = upstreams
+	if input.Custom != nil {
+		custom := *input.Custom
+		custom.RetryOn = append([]RetryCondition{}, input.Custom.RetryOn...)
+		input.Custom = &custom
+	}
+	return input
+}
+
+// ValidatePolicyInput is the shared domain and persistence validation boundary.
+func ValidatePolicyInput(input PolicyInput) error {
+	if strings.TrimSpace(input.Name) == "" {
+		return apperr.Field(apperr.InvalidRequest, "name", "name is required")
+	}
+	switch input.Mode {
+	case StrategyFailover, StrategyRoundRobin:
+		if input.Custom != nil {
+			return apperr.Field(apperr.InvalidRequest, "custom", "custom must be omitted for a fixed strategy")
+		}
+	case StrategyCustom:
+		if err := validateCustomStrategy(input.Custom); err != nil {
+			return err
+		}
+	default:
+		return apperr.Field(apperr.InvalidRequest, "mode", "mode must be failover, round_robin or custom")
+	}
+	if input.Enabled && len(input.Upstreams) == 0 {
+		return apperr.Field(apperr.InvalidRequest, "upstreams", "an enabled policy requires at least one upstream")
+	}
+	seen := make(map[string]bool, len(input.Upstreams))
+	for index, binding := range input.Upstreams {
+		field := fmt.Sprintf("upstreams[%d].upstream_id", index)
+		if strings.TrimSpace(binding.UpstreamID) == "" {
+			return apperr.Field(apperr.InvalidRequest, field, "upstream_id is required")
+		}
+		upstreamID := strings.TrimSpace(binding.UpstreamID)
+		if seen[upstreamID] {
+			return apperr.Field(apperr.InvalidRequest, field, "upstream binding is duplicated")
+		}
+		seen[upstreamID] = true
+	}
+	return nil
+}
+
+func validateCustomStrategy(custom *CustomStrategy) error {
+	if custom == nil {
+		return apperr.Field(apperr.InvalidRequest, "custom", "custom is required for a custom strategy")
+	}
+	if custom.Order != OrderFailover && custom.Order != OrderRoundRobin {
+		return apperr.Field(apperr.InvalidRequest, "custom.order", "order must be failover or round_robin")
+	}
+	if custom.MaxAttempts < 1 || custom.MaxAttempts > 32 {
+		return apperr.Field(apperr.InvalidRequest, "custom.max_attempts", "max_attempts must be between 1 and 32")
+	}
+	if custom.MaxAttempts > 1 && len(custom.RetryOn) == 0 {
+		return apperr.Field(apperr.InvalidRequest, "custom.retry_on", "retry_on is required when max_attempts is greater than 1")
+	}
+	seen := make(map[RetryCondition]bool, len(custom.RetryOn))
+	for _, condition := range custom.RetryOn {
+		if !condition.Valid() {
+			return apperr.Field(apperr.InvalidRequest, "custom.retry_on", "retry_on contains an unknown condition")
+		}
+		if seen[condition] {
+			return apperr.Field(apperr.InvalidRequest, "custom.retry_on", "retry_on conditions must be unique")
+		}
+		seen[condition] = true
+	}
+	return nil
+}
+
+func (condition RetryCondition) Valid() bool {
+	switch condition {
+	case RetryTransport, RetryStatus401, RetryStatus403, RetryStatus408, RetryStatus429, RetryStatus5xx:
+		return true
+	default:
+		return false
+	}
+}
+
+// DefaultRetryConditions returns a fresh slice so callers cannot mutate global
+// fixed-policy behavior. MaxAttempts == 0 in EffectiveStrategy means unlimited
+// (still bounded by the number of effective candidates).
+func DefaultRetryConditions() []RetryCondition {
+	return []RetryCondition{RetryTransport, RetryStatus401, RetryStatus403, RetryStatus408, RetryStatus429, RetryStatus5xx}
+}
+
+type EffectiveStrategy struct {
+	Order       SelectionOrder   `json:"order"`
+	MaxAttempts int              `json:"max_attempts"`
+	RetryOn     []RetryCondition `json:"retry_on"`
+}
+
+func (p Policy) EffectiveStrategy() EffectiveStrategy {
+	if p.Mode == StrategyCustom && p.Custom != nil {
+		return EffectiveStrategy{Order: p.Custom.Order, MaxAttempts: p.Custom.MaxAttempts,
+			RetryOn: append([]RetryCondition{}, p.Custom.RetryOn...)}
+	}
+	order := OrderFailover
+	if p.Mode == StrategyRoundRobin {
+		order = OrderRoundRobin
+	}
+	return EffectiveStrategy{Order: order, MaxAttempts: 0, RetryOn: DefaultRetryConditions()}
+}
+
+// PolicyUpstreamBinding is one ordered edge in a Policy aggregate.
+type PolicyUpstreamBinding struct {
+	UpstreamID string   `json:"upstream_id"`
+	Enabled    bool     `json:"enabled"`
+	Position   int      `json:"position"`
+	Upstream   Upstream `json:"-"`
+}
+
+type PolicyUpstreamBindingRead struct {
+	UpstreamID string       `json:"upstream_id"`
+	Enabled    bool         `json:"enabled"`
+	Position   int          `json:"position"`
+	Upstream   UpstreamRead `json:"upstream"`
+}
+
+func (b PolicyUpstreamBinding) Read() PolicyUpstreamBindingRead {
+	return PolicyUpstreamBindingRead{UpstreamID: b.UpstreamID, Enabled: b.Enabled,
+		Position: b.Position, Upstream: b.Upstream.Read()}
+}
+
+type PolicyDetail struct {
+	Policy
+	Upstreams []PolicyUpstreamBinding `json:"upstreams"`
+}
+
+type PolicyDetailRead struct {
+	Policy
+	Upstreams []PolicyUpstreamBindingRead `json:"upstreams"`
+}
+
+func (d PolicyDetail) Read() PolicyDetailRead {
+	upstreams := make([]PolicyUpstreamBindingRead, 0, len(d.Upstreams))
+	for _, binding := range d.Upstreams {
+		upstreams = append(upstreams, binding.Read())
+	}
+	return PolicyDetailRead{Policy: d.Policy, Upstreams: upstreams}
+}
+
+type PolicySummary struct {
+	Policy
+	UpstreamCount   int `json:"upstream_count"`
+	DownstreamCount int `json:"downstream_count"`
 }
 
 // Upstream is an independently managed native endpoint. APIKey must never be
@@ -72,8 +286,7 @@ type Upstream struct {
 }
 
 // UpstreamInput is an upstream write. A nil APIKey retains an existing key; a
-// pointer to "" explicitly clears it. Position and group ownership live only
-// on GroupUpstreamBindingInput.
+// pointer to "" explicitly clears it.
 type UpstreamInput struct {
 	ID          string            `json:"id,omitempty"`
 	Name        string            `json:"name"`
@@ -118,63 +331,25 @@ func (u Upstream) Read() UpstreamRead {
 	}
 }
 
-// GroupUpstreamBinding is one edge in the Group ↔ Upstream N:N relation.
-type GroupUpstreamBinding struct {
-	UpstreamID string   `json:"upstream_id"`
-	Enabled    bool     `json:"enabled"`
-	Position   int      `json:"position"`
-	Upstream   Upstream `json:"-"`
-}
-
-type GroupUpstreamBindingInput struct {
-	UpstreamID string `json:"upstream_id"`
-	Enabled    bool   `json:"enabled"`
-}
-
-type GroupUpstreamBindingRead struct {
-	UpstreamID string       `json:"upstream_id"`
-	Enabled    bool         `json:"enabled"`
-	Position   int          `json:"position"`
-	Upstream   UpstreamRead `json:"upstream"`
-}
-
-func (b GroupUpstreamBinding) Read() GroupUpstreamBindingRead {
-	return GroupUpstreamBindingRead{UpstreamID: b.UpstreamID, Enabled: b.Enabled, Position: b.Position, Upstream: b.Upstream.Read()}
-}
-
-// Downstream owns the public model name used by clients.
+// Downstream owns the public model name and exactly one policy reference.
 type Downstream struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	Note      string    `json:"note"`
 	Enabled   bool      `json:"enabled"`
+	PolicyID  string    `json:"policy_id"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// DownstreamGroupBinding is one edge in the Downstream ↔ Group N:N relation.
-type DownstreamGroupBinding struct {
-	GroupID  string `json:"group_id"`
-	Enabled  bool   `json:"enabled"`
-	Position int    `json:"position"`
-	Group    Group  `json:"group"`
-}
-
-type DownstreamGroupBindingInput struct {
-	GroupID string `json:"group_id"`
-	Enabled bool   `json:"enabled"`
-}
-
-// Route is a fully resolved downstream snapshot in deterministic failover order.
+// Route is a fully resolved downstream snapshot through its only Policy.
 type Route struct {
-	Downstream Downstream   `json:"downstream"`
-	Groups     []RouteGroup `json:"groups"`
+	Downstream Downstream  `json:"downstream"`
+	Policy     RoutePolicy `json:"policy"`
 }
 
-type RouteGroup struct {
-	Group     Group           `json:"group"`
-	Enabled   bool            `json:"enabled"`
-	Position  int             `json:"position"`
+type RoutePolicy struct {
+	Policy    Policy          `json:"policy"`
 	Upstreams []RouteUpstream `json:"upstreams"`
 }
 
@@ -223,12 +398,12 @@ type Runtime struct {
 }
 
 // RuntimeView is upstream-centric because health and usage are shared by every
-// group binding. Group arrays contain all currently bound groups.
+// policy binding. Policy arrays contain all currently bound policies.
 type RuntimeView struct {
 	UpstreamID          string     `json:"upstream_id"`
 	UpstreamName        string     `json:"upstream_name"`
-	GroupIDs            []string   `json:"group_ids"`
-	GroupNames          []string   `json:"group_names"`
+	PolicyIDs           []string   `json:"policy_ids"`
+	PolicyNames         []string   `json:"policy_names"`
 	Enabled             bool       `json:"enabled"`
 	HasRecord           bool       `json:"has_record"`
 	Cooling             bool       `json:"cooling"`
@@ -236,15 +411,6 @@ type RuntimeView struct {
 	ConsecutiveFailures int        `json:"consecutive_failures"`
 	Usage               Usage      `json:"usage"`
 	UpdatedAt           *time.Time `json:"updated_at,omitempty"`
-}
-
-// LegacyMember is used only by the offline SQLite migrator. Runtime and the
-// gateway never consume this 1:N shape.
-type LegacyMember struct {
-	ID       string
-	GroupID  string
-	Upstream Upstream
-	Position int
 }
 
 // NewID returns a random RFC 4122 version 4 UUID without another dependency.

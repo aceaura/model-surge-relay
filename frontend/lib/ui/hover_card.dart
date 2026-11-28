@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../theme.dart';
 
-/// 静止克制、悬停时以 Relay 品牌蓝提亮描边和底色的通用卡片。
+/// 静止白底细描边，悬停时以 Upstream 同款主色提亮描边和底色。
 class HoverCard extends StatefulWidget {
   const HoverCard({super.key, required this.child});
 

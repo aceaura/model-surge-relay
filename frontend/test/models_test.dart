@@ -4,26 +4,47 @@ import 'package:msr_admin/models.dart';
 import 'test_support.dart';
 
 void main() {
-  test('Group 与 Downstream 分开解析，公开名只属于下游', () {
-    final group = Group.fromJson(groupJson());
-    final downstream = Downstream.fromJson(downstreamJson());
-    expect(group.toWriteJson(), {
-      'name': 'pool',
-      'note': 'primary pool',
-      'enabled': true,
-    });
+  test('Policy 与 Downstream 解析策略摘要和单策略引用', () {
+    final policy = Policy.fromJson(
+      policyJson(upstreamCount: 2, downstreamCount: 3),
+    );
+    final downstream = Downstream.fromJson(
+      downstreamJson(
+        policyId: 'p1',
+        policyName: 'pool',
+        policyMode: 'round_robin',
+        upstreamCount: 2,
+      ),
+    );
+
+    expect(policy.id, 'p1');
+    expect(policy.mode, 'failover');
+    expect(policy.custom, isNull);
+    expect(policy.upstreamCount, 2);
+    expect(policy.downstreamCount, 3);
+    expect(downstream.policyId, 'p1');
+    expect(downstream.policyName, 'pool');
+    expect(downstream.policyMode, 'round_robin');
+    expect(downstream.upstreamCount, 2);
     expect(downstream.toWriteJson(), {
       'name': 'public-model',
       'note': 'public endpoint',
       'enabled': true,
+      'policy_id': 'p1',
     });
+    expect(
+      DownstreamDraft.fromDownstream(
+        downstream,
+      ).copyWith(policyId: 'p2').toWriteJson()['policy_id'],
+      'p2',
+    );
   });
 
-  test('Upstream 读 DTO 不持有 api_key，也无 group_id/position', () {
+  test('Upstream 读 DTO 不持有 api_key，也无 policy_id/position', () {
     final upstream = Upstream.fromJson({
       ...upstreamJson(id: 'u1'),
       'api_key': 'must-not-be-retained',
-      'group_id': 'legacy',
+      'policy_id': 'legacy',
       'position': 9,
     });
     expect(upstream.apiKeyConfigured, isTrue);
@@ -31,7 +52,7 @@ void main() {
     expect(upstream.toString(), isNot(contains('must-not-be-retained')));
     final write = UpstreamDraft.fromUpstream(upstream).toWriteJson();
     expect(write.containsKey('api_key'), isFalse);
-    expect(write.containsKey('group_id'), isFalse);
+    expect(write.containsKey('policy_id'), isFalse);
     expect(write.containsKey('position'), isFalse);
   });
 
@@ -58,20 +79,86 @@ void main() {
     expect(cleared['strip'], ['metadata.user_id']);
   });
 
-  test('两类 N:N 绑定只提交目标 ID 与绑定启停', () {
-    final upstream = GroupUpstreamBinding.fromJson(
-      groupUpstreamBindingJson(upstreamId: 'u1'),
+  test('custom 支持缺省、null 与完整值，固定模式提交时缺省', () {
+    expect(Policy.fromJson(policyJson()).custom, isNull);
+    expect(Policy.fromJson({...policyJson(), 'custom': null}).custom, isNull);
+
+    final custom = CustomStrategy.fromJson({
+      'order': 'round_robin',
+      'max_attempts': 6,
+      'retry_on': [
+        'transport',
+        'status_401',
+        'status_403',
+        'status_408',
+        'status_429',
+        'status_5xx',
+      ],
+    });
+    expect(custom.order, 'round_robin');
+    expect(custom.maxAttempts, 6);
+    expect(custom.retryOn, retryConditions);
+    expect(custom.toWriteJson(), {
+      'order': 'round_robin',
+      'max_attempts': 6,
+      'retry_on': retryConditions,
+    });
+
+    final draft = PolicyDraft(
+      id: 'p1',
+      name: 'pool',
+      mode: 'custom',
+      custom: custom,
     );
-    final group = DownstreamGroupBinding.fromJson(
-      downstreamGroupBindingJson(groupId: 'g1'),
+    expect(draft.toWriteJson()['custom'], custom.toWriteJson());
+    expect(
+      draft.copyWith(mode: 'failover').toWriteJson().containsKey('custom'),
+      isFalse,
     );
-    expect(upstream.toWriteJson(), {'upstream_id': 'u1', 'enabled': true});
-    expect(group.toWriteJson(), {'group_id': 'g1', 'enabled': true});
+    expect(
+      draft.copyWith(mode: 'round_robin').toWriteJson().containsKey('custom'),
+      isFalse,
+    );
   });
 
-  test('Selection 解析三级顺序与排除原因，缺省列表非 null', () {
-    expect(Selection.fromJson(const {}).candidates, isEmpty);
+  test('Policy 聚合写契约保留成员顺序且只提交 ID 与成员启停', () {
+    final policy = Policy.fromJson(
+      policyJson(
+        upstreamCount: 2,
+        upstreams: [
+          policyUpstreamBindingJson(upstreamId: 'u1'),
+          policyUpstreamBindingJson(
+            upstreamId: 'u2',
+            enabled: false,
+            position: 1,
+          ),
+        ],
+      ),
+    );
+    final reordered = [
+      policy.upstreams[1],
+      policy.upstreams[0].copyWith(enabled: false),
+    ];
+    final write = PolicyDraft.fromPolicy(
+      policy,
+    ).copyWith(upstreams: reordered).toWriteJson();
+
+    expect(write['upstreams'], [
+      {'upstream_id': 'u2', 'enabled': false},
+      {'upstream_id': 'u1', 'enabled': false},
+    ]);
+    expect((write['upstreams'] as List).first.containsKey('position'), isFalse);
+    expect(write.containsKey('custom'), isFalse);
+  });
+
+  test('Selection 解析 dry-run 策略元数据、候选顺序与排除原因', () {
     final selection = Selection.fromJson({
+      'policy_id': 'p1',
+      'policy_name': 'pool',
+      'mode': 'custom',
+      'effective_order': 'round_robin',
+      'max_attempts': 3,
+      'offset': 8,
       'candidates': [
         {
           'id': 'u1',
@@ -79,33 +166,63 @@ void main() {
           'protocol': 'openai_chat',
           'native_model': 'gpt',
           'position': 2,
-          'group_id': 'g1',
-          'group_name': 'pool',
-          'group_position': 1,
-          'upstream_position': 2,
+          'policy_id': 'p1',
+          'policy_name': 'pool',
         },
       ],
       'excluded': [
         {
           'upstream_id': 'u2',
           'name': 'b',
-          'group_id': 'g1',
-          'group_name': 'pool',
-          'reason': 'binding_disabled',
+          'policy_id': 'p1',
+          'policy_name': 'pool',
+          'reason': 'policy_disabled',
         },
       ],
     });
-    expect(selection.candidates.single.groupName, 'pool');
-    expect(selection.excluded.single.groupName, 'pool');
-    expect(exclusionReasonLabel(selection.excluded.single.reason), '绑定已禁用');
+
+    expect(selection.policyId, 'p1');
+    expect(selection.policyName, 'pool');
+    expect(selection.mode, 'custom');
+    expect(selection.effectiveOrder, 'round_robin');
+    expect(selection.maxAttempts, 3);
+    expect(selection.offset, 8);
+    expect(selection.candidates.single.policyName, 'pool');
+    expect(selection.candidates.single.position, 2);
+    expect(selection.excluded.single.policyName, 'pool');
+    expect(exclusionReasonLabel(selection.excluded.single.reason), '策略已禁用');
   });
 
-  test('RuntimeState 保存多组位置与完整用量', () {
+  test('所有 JSON 列表字段将 null 或缺省规范为空列表', () {
+    expect(
+      Upstream.fromJson({...upstreamJson(id: 'u1'), 'strip': null}).strip,
+      isEmpty,
+    );
+    expect(CustomStrategy.fromJson(const {'retry_on': null}).retryOn, isEmpty);
+    expect(
+      Policy.fromJson({...policyJson(), 'upstreams': null}).upstreams,
+      isEmpty,
+    );
+    final selection = Selection.fromJson(const {
+      'candidates': null,
+      'excluded': null,
+    });
+    expect(selection.candidates, isEmpty);
+    expect(selection.excluded, isEmpty);
+    final state = RuntimeState.fromJson(const {
+      'policy_ids': null,
+      'policy_names': null,
+    });
+    expect(state.policyIds, isEmpty);
+    expect(state.policyNames, isEmpty);
+  });
+
+  test('RuntimeState 保存多策略归属与完整用量', () {
     final state = RuntimeState.fromJson({
       'upstream_id': 'u1',
       'upstream_name': 'primary',
-      'group_ids': ['g1', 'g2'],
-      'group_names': ['pool-a', 'pool-b'],
+      'policy_ids': ['p1', 'p2'],
+      'policy_names': ['pool-a', 'pool-b'],
       'enabled': false,
       'has_record': false,
       'cooling': true,
@@ -118,8 +235,8 @@ void main() {
         'request_count': 14,
       },
     });
-    expect(state.groupIds, ['g1', 'g2']);
-    expect(state.groupNames, ['pool-a', 'pool-b']);
+    expect(state.policyIds, ['p1', 'p2']);
+    expect(state.policyNames, ['pool-a', 'pool-b']);
     expect(state.usage.cacheReadTokens, 13);
     expect(state.usage.requestCount, 14);
   });

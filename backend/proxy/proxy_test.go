@@ -65,7 +65,7 @@ func TestExecuteRewritesOnlyModelAndForwardsNativeResponse(t *testing.T) {
 	}
 }
 
-func TestRetryableStatusDoesNotCommit(t *testing.T) {
+func TestPolicySelectedStatusDoesNotCommit(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "30")
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -73,9 +73,48 @@ func TestRetryableStatusDoesNotCommit(t *testing.T) {
 	}))
 	defer upstream.Close()
 	recorder := httptest.NewRecorder()
-	result := (Attempt{Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), recorder, inbound(`{"model":"public"}`), testUpstream(upstream.URL), []byte(`{"model":"public"}`), false)
+	result := (Attempt{Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat), RetryPolicy: DefaultRetryPolicy()}).Execute(context.Background(), recorder, inbound(`{"model":"public"}`), testUpstream(upstream.URL), []byte(`{"model":"public"}`), false)
 	if result.Committed || result.Status != 429 || result.RetryAfter == nil || recorder.Body.Len() != 0 || recorder.Code != http.StatusOK {
 		t.Fatalf("retryable result = %+v, response = %d %q", result, recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestRetryPolicyMatchesOnlyConfiguredStatuses(t *testing.T) {
+	policy := RetryPolicy{Statuses: map[int]bool{401: true, 408: true}, Status5xx: true}
+	for _, status := range []int{401, 408, 500, 503, 599} {
+		if !policy.RetryStatus(status) {
+			t.Errorf("status %d should switch", status)
+		}
+	}
+	for _, status := range []int{200, 400, 403, 429, 499, 600} {
+		if policy.RetryStatus(status) {
+			t.Errorf("status %d must pass through", status)
+		}
+	}
+	if !DefaultRetryPolicy().Transport || !DefaultRetryPolicy().RetryStatus(403) || !DefaultRetryPolicy().RetryStatus(429) {
+		t.Fatal("fixed policy defaults changed")
+	}
+}
+
+func TestNonSwitchingHTTPResponsePassesThroughNatively(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Native-Error", "preserved")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, `{"error":"native"}`)
+	}))
+	defer upstream.Close()
+	recorder := httptest.NewRecorder()
+	attempt := Attempt{
+		Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat),
+		RetryPolicy: RetryPolicy{Transport: true, Statuses: map[int]bool{429: true}},
+	}
+	result := attempt.Execute(context.Background(), recorder, inbound(`{"model":"public"}`), testUpstream(upstream.URL), []byte(`{"model":"public"}`), false)
+	if result.Err != nil || !result.Committed || !result.Complete || result.Status != http.StatusBadGateway {
+		t.Fatalf("result = %+v", result)
+	}
+	if recorder.Code != http.StatusBadGateway || recorder.Body.String() != `{"error":"native"}` || recorder.Header().Get("X-Native-Error") != "preserved" {
+		t.Fatalf("response = %d %q %v", recorder.Code, recorder.Body.String(), recorder.Header())
 	}
 }
 
@@ -183,7 +222,7 @@ func TestTransportFailureDoesNotCommit(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	result := (Attempt{Client: NewClient(100 * time.Millisecond), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), recorder, inbound(`{"model":"public"}`), testUpstream(url), []byte(`{"model":"public"}`), false)
 	calls.Add(1)
-	if result.Err == nil || result.Committed || recorder.Body.Len() != 0 || calls.Load() != 1 {
+	if result.Err == nil || !result.Transport || result.Committed || recorder.Body.Len() != 0 || calls.Load() != 1 {
 		t.Fatalf("transport result = %+v", result)
 	}
 }

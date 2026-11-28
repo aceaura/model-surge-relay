@@ -29,7 +29,7 @@ class PageHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.tokens;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 20, 24, 14),
+      padding: const EdgeInsets.fromLTRB(24, 18, 24, 12),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -61,14 +61,14 @@ class PageHeader extends StatelessWidget {
                         title,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
                           color: t.ink,
                         ),
                       ),
                     ),
                     if (count != null) ...[
-                      const SizedBox(width: 9),
+                      const SizedBox(width: 8),
                       Text(
                         '$count 个',
                         style: TextStyle(fontSize: 12.5, color: t.faint),

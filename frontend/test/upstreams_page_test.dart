@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -47,6 +48,7 @@ class _Server {
   List<Map<String, dynamic>> upstreams;
   final requests = <http.Request>[];
   bool failWrites = false;
+  Completer<void>? writeGate;
   var _generated = 0;
 
   ApiClient client() => fakeClient(handle);
@@ -81,6 +83,7 @@ class _Server {
     }
     if (request.method == 'POST' && request.url.path == '/admin/upstreams') {
       if (failWrites) return _rejected();
+      if (writeGate != null) await writeGate!.future;
       final write = jsonDecode(request.body) as Map<String, dynamic>;
       final saved = _saved('generated-${++_generated}', write);
       upstreams = [...upstreams, saved];
@@ -91,6 +94,7 @@ class _Server {
         request.url.pathSegments[0] == 'admin' &&
         request.url.pathSegments[1] == 'upstreams') {
       if (failWrites) return _rejected();
+      if (writeGate != null) await writeGate!.future;
       final id = request.url.pathSegments.last;
       final write = jsonDecode(request.body) as Map<String, dynamic>;
       final previous = upstreams
@@ -254,6 +258,7 @@ void main() {
     expect(find.text('附加参数'), findsOneWidget);
     expect(find.text('清除配置'), findsOneWidget);
     expect(find.byKey(const Key('upstream-group-field')), findsNothing);
+    expect(find.byKey(const Key('upstream-enabled-field')), findsNothing);
     expect(find.text('模型组'), findsNothing);
 
     await _enter(
@@ -455,7 +460,7 @@ void main() {
 
     await tester.tap(find.byTooltip('删除上游').first);
     await tester.pumpAndSettle();
-    expect(find.textContaining('所有 N:N 组绑定和运行态'), findsOneWidget);
+    expect(find.textContaining('所有策略绑定和运行态'), findsOneWidget);
     await tester.tap(find.text('确认删除'));
     await tester.pumpAndSettle();
     final deletes = server.requests
@@ -471,7 +476,7 @@ void main() {
     expect(find.text('Beta'), findsOneWidget);
   });
 
-  testWidgets('多关键字、协议与启停过滤取交集，统计保持全量', (tester) async {
+  testWidgets('多关键字搜索、统计芯片与隐藏禁用项按 Upstream 样式联动', (tester) async {
     final server = _Server(
       upstreams: [
         _upstreamJson(id: 'm1', name: 'Alpha', nativeModel: 'gpt-4.1'),
@@ -499,22 +504,27 @@ void main() {
     expect(find.text('Alpha'), findsNothing);
     expect(find.text('Beta'), findsOneWidget);
     expect(find.text('Gamma'), findsOneWidget);
-    expect(find.text('共 3 个上游'), findsOneWidget);
+    expect(find.text('已配置 3 个上游'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('upstreams-enabled-filter')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('仅禁用'));
-    await tester.pumpAndSettle();
-    expect(find.text('Beta'), findsOneWidget);
-    expect(find.text('Gamma'), findsNothing);
-
-    await tester.tap(find.byKey(const Key('upstreams-protocol-filter')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('OpenAI Chat Completions').last);
-    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('upstreams-toggle-disabled')));
+    await tester.pump();
     expect(find.text('Beta'), findsNothing);
+    expect(find.text('Gamma'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('upstreams-toggle-disabled')));
+    await tester.pump();
+    expect(find.text('Beta'), findsOneWidget);
+
+    await tester.tap(find.text('Anthropic Messages: 2'));
+    await tester.pump();
+    expect(find.text('Beta'), findsOneWidget);
+    expect(find.text('Gamma'), findsOneWidget);
+
+    await tester.tap(find.text('OpenAI Chat Completions: 1'));
+    await tester.pump();
+    expect(find.text('Beta'), findsNothing);
+    expect(find.text('Gamma'), findsNothing);
     expect(find.text('没有符合当前搜索与过滤条件的上游。'), findsOneWidget);
-    expect(find.text('显示 0 / 3'), findsOneWidget);
   });
 
   testWidgets('JSON 对象、header 字符串值与 strip 点路径在发请求前校验', (tester) async {
@@ -637,5 +647,41 @@ void main() {
     await tester.pumpAndSettle();
     expect(await discard, isTrue);
     expect(find.byKey(const Key('upstream-name-field')), findsNothing);
+  });
+
+  testWidgets('保存请求飞行中锁定输入，晚到编辑不会随成功响应丢失', (tester) async {
+    final server = _Server();
+    await _pump(tester, server);
+    await tester.tap(find.byTooltip('编辑上游'));
+    await tester.pumpAndSettle();
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-name-field')),
+      'before-save',
+    );
+    server.writeGate = Completer<void>();
+    await tester.tap(find.text('保存'));
+    await tester.pump();
+    await tester.enterText(
+      find.byKey(const Key('upstream-name-field')),
+      'late-edit-must-not-stick',
+    );
+    expect(
+      tester
+          .widget<TextField>(
+            find.descendant(
+              of: find.byKey(const Key('upstream-name-field')),
+              matching: find.byType(TextField),
+            ),
+          )
+          .controller!
+          .text,
+      'before-save',
+    );
+    server.writeGate!.complete();
+    await tester.pumpAndSettle();
+    expect(server.writeBody()['name'], 'before-save');
+    expect(find.text('before-save'), findsOneWidget);
+    expect(find.text('late-edit-must-not-stick'), findsNothing);
   });
 }

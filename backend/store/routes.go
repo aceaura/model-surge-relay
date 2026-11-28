@@ -1,0 +1,270 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/aceaura/model-surge-relay/backend/apperr"
+	"github.com/aceaura/model-surge-relay/backend/cache"
+	"github.com/aceaura/model-surge-relay/backend/domain"
+)
+
+// RoutesCacheKey is deliberately disjoint from the old two-level N:N snapshot.
+// Store never calls cache.RoutesKey (msr:v2:routes), so legacy groups JSON can
+// never be deserialized as a Policy route.
+const RoutesCacheKey = "msr:v3:routes"
+
+// routeCacheLockKey coordinates every v3 cache SET and DEL across processes.
+const routeCacheLockKey int64 = 0x4d53525f56335254
+
+// Private cached route DTOs retain credentials inside the trusted PG/Redis
+// boundary. Public admin DTOs always use domain.UpstreamRead.
+type routeDownstream struct {
+	Downstream domain.Downstream `json:"downstream"`
+	Policy     routePolicy       `json:"policy"`
+}
+
+type routePolicy struct {
+	Policy    domain.Policy   `json:"policy"`
+	Upstreams []routeUpstream `json:"upstreams"`
+}
+
+type routeUpstream struct {
+	Upstream routeUpstreamConfig `json:"upstream"`
+	Enabled  bool                `json:"enabled"`
+	Position int                 `json:"position"`
+}
+
+type routeUpstreamConfig struct {
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Protocol    domain.Protocol   `json:"protocol"`
+	BaseURL     string            `json:"base_url"`
+	APIKey      string            `json:"api_key"`
+	NativeModel string            `json:"native_model"`
+	Headers     map[string]string `json:"headers"`
+	Defaults    map[string]any    `json:"defaults"`
+	Overrides   map[string]any    `json:"overrides"`
+	Strip       []string          `json:"strip"`
+	Enabled     bool              `json:"enabled"`
+	CreatedAt   time.Time         `json:"created_at"`
+	UpdatedAt   time.Time         `json:"updated_at"`
+}
+
+func newRouteUpstreamConfig(upstream domain.Upstream) routeUpstreamConfig {
+	return routeUpstreamConfig{ID: upstream.ID, Name: upstream.Name, Protocol: upstream.Protocol,
+		BaseURL: upstream.BaseURL, APIKey: upstream.APIKey, NativeModel: upstream.NativeModel,
+		Headers: nonNilHeaders(upstream.Headers), Defaults: nonNilObject(upstream.Defaults),
+		Overrides: nonNilObject(upstream.Overrides), Strip: nonNilStrip(upstream.Strip),
+		Enabled: upstream.Enabled, CreatedAt: upstream.CreatedAt, UpdatedAt: upstream.UpdatedAt}
+}
+
+func (config routeUpstreamConfig) upstream() domain.Upstream {
+	return domain.Upstream{ID: config.ID, Name: config.Name, Protocol: config.Protocol,
+		BaseURL: config.BaseURL, APIKey: config.APIKey, NativeModel: config.NativeModel,
+		Headers: nonNilHeaders(config.Headers), Defaults: nonNilObject(config.Defaults),
+		Overrides: nonNilObject(config.Overrides), Strip: nonNilStrip(config.Strip),
+		Enabled: config.Enabled, CreatedAt: config.CreatedAt, UpdatedAt: config.UpdatedAt}
+}
+
+// routeCacheLock holds a session-level advisory lock before taking the
+// RepeatableRead snapshot. Taking the snapshot only after lock acquisition
+// prevents a waiter from loading a pre-invalidation snapshot after a DEL.
+func (s *Store) routeCacheLock(ctx context.Context, callback func(pgx.Tx) error) (err error) {
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire route cache lock connection: %w", err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, routeCacheLockKey); err != nil {
+		return fmt.Errorf("acquire route cache lock: %w", err)
+	}
+	defer func() {
+		var unlocked bool
+		unlockErr := conn.QueryRow(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, routeCacheLockKey).Scan(&unlocked)
+		if unlockErr == nil && !unlocked {
+			unlockErr = errors.New("route cache advisory lock was not held")
+		}
+		if unlockErr != nil {
+			err = errors.Join(err, fmt.Errorf("release route cache lock: %w", unlockErr))
+		}
+	}()
+
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return fmt.Errorf("begin route cache transaction: %w", err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if err := callback(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit route cache transaction: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) cachedRoutes(ctx context.Context) ([]routeDownstream, error) {
+	var routeTx pgx.Tx
+	return cache.ReadThroughLocked(ctx, s.cache, RoutesCacheKey, func(locked func() error) error {
+		return s.routeCacheLock(ctx, func(tx pgx.Tx) error {
+			routeTx = tx
+			return locked()
+		})
+	}, func() ([]routeDownstream, error) {
+		return s.loadRoutes(ctx, routeTx)
+	})
+}
+
+func (s *Store) loadRoutes(ctx context.Context, tx pgx.Tx) ([]routeDownstream, error) {
+	downstreamRows, err := tx.Query(ctx, `SELECT id, name, note, enabled, policy_id, created_at, updated_at
+		FROM downstreams ORDER BY lower(name), id`)
+	if err != nil {
+		return nil, err
+	}
+	downstreams := make([]domain.Downstream, 0)
+	for downstreamRows.Next() {
+		downstream, err := scanDownstream(downstreamRows)
+		if err != nil {
+			downstreamRows.Close()
+			return nil, err
+		}
+		downstreams = append(downstreams, downstream)
+	}
+	if err := downstreamRows.Err(); err != nil {
+		downstreamRows.Close()
+		return nil, err
+	}
+	downstreamRows.Close()
+
+	policyRows, err := tx.Query(ctx, `SELECT `+policyColumns+` FROM policies ORDER BY lower(name), id`)
+	if err != nil {
+		return nil, err
+	}
+	policies := make(map[string]domain.Policy)
+	for policyRows.Next() {
+		policy, err := scanPolicy(policyRows)
+		if err != nil {
+			policyRows.Close()
+			return nil, err
+		}
+		policies[policy.ID] = clonePolicy(policy)
+	}
+	if err := policyRows.Err(); err != nil {
+		policyRows.Close()
+		return nil, err
+	}
+	policyRows.Close()
+
+	policyUpstreams := make(map[string][]routeUpstream)
+	rows, err := tx.Query(ctx, `SELECT pu.policy_id, pu.enabled, pu.position, u.id, u.name,
+		u.protocol, u.base_url, u.api_key, u.native_model, u.headers_json, u.defaults,
+		u.overrides, u.strip, u.enabled, u.created_at, u.updated_at
+		FROM policy_upstreams pu JOIN upstreams u ON u.id = pu.upstream_id
+		ORDER BY pu.policy_id, pu.position, lower(u.name), u.id`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var policyID string
+		var edge routeUpstream
+		var upstream domain.Upstream
+		var protocol string
+		var headers, defaults, overrides, strip []byte
+		if err := rows.Scan(&policyID, &edge.Enabled, &edge.Position, &upstream.ID, &upstream.Name,
+			&protocol, &upstream.BaseURL, &upstream.APIKey, &upstream.NativeModel, &headers,
+			&defaults, &overrides, &strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		upstream.Protocol = domain.Protocol(protocol)
+		if err := decodeUpstreamJSON(&upstream, headers, defaults, overrides, strip); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		upstream.CreatedAt = upstream.CreatedAt.UTC()
+		upstream.UpdatedAt = upstream.UpdatedAt.UTC()
+		edge.Upstream = newRouteUpstreamConfig(upstream)
+		policyUpstreams[policyID] = append(policyUpstreams[policyID], edge)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	routes := make([]routeDownstream, 0, len(downstreams))
+	for _, downstream := range downstreams {
+		route := routeDownstream{Downstream: downstream, Policy: routePolicy{
+			Policy: clonePolicy(policies[downstream.PolicyID]), Upstreams: append([]routeUpstream{}, policyUpstreams[downstream.PolicyID]...),
+		}}
+		routes = append(routes, route)
+	}
+	return routes, nil
+}
+
+// Route resolves one public downstream model only through its unique Policy.
+func (s *Store) Route(ctx context.Context, downstreamName string) (domain.Route, error) {
+	routes, err := s.cachedRoutes(ctx)
+	if err != nil {
+		return domain.Route{}, err
+	}
+	for _, route := range routes {
+		if route.Downstream.Name == downstreamName {
+			return publicRoute(route), nil
+		}
+	}
+	return domain.Route{}, apperr.New(apperr.NotFound, "downstream model not found")
+}
+
+// Routes returns all snapshots for model discovery and administration dry-runs.
+func (s *Store) Routes(ctx context.Context) ([]domain.Route, error) {
+	routes, err := s.cachedRoutes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.Route, 0, len(routes))
+	for _, route := range routes {
+		out = append(out, publicRoute(route))
+	}
+	return out, nil
+}
+
+// RouteByID resolves an administrative dry-run without trusting a public name.
+func (s *Store) RouteByID(ctx context.Context, downstreamID string) (domain.Route, error) {
+	routes, err := s.cachedRoutes(ctx)
+	if err != nil {
+		return domain.Route{}, err
+	}
+	for _, route := range routes {
+		if route.Downstream.ID == downstreamID {
+			return publicRoute(route), nil
+		}
+	}
+	return domain.Route{}, apperr.New(apperr.NotFound, "downstream not found")
+}
+
+func publicRoute(route routeDownstream) domain.Route {
+	upstreams := make([]domain.RouteUpstream, 0, len(route.Policy.Upstreams))
+	for _, upstream := range route.Policy.Upstreams {
+		upstreams = append(upstreams, domain.RouteUpstream{
+			Upstream: upstream.Upstream.upstream(), Enabled: upstream.Enabled, Position: upstream.Position,
+		})
+	}
+	return domain.Route{Downstream: route.Downstream, Policy: domain.RoutePolicy{
+		Policy: clonePolicy(route.Policy.Policy), Upstreams: upstreams,
+	}}
+}
+
+func clonePolicy(policy domain.Policy) domain.Policy {
+	if policy.Custom != nil {
+		custom := *policy.Custom
+		custom.RetryOn = append([]domain.RetryCondition{}, policy.Custom.RetryOn...)
+		policy.Custom = &custom
+	}
+	return policy
+}

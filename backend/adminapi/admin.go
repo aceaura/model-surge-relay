@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/aceaura/model-surge-relay/backend/apperr"
 	"github.com/aceaura/model-surge-relay/backend/domain"
@@ -31,21 +30,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /admin/upstreams/{id}", s.updateUpstream)
 	mux.HandleFunc("DELETE /admin/upstreams/{id}", s.deleteUpstream)
 
-	mux.HandleFunc("GET /admin/groups", s.listGroups)
-	mux.HandleFunc("POST /admin/groups", s.createGroup)
-	mux.HandleFunc("GET /admin/groups/{id}", s.getGroup)
-	mux.HandleFunc("PUT /admin/groups/{id}", s.updateGroup)
-	mux.HandleFunc("DELETE /admin/groups/{id}", s.deleteGroup)
-	mux.HandleFunc("GET /admin/groups/{id}/upstreams", s.listGroupUpstreams)
-	mux.HandleFunc("PUT /admin/groups/{id}/upstreams", s.replaceGroupUpstreams)
+	mux.HandleFunc("GET /admin/policies", s.listPolicies)
+	mux.HandleFunc("POST /admin/policies", s.createPolicy)
+	mux.HandleFunc("GET /admin/policies/{id}", s.getPolicy)
+	mux.HandleFunc("PUT /admin/policies/{id}", s.updatePolicy)
+	mux.HandleFunc("DELETE /admin/policies/{id}", s.deletePolicy)
 
 	mux.HandleFunc("GET /admin/downstreams", s.listDownstreams)
 	mux.HandleFunc("POST /admin/downstreams", s.createDownstream)
 	mux.HandleFunc("GET /admin/downstreams/{id}", s.getDownstream)
 	mux.HandleFunc("PUT /admin/downstreams/{id}", s.updateDownstream)
 	mux.HandleFunc("DELETE /admin/downstreams/{id}", s.deleteDownstream)
-	mux.HandleFunc("GET /admin/downstreams/{id}/groups", s.listDownstreamGroups)
-	mux.HandleFunc("PUT /admin/downstreams/{id}/groups", s.replaceDownstreamGroups)
 	mux.HandleFunc("POST /admin/downstreams/{id}/dry-run", s.dryRun)
 
 	mux.HandleFunc("GET /admin/runtime", s.listRuntime)
@@ -72,15 +67,6 @@ func bearer(r *http.Request) string {
 		return ""
 	}
 	return raw[len(prefix):]
-}
-
-type entityBody struct {
-	ID        string    `json:"id,omitempty"`
-	Name      string    `json:"name"`
-	Note      string    `json:"note"`
-	Enabled   bool      `json:"enabled"`
-	CreatedAt time.Time `json:"created_at,omitempty"`
-	UpdatedAt time.Time `json:"updated_at,omitempty"`
 }
 
 // Independent upstream CRUD.
@@ -144,114 +130,158 @@ func upstreamReads(upstreams []domain.Upstream) []domain.UpstreamRead {
 	return out
 }
 
-// Internal group CRUD.
-func (s *Server) listGroups(w http.ResponseWriter, r *http.Request) {
-	groups, err := s.Store.ListGroups(r.Context())
+// Policy aggregate CRUD. Member order is the upstreams array order.
+func (s *Server) listPolicies(w http.ResponseWriter, r *http.Request) {
+	policies, err := s.Store.ListPolicies(r.Context())
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"groups": groups})
+	writeJSON(w, http.StatusOK, map[string]any{"policies": policies})
 }
 
-func (s *Server) createGroup(w http.ResponseWriter, r *http.Request) {
-	var body entityBody
-	if !decode(w, r, &body) {
+func (s *Server) createPolicy(w http.ResponseWriter, r *http.Request) {
+	var input domain.PolicyInput
+	if !decode(w, r, &input) {
 		return
 	}
-	group, err := s.Store.CreateGroup(r.Context(), body.Name, body.Note, body.Enabled)
+	policy, err := s.Store.CreatePolicy(r.Context(), input)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, group)
+	writeJSON(w, http.StatusCreated, policy.Read())
 }
 
-func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
-	group, err := s.Store.GetGroup(r.Context(), r.PathValue("id"))
+func (s *Server) getPolicy(w http.ResponseWriter, r *http.Request) {
+	policy, err := s.Store.GetPolicy(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, group)
+	writeJSON(w, http.StatusOK, policy.Read())
 }
 
-func (s *Server) updateGroup(w http.ResponseWriter, r *http.Request) {
-	var body entityBody
-	if !decode(w, r, &body) {
+func (s *Server) updatePolicy(w http.ResponseWriter, r *http.Request) {
+	var input domain.PolicyInput
+	if !decode(w, r, &input) {
 		return
 	}
-	group, err := s.Store.UpdateGroup(r.Context(), r.PathValue("id"), body.Name, body.Note, body.Enabled)
+	policy, err := s.Store.UpdatePolicy(r.Context(), r.PathValue("id"), input)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, group)
+	writeJSON(w, http.StatusOK, policy.Read())
 }
 
-func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request) {
-	if err := s.Store.DeleteGroup(r.Context(), r.PathValue("id")); err != nil {
+type downstreamReference struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type policyDeleteDetails struct {
+	Downstreams []downstreamReference `json:"downstreams"`
+}
+
+type adminError struct {
+	*apperr.Error
+	Details *policyDeleteDetails `json:"details,omitempty"`
+}
+
+func (s *Server) deletePolicy(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.Store.DeletePolicy(r.Context(), id); err != nil {
+		var referenceError *store.PolicyReferenceError
+		if errors.As(err, &referenceError) {
+			references := make([]downstreamReference, 0, len(referenceError.Downstreams))
+			for _, downstream := range referenceError.Downstreams {
+				references = append(references, downstreamReference{ID: downstream.ID, Name: downstream.Name})
+			}
+			e := apperr.From(err)
+			writeJSON(w, apperr.Status(e.Code), map[string]any{"error": adminError{
+				Error: e, Details: &policyDeleteDetails{Downstreams: references},
+			}})
+			return
+		}
 		writeError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) listGroupUpstreams(w http.ResponseWriter, r *http.Request) {
-	bindings, err := s.Store.ListGroupUpstreams(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"bindings": groupUpstreamBindingReads(bindings)})
+// Public downstream model CRUD with exactly one policy reference.
+type downstreamBody struct {
+	Name     string `json:"name"`
+	Note     string `json:"note"`
+	Enabled  bool   `json:"enabled"`
+	PolicyID string `json:"policy_id"`
 }
 
-type groupUpstreamsBody struct {
-	Bindings []domain.GroupUpstreamBindingInput `json:"bindings"`
+type downstreamPolicySummary struct {
+	Name          string              `json:"name"`
+	Mode          domain.StrategyMode `json:"mode"`
+	UpstreamCount int                 `json:"upstream_count"`
 }
 
-func (s *Server) replaceGroupUpstreams(w http.ResponseWriter, r *http.Request) {
-	var body groupUpstreamsBody
-	if !decode(w, r, &body) {
-		return
-	}
-	bindings, err := s.Store.ReplaceGroupUpstreams(r.Context(), r.PathValue("id"), body.Bindings)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"bindings": groupUpstreamBindingReads(bindings)})
+type downstreamRead struct {
+	domain.Downstream
+	Policy downstreamPolicySummary `json:"policy"`
 }
 
-func groupUpstreamBindingReads(bindings []domain.GroupUpstreamBinding) []domain.GroupUpstreamBindingRead {
-	out := make([]domain.GroupUpstreamBindingRead, 0, len(bindings))
-	for _, binding := range bindings {
-		out = append(out, binding.Read())
+func newDownstreamRead(downstream domain.Downstream, route domain.Route) downstreamRead {
+	return downstreamRead{
+		Downstream: downstream,
+		Policy: downstreamPolicySummary{
+			Name: route.Policy.Policy.Name, Mode: route.Policy.Policy.Mode,
+			UpstreamCount: len(route.Policy.Upstreams),
+		},
 	}
-	return out
 }
 
-// Public downstream model CRUD.
 func (s *Server) listDownstreams(w http.ResponseWriter, r *http.Request) {
 	downstreams, err := s.Store.ListDownstreams(r.Context())
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"downstreams": downstreams})
-}
-
-func (s *Server) createDownstream(w http.ResponseWriter, r *http.Request) {
-	var body entityBody
-	if !decode(w, r, &body) {
-		return
-	}
-	downstream, err := s.Store.CreateDownstream(r.Context(), body.Name, body.Note, body.Enabled)
+	routes, err := s.Store.Routes(r.Context())
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, downstream)
+	byID := make(map[string]domain.Route, len(routes))
+	for _, route := range routes {
+		byID[route.Downstream.ID] = route
+	}
+	out := make([]downstreamRead, 0, len(downstreams))
+	for _, downstream := range downstreams {
+		route, ok := byID[downstream.ID]
+		if !ok {
+			writeError(w, apperr.New(apperr.Internal, "downstream route is unavailable"))
+			return
+		}
+		out = append(out, newDownstreamRead(downstream, route))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"downstreams": out})
+}
+
+func (s *Server) createDownstream(w http.ResponseWriter, r *http.Request) {
+	var body downstreamBody
+	if !decode(w, r, &body) {
+		return
+	}
+	downstream, err := s.Store.CreateDownstream(r.Context(), body.Name, body.Note, body.Enabled, body.PolicyID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	route, err := s.Store.RouteByID(r.Context(), downstream.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, newDownstreamRead(downstream, route))
 }
 
 func (s *Server) getDownstream(w http.ResponseWriter, r *http.Request) {
@@ -260,20 +290,30 @@ func (s *Server) getDownstream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, downstream)
-}
-
-func (s *Server) updateDownstream(w http.ResponseWriter, r *http.Request) {
-	var body entityBody
-	if !decode(w, r, &body) {
-		return
-	}
-	downstream, err := s.Store.UpdateDownstream(r.Context(), r.PathValue("id"), body.Name, body.Note, body.Enabled)
+	route, err := s.Store.RouteByID(r.Context(), downstream.ID)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, downstream)
+	writeJSON(w, http.StatusOK, newDownstreamRead(downstream, route))
+}
+
+func (s *Server) updateDownstream(w http.ResponseWriter, r *http.Request) {
+	var body downstreamBody
+	if !decode(w, r, &body) {
+		return
+	}
+	downstream, err := s.Store.UpdateDownstream(r.Context(), r.PathValue("id"), body.Name, body.Note, body.Enabled, body.PolicyID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	route, err := s.Store.RouteByID(r.Context(), downstream.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, newDownstreamRead(downstream, route))
 }
 
 func (s *Server) deleteDownstream(w http.ResponseWriter, r *http.Request) {
@@ -282,32 +322,6 @@ func (s *Server) deleteDownstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) listDownstreamGroups(w http.ResponseWriter, r *http.Request) {
-	bindings, err := s.Store.ListDownstreamGroups(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"bindings": bindings})
-}
-
-type downstreamGroupsBody struct {
-	Bindings []domain.DownstreamGroupBindingInput `json:"bindings"`
-}
-
-func (s *Server) replaceDownstreamGroups(w http.ResponseWriter, r *http.Request) {
-	var body downstreamGroupsBody
-	if !decode(w, r, &body) {
-		return
-	}
-	bindings, err := s.Store.ReplaceDownstreamGroups(r.Context(), r.PathValue("id"), body.Bindings)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"bindings": bindings})
 }
 
 func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
@@ -336,32 +350,51 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	policy := route.Policy.Policy
+	effective := policy.EffectiveStrategy()
+	options := router.SelectionOptions{}
+	if effective.Order == domain.OrderRoundRobin {
+		// CurrentOffset is deliberately read-only: dry-run never reserves or
+		// advances scheduling state and never contacts an upstream.
+		options.Offset, err = s.Store.CurrentOffset(r.Context(), policy.ID, body.Protocol)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+	}
 	tried := make(map[string]bool, len(body.TriedIDs))
 	for _, id := range body.TriedIDs {
 		tried[id] = true
 	}
-	selection := router.Select(route, states, body.Protocol, tried)
+	selection := router.Select(route, states, body.Protocol, tried, options)
 	type candidate struct {
-		ID               string          `json:"id"`
-		Name             string          `json:"name"`
-		Protocol         domain.Protocol `json:"protocol"`
-		NativeModel      string          `json:"native_model"`
-		Position         int             `json:"position"`
-		GroupID          string          `json:"group_id"`
-		GroupName        string          `json:"group_name"`
-		GroupPosition    int             `json:"group_position"`
-		UpstreamPosition int             `json:"upstream_position"`
+		ID          string          `json:"id"`
+		Name        string          `json:"name"`
+		Protocol    domain.Protocol `json:"protocol"`
+		NativeModel string          `json:"native_model"`
+		Position    int             `json:"position"`
+		PolicyID    string          `json:"policy_id"`
+		PolicyName  string          `json:"policy_name"`
 	}
 	candidates := make([]candidate, 0, len(selection.Candidates))
 	for _, item := range selection.Candidates {
 		upstream := item.Upstream
-		candidates = append(candidates, candidate{ID: upstream.ID, Name: upstream.Name,
-			Protocol: upstream.Protocol, NativeModel: upstream.NativeModel, Position: item.UpstreamPosition,
-			GroupID: item.GroupID, GroupName: item.GroupName, GroupPosition: item.GroupPosition,
-			UpstreamPosition: item.UpstreamPosition})
+		candidates = append(candidates, candidate{
+			ID: upstream.ID, Name: upstream.Name, Protocol: upstream.Protocol,
+			NativeModel: upstream.NativeModel, Position: item.UpstreamPosition,
+			PolicyID: item.PolicyID, PolicyName: item.PolicyName,
+		})
+	}
+	maxAttempts := effective.MaxAttempts
+	if maxAttempts == 0 {
+		maxAttempts = len(candidates)
 	}
 	excluded := append([]router.Excluded{}, selection.Excluded...)
-	writeJSON(w, http.StatusOK, map[string]any{"candidates": candidates, "excluded": excluded})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"policy_id": policy.ID, "policy_name": policy.Name, "mode": policy.Mode,
+		"effective_order": effective.Order, "max_attempts": maxAttempts,
+		"offset": options.Offset, "candidates": candidates, "excluded": excluded,
+	})
 }
 
 func (s *Server) listRuntime(w http.ResponseWriter, r *http.Request) {

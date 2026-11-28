@@ -1,24 +1,24 @@
 # model-surge-relay
 
-独立的 OpenAI / Anthropic 兼容模型网关：下游公开模型通过两级 N:N 动态绑定复用内部组和上游端点，直接转发三协议非流式或 SSE 流式请求，并记录上游冷却、失败与累计用量。
+独立的 OpenAI / Anthropic 兼容模型网关：上游模型中心统一管理协议端点，策略分组通过固定或自定义 relay 规则复用有序上游，下游公开模型各引用一个策略，直接转发三协议非流式或 SSE 流式请求，并记录上游冷却、失败与累计用量。
 
 ## 运行架构
 
 ```text
 Flutter Windows 管理端
         ↓ /admin/*
-Go 后端：Downstream → Group → Upstream 三级路由、原生代理、运行态
+Go 后端：Downstream → Policy → Upstream 单策略路由、原生代理、运行态
         ↓
 PostgreSQL 16（唯一权威存储） + Redis 7（可降级配置缓存）
 ```
 
 - **Upstream**：独立协议端点，保存名称、协议、Base URL、可选 API Key、真实模型名、headers、`defaults`、`overrides`、`strip` 和启停。
-- **Group**：内部编排层，保存名称、备注和启停；通过有序绑定引用任意多个 Upstream。
-- **Downstream**：客户端使用的公开 `model`；通过另一组有序绑定引用任意多个 Group。
-- 两类绑定都独立保存 `enabled` 和 `position`，均为 N:N。解除或删除绑定不会删除目标实体。
-- **Runtime**：按 Upstream 记录冷却、连续失败、请求次数、输入/输出/缓存 tokens 和更新时间；共享上游在所有组中共享同一份健康与用量。
+- **Policy**：可复用策略分组，保存名称、备注、调度模式和启停；通过有序绑定引用任意多个 Upstream，支持固定故障转移、轮询及结构化自定义策略。
+- **Downstream**：客户端使用的公开 `model`；每个下游只引用一个 Policy，客户端协议端点只沿该策略解析候选。
+- Policy ↔ Upstream 绑定独立保存 `enabled` 和 `position`，为 N:N；Downstream → Policy 为 N:1。解除策略成员绑定不会删除 Upstream。
+- **Runtime**：按 Upstream 记录冷却、连续失败、请求次数、输入/输出/缓存 tokens 和更新时间；共享上游在所有策略中共享同一份健康与用量，轮询游标独立持久化到 PostgreSQL。
 
-PostgreSQL 保存全部实体、绑定和运行态，不使用 SQLite 作为运行降级。Redis 只缓存完整三级路由快照；未配置、超时或宕机时自动回退 PostgreSQL。运行态始终直读直写 PostgreSQL。
+PostgreSQL 保存全部实体、策略配置、绑定、运行态和轮询游标，不使用 SQLite 作为运行降级。Redis 只缓存单策略路由快照；未配置、超时或宕机时自动回退 PostgreSQL。运行态与游标始终直读直写 PostgreSQL。
 
 ## 快速开始
 
@@ -32,11 +32,11 @@ Compose 提供 PostgreSQL 16、Redis 7 和后端。管理面绑定 `127.0.0.1:12
 
 启动 `frontend/` 下的 Flutter Windows 管理端，在「连接设置」填写 `http://127.0.0.1:12346` 和 `MSR_ADMIN_KEY`，然后依次：
 
-1. 在「上游管理」创建独立上游。
-2. 在「组管理」创建内部组并绑定、排序上游。
-3. 在「下游管理」创建公开模型并绑定、排序组。
+1. 在「上游」创建独立上游。
+2. 在「策略」创建策略分组，勾选、排序上游并选择固定或自定义 relay 策略。
+3. 在「下游」创建公开模型并选择唯一策略。
 
-从旧 SQLite 版本升级时，先按 [迁移指南](docs/migration.md) 离线搬迁。已有旧版 PostgreSQL `groups/members/member_runtime` 会在新版本启动时于单个事务内自动升级：旧 Group 同时生成同 ID 的 Downstream，旧 Member 保留 ID 转为 Upstream，并生成两类绑定；启动前仍应先备份 PG。
+从旧 SQLite 版本升级时，先按 [迁移指南](docs/migration.md) 离线搬迁。已有旧版 PostgreSQL 数据启动时会执行策略化预检：每个下游必须恰好绑定一个 Group，才能保留 ID 与成员顺序迁移为单 Policy 路由；零分组或多分组会列出名称并拒绝迁移，不会默认选择首组。原禁用下游绑定迁移后仍保持禁用，启动前仍应先备份 PG。
 
 ## 调用模型
 
@@ -57,7 +57,7 @@ curl http://127.0.0.1:12347/v1/chat/completions \
   -d '{"model":"my-downstream","messages":[{"role":"user","content":"hello"}],"stream":false}'
 ```
 
-路由先按 Downstream—Group 绑定的 `position` 展开组，再按 Group—Upstream 绑定的 `position` 展开上游。Downstream、Group、两级绑定和 Upstream 的启停都会生效；同一 Upstream 即使被多个组复用，在一次请求中也至多尝试一次。
+路由先过滤策略、成员和 Upstream 的启停、协议与冷却状态，再按策略生成候选。`failover` 按成员 `position` 依次执行；`round_robin` 使用 PostgreSQL 持久化游标轮换起点；`custom` 可配置顺序、全局尝试上限及传输、401、403、408、429、5xx 切换条件。同一 Upstream 在一次请求中至多尝试一次，单请求重试不会重复推进轮询游标。
 
 Relay 改写上游地址、认证头和真实 `model`，再按 defaults（缺失才填）→ overrides（强制覆盖）→ strip（点路径最后删除）处理参数。`stream=true` 时逐块转发原生 SSE。`GET /v1/models` 返回已启用 Downstream，并根据当前有效两级绑定动态推导协议数组。
 
@@ -68,9 +68,9 @@ Relay 改写上游地址、认证头和真实 `model`，再按 defaults（缺失
 - 响应字节一旦提交：不再切换。
 - 连续失败达到阈值进入冷却；可信 Retry-After 可立即设置冷却。
 - 成功请求清零失败并解除冷却；重置健康保留累计用量。
-- Dry-run 在 Downstream 上执行，只返回完整三级候选和排除原因，不访问上游、不写运行态。
+- Dry-run 在 Downstream 上执行，返回唯一策略、实际顺序、尝试上限、轮询偏移、完整候选和排除原因，不访问上游、不写运行态且不推进游标。
 
-Redis 路由快照包含上游 API Key，因此 Redis 与 PG 同属秘密存储边界：不得向公网开放、不得记录缓存 value。任何实体或绑定配置在 PG 提交后统一失效 `msr:v2:routes`，后续读取回填，避免 N:N 间接变更留下旧缓存。
+Redis 路由快照包含上游 API Key，因此 Redis 与 PG 同属秘密存储边界：不得向公网开放、不得记录缓存 value。任何策略、成员、下游或 Upstream 配置在 PG 提交后统一失效 `msr:v3:routes`，后续读取回填，避免间接变更留下旧缓存；旧两级 N:N 快照不会被新版路由读取。
 
 API Key 可空，以支持无认证上游。读取配置时永不返回 API Key 明文；已有密钥缺省保留，显式空串表示清除。
 
@@ -103,7 +103,7 @@ API Key 可空，以支持无认证上游。读取配置时永不返回 API Key 
 
 ## 管理 UI
 
-`frontend/` 是独立 Flutter Windows 应用，包含「上游管理」「组管理」「下游管理」「运行态」「连接设置」五页。两类绑定编辑器都支持添加、解除、上下移动、绑定级启停、保存、还原和脏草稿保护；Downstream 详情提供三级路由 dry-run，Runtime 支持按多组位置和上游过滤。
+`frontend/` 是独立 Flutter Windows 应用，管理区依次为「上游」「策略」「下游」，系统区保留「运行态」「连接设置」。界面高保真沿用 ModelSurge Upstream 配置中心的翡翠绿主题、分组侧栏、摘要搜索带、HoverCard 卡片与内联分区表单。策略编辑支持上游复选、排序、成员启停和条件式自定义参数；下游提供单策略选择与无副作用 dry-run。
 
 ```bash
 cd frontend

@@ -67,21 +67,27 @@ func (c *Cache) Invalidate(ctx context.Context, keys ...string) {
 	}
 }
 
-// ReadThrough falls back to PostgreSQL for every cache or decoding failure.
-func ReadThrough[T any](ctx context.Context, c *Cache, key string, load func() (T, error)) (T, error) {
+func cachedValue[T any](ctx context.Context, c *Cache, key string) (T, bool) {
 	var zero T
-	if raw, err := c.get(ctx, key); err == nil {
-		var value T
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		decoder.UseNumber()
-		if decoder.Decode(&value) == nil {
-			var extra any
-			if err := decoder.Decode(&extra); errors.Is(err, io.EOF) {
-				return value, nil
-			}
-		}
-		c.Invalidate(ctx, key)
+	raw, err := c.get(ctx, key)
+	if err != nil {
+		return zero, false
 	}
+	var value T
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&value) == nil {
+		var extra any
+		if err := decoder.Decode(&extra); errors.Is(err, io.EOF) {
+			return value, true
+		}
+	}
+	c.Invalidate(ctx, key)
+	return zero, false
+}
+
+func loadAndSet[T any](ctx context.Context, c *Cache, key string, load func() (T, error)) (T, error) {
+	var zero T
 	loaded, err := load()
 	if err != nil {
 		return zero, err
@@ -94,4 +100,39 @@ func ReadThrough[T any](ctx context.Context, c *Cache, key string, load func() (
 		c.Invalidate(ctx, key)
 	}
 	return loaded, nil
+}
+
+// ReadThrough falls back to PostgreSQL for every cache or decoding failure.
+func ReadThrough[T any](ctx context.Context, c *Cache, key string, load func() (T, error)) (T, error) {
+	if value, ok := cachedValue[T](ctx, c, key); ok {
+		return value, nil
+	}
+	return loadAndSet(ctx, c, key, load)
+}
+
+// ReadThroughLocked serializes cache refills with external invalidation. The
+// lock callback must run locked before releasing the lock and return any lock
+// acquisition, callback or release error. A value cached while waiting for the
+// lock is observed by the second GET and avoids another PostgreSQL load.
+func ReadThroughLocked[T any](ctx context.Context, c *Cache, key string, lock func(locked func() error) error, load func() (T, error)) (T, error) {
+	if value, ok := cachedValue[T](ctx, c, key); ok {
+		return value, nil
+	}
+	var value T
+	if err := lock(func() error {
+		if cached, ok := cachedValue[T](ctx, c, key); ok {
+			value = cached
+			return nil
+		}
+		loaded, err := loadAndSet(ctx, c, key, load)
+		if err != nil {
+			return err
+		}
+		value = loaded
+		return nil
+	}); err != nil {
+		var zero T
+		return zero, err
+	}
+	return value, nil
 }
