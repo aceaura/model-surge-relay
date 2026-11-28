@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../api_client.dart';
 import '../models.dart';
 import '../theme.dart';
+import '../ui/collapsible_section.dart';
 import '../ui/draft_guard.dart';
 import '../ui/feedback.dart';
 import '../ui/form_page.dart';
@@ -871,6 +872,27 @@ class _UpstreamFormState extends State<UpstreamForm> {
     }
   }
 
+  String get _groupName =>
+      widget.groups
+          .where((group) => group.id == _groupId)
+          .map((group) => group.name)
+          .firstOrNull ??
+      _groupId;
+
+  String get _basicSubtitle {
+    final parts = [
+      _groupName,
+      _protocol,
+      _nativeModel.text.trim(),
+    ].where((part) => part.isNotEmpty).toList();
+    return parts.isEmpty ? '模型组、协议与上游模型' : parts.join(' · ');
+  }
+
+  bool get _hasHeaders => _source?.headers.isNotEmpty ?? false;
+  bool get _hasParams =>
+      (_source?.defaults.isNotEmpty ?? false) ||
+      (_source?.overrides.isNotEmpty ?? false);
+
   @override
   Widget build(BuildContext context) {
     final title = _isEdit
@@ -883,6 +905,7 @@ class _UpstreamFormState extends State<UpstreamForm> {
         CrumbLevel('上游管理', onTap: _cancel),
         CrumbLevel(title),
       ],
+      avatar: const ModelConfigAvatar(),
       onCancel: _cancel,
       onSubmit: _submit,
       submitEnabled: _headersValid && _defaultsValid && _overridesValid,
@@ -893,265 +916,306 @@ class _UpstreamFormState extends State<UpstreamForm> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            FormSection(
-              title: '基本信息',
-              desc: '编辑时不可移动 Group；拷贝创建可重新选择 Group，但不会继承旧密钥',
-              child: Column(
-                children: [
-                  FormRow2(
-                    StyledDropdownFormField(
-                      key: const Key('upstream-group-field'),
-                      value: _groupId,
-                      options: [for (final group in widget.groups) group.id],
-                      labelOf: (id) =>
-                          widget.groups
-                              .where((group) => group.id == id)
-                              .map((group) => group.name)
-                              .firstOrNull ??
-                          id,
-                      enabled: !_isEdit,
-                      decoration: const InputDecoration(
-                        labelText: 'Group',
-                        border: OutlineInputBorder(),
-                      ),
-                      onChanged: (value) {
-                        if (value == null) return;
-                        _groupId = value;
-                        _changed();
-                      },
-                      validator: (value) =>
-                          value == null || value.isEmpty ? '请选择 Group' : null,
-                    ),
-                    StyledDropdownFormField(
-                      key: const Key('upstream-protocol-field'),
-                      value: _protocol,
-                      options: protocols,
-                      labelOf: protocolLabel,
-                      decoration: const InputDecoration(
-                        labelText: '上游协议',
-                        border: OutlineInputBorder(),
-                      ),
-                      onChanged: (value) {
-                        _protocol = value ?? _protocol;
-                        _changed();
-                      },
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    key: const Key('upstream-name-field'),
-                    controller: _name,
-                    autofocus: true,
-                    decoration: const InputDecoration(
-                      labelText: '名称',
-                      hintText: '例如 主账号 / 备用端点',
-                      border: OutlineInputBorder(),
-                    ),
-                    validator: _required,
-                  ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    key: const Key('upstream-base-url-field'),
-                    controller: _baseUrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Base URL',
-                      hintText: 'https://api.example.com 或 https://host/v1',
-                      border: OutlineInputBorder(),
-                    ),
-                    validator: _validateBaseUrl,
-                  ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    key: const Key('upstream-native-model-field'),
-                    controller: _nativeModel,
-                    decoration: const InputDecoration(
-                      labelText: '真实模型名',
-                      helperText: '转发时仅改写 body.model，入站与上游协议必须一致',
-                      border: OutlineInputBorder(),
-                    ),
-                    validator: _required,
-                  ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    key: const Key('upstream-api-key-field'),
-                    controller: _apiKey,
-                    enabled: !_clearKey,
-                    obscureText: !_revealKey,
-                    onChanged: (_) {
-                      _keyTouched = true;
-                      _changed();
-                    },
-                    decoration: InputDecoration(
-                      labelText: 'API Key（可空）',
-                      helperText: _isEdit
-                          ? '留空且不改动时保留原密钥；输入即替换；清除请用下方开关'
-                          : '无认证上游可留空；拷贝创建不会带入来源密钥',
-                      border: const OutlineInputBorder(),
-                      suffixIcon: IconButton(
-                        tooltip: _revealKey ? '隐藏 API Key' : '显示 API Key',
-                        icon: Icon(
-                          _revealKey ? Icons.visibility_off : Icons.visibility,
-                        ),
-                        onPressed: () =>
-                            setState(() => _revealKey = !_revealKey),
-                      ),
-                    ),
-                  ),
-                  if (_isEdit)
-                    Material(
-                      color: Colors.transparent,
-                      child: SwitchListTile(
-                        key: const Key('upstream-clear-key'),
-                        value: _clearKey,
-                        onChanged: (value) {
-                          _clearKey = value;
-                          _keyTouched = true;
-                          if (value) _apiKey.clear();
-                          _changed();
-                          setState(() {});
-                        },
-                        title: const Text('清除已配置 API Key'),
-                        subtitle: const Text('保存后改为无认证上游；关闭开关不会恢复原密钥'),
-                        contentPadding: EdgeInsets.zero,
-                      ),
-                    ),
-                  const SizedBox(height: 8),
-                  Material(
-                    color: Colors.transparent,
-                    child: SwitchListTile(
-                      key: const Key('upstream-enabled-field'),
-                      value: _enabled,
-                      onChanged: (value) {
-                        _enabled = value;
-                        _changed();
-                        setState(() {});
-                      },
-                      title: const Text('启用 Member'),
-                      subtitle: const Text('禁用成员不会进入路由候选'),
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            _basicSection(),
             const SizedBox(height: 26),
-            FormSection(
-              title: '自定义 headers',
-              desc: '值必须是字符串，不能覆盖 Relay 生成的认证头',
-              child: JsonField(
-                key: const Key('upstream-headers-field'),
-                label: 'headers JSON（可空）',
-                helper: '例如 {"X-Region":"cn"}',
-                controller: _headers,
-                onValidityChanged: (valid) {
-                  _headersValid = valid;
-                  if (valid) _headersSemanticError = null;
-                  if (mounted) setState(() {});
-                },
-              ),
-            ),
-            if (_headersSemanticError != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(
-                  _headersSemanticError!,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.error,
-                  ),
-                ),
-              ),
+            _headersSection(),
             const SizedBox(height: 26),
-            FormSection(
-              title: '附加参数',
-              desc: '默认参数仅在根键缺失时填入；覆盖参数随后强制压盖同名根键',
-              child: Column(
-                children: [
-                  JsonField(
-                    key: const Key('upstream-defaults-field'),
-                    label: '默认参数 defaults JSON（可空）',
-                    helper: '根键缺失才填，例如 {"temperature":0.2}',
-                    controller: _defaults,
-                    onValidityChanged: (valid) {
-                      _defaultsValid = valid;
-                      if (mounted) setState(() {});
-                    },
-                  ),
-                  const SizedBox(height: 18),
-                  JsonField(
-                    key: const Key('upstream-overrides-field'),
-                    label: '覆盖参数 overrides JSON（可空）',
-                    helper: '强制压盖，例如 {"stream":true}',
-                    controller: _overrides,
-                    onValidityChanged: (valid) {
-                      _overridesValid = valid;
-                      if (mounted) setState(() {});
-                    },
-                  ),
-                ],
-              ),
-            ),
+            _paramsSection(),
             const SizedBox(height: 26),
-            FormSection(
-              title: 'strip 点路径',
-              desc: '请求体定稿后按点路径整键删除，最后施加；空行忽略',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var index = 0; index < _stripRows.length; index++)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: TextFormField(
-                              key: _stripRows[index].key,
-                              controller: _stripRows[index].controller,
-                              decoration: const InputDecoration(
-                                hintText: '点路径，如 metadata.user_id',
-                                border: OutlineInputBorder(),
-                              ),
-                              validator: _validateStrip,
-                            ),
-                          ),
-                          IconButton(
-                            key: ValueKey('upstream-strip-del-$index'),
-                            tooltip: '删除路径',
-                            icon: const Icon(Icons.remove_circle_outline),
-                            onPressed: () {
-                              final row = _stripRows.removeAt(index);
-                              row.dispose(_changed);
-                              _changed();
-                              setState(() {});
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      key: const Key('upstream-strip-add'),
-                      onPressed: () {
-                        final row = _StripRow();
-                        row.controller.addListener(_changed);
-                        _stripRows.add(row);
-                        _changed();
-                        setState(() {});
-                      },
-                      icon: const Icon(Icons.add, size: 16),
-                      label: const Text('添加路径'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            _stripSection(),
           ],
         ),
       ),
     );
   }
+
+  Widget _basicSection() => CollapsibleSection(
+    key: const Key('upstream-basic-section'),
+    icon: Icons.smart_toy_outlined,
+    title: '基本信息',
+    subtitle: _basicSubtitle,
+    initiallyExpanded: true,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        FormRow2(
+          LabeledField(
+            label: '模型组',
+            child: StyledDropdownFormField(
+              key: const Key('upstream-group-field'),
+              value: _groupId,
+              options: [for (final group in widget.groups) group.id],
+              labelOf: (id) =>
+                  widget.groups
+                      .where((group) => group.id == id)
+                      .map((group) => group.name)
+                      .firstOrNull ??
+                  id,
+              enabled: !_isEdit,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+              onChanged: (value) {
+                if (value == null) return;
+                setState(() => _groupId = value);
+                _changed();
+              },
+              validator: (value) =>
+                  value == null || value.isEmpty ? '请选择 Group' : null,
+            ),
+          ),
+          LabeledField(
+            label: '协议',
+            child: StyledDropdownFormField(
+              key: const Key('upstream-protocol-field'),
+              value: _protocol,
+              options: protocols,
+              labelOf: protocolLabel,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+              onChanged: (value) {
+                setState(() => _protocol = value ?? _protocol);
+                _changed();
+              },
+            ),
+          ),
+        ),
+        const SizedBox(height: 20),
+        LabeledField(
+          label: 'Member 名称',
+          hint: _isEdit ? '编辑时不可移动模型组' : '用于在 Relay 中识别此上游端点',
+          child: TextFormField(
+            key: const Key('upstream-name-field'),
+            controller: _name,
+            autofocus: true,
+            decoration: const InputDecoration(
+              hintText: '例如 主账号 / 备用端点',
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (_) => setState(() {}),
+            validator: _required,
+          ),
+        ),
+        const SizedBox(height: 20),
+        LabeledField(
+          label: 'Base URL',
+          child: TextFormField(
+            key: const Key('upstream-base-url-field'),
+            controller: _baseUrl,
+            decoration: const InputDecoration(
+              hintText: 'https://api.example.com 或 https://host/v1',
+              border: OutlineInputBorder(),
+            ),
+            validator: _validateBaseUrl,
+          ),
+        ),
+        const SizedBox(height: 20),
+        LabeledField(
+          label: '上游模型名',
+          hint: '转发时仅改写 body.model，入站与上游协议必须一致',
+          child: TextFormField(
+            key: const Key('upstream-native-model-field'),
+            controller: _nativeModel,
+            decoration: const InputDecoration(
+              hintText: '输入上游实际接受的模型名',
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (_) => setState(() {}),
+            validator: _required,
+          ),
+        ),
+        const SizedBox(height: 20),
+        LabeledField(
+          label: 'API Key（可空）',
+          hint: _isEdit
+              ? '留空且不改动时保留原密钥；输入即替换；清除请用下方开关'
+              : '无认证上游可留空；拷贝创建不会带入来源密钥',
+          child: TextFormField(
+            key: const Key('upstream-api-key-field'),
+            controller: _apiKey,
+            enabled: !_clearKey,
+            obscureText: !_revealKey,
+            onChanged: (_) {
+              _keyTouched = true;
+              _changed();
+            },
+            decoration: InputDecoration(
+              border: const OutlineInputBorder(),
+              suffixIcon: IconButton(
+                tooltip: _revealKey ? '隐藏 API Key' : '显示 API Key',
+                icon: Icon(
+                  _revealKey ? Icons.visibility_off : Icons.visibility,
+                ),
+                onPressed: () => setState(() => _revealKey = !_revealKey),
+              ),
+            ),
+          ),
+        ),
+        if (_isEdit)
+          SwitchListTile(
+            key: const Key('upstream-clear-key'),
+            value: _clearKey,
+            onChanged: (value) {
+              _clearKey = value;
+              _keyTouched = true;
+              if (value) _apiKey.clear();
+              _changed();
+              setState(() {});
+            },
+            title: const Text('清除已配置 API Key'),
+            subtitle: const Text('保存后改为无认证上游；关闭开关不会恢复原密钥'),
+            contentPadding: EdgeInsets.zero,
+          ),
+        const SizedBox(height: 8),
+        SwitchListTile(
+          key: const Key('upstream-enabled-field'),
+          value: _enabled,
+          onChanged: (value) {
+            _enabled = value;
+            _changed();
+            setState(() {});
+          },
+          title: const Text('启用 Member'),
+          subtitle: const Text('禁用成员不会进入路由候选'),
+          contentPadding: EdgeInsets.zero,
+        ),
+      ],
+    ),
+  );
+
+  Widget _headersSection() => CollapsibleSection(
+    key: const Key('upstream-headers-section'),
+    icon: Icons.http_outlined,
+    title: '自定义 headers',
+    subtitle: _hasHeaders
+        ? '${_source!.headers.length} 个请求头 · 字符串值'
+        : '字符串值 · 不覆盖 Relay 认证头',
+    initiallyExpanded: _hasHeaders,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        JsonField(
+          key: const Key('upstream-headers-field'),
+          label: 'headers JSON（可空）',
+          helper: '例如 {"X-Region":"cn"}',
+          controller: _headers,
+          onValidityChanged: (valid) {
+            _headersValid = valid;
+            if (valid) _headersSemanticError = null;
+            if (mounted) setState(() {});
+          },
+        ),
+        if (_headersSemanticError != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              _headersSemanticError!,
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.error,
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+
+  Widget _paramsSection() => CollapsibleSection(
+    key: const Key('upstream-params-section'),
+    icon: Icons.data_object_outlined,
+    title: '附加参数',
+    subtitle: '默认参数补缺根键 · 覆盖参数随后强制压盖',
+    initiallyExpanded: _hasParams,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        JsonField(
+          key: const Key('upstream-defaults-field'),
+          label: '默认参数 defaults JSON（可空）',
+          helper: '根键缺失才填，例如 {"temperature":0.2}',
+          controller: _defaults,
+          onValidityChanged: (valid) {
+            _defaultsValid = valid;
+            if (mounted) setState(() {});
+          },
+        ),
+        const SizedBox(height: 22),
+        JsonField(
+          key: const Key('upstream-overrides-field'),
+          label: '覆盖参数 overrides JSON（可空）',
+          helper: '强制压盖，例如 {"stream":true}',
+          controller: _overrides,
+          onValidityChanged: (valid) {
+            _overridesValid = valid;
+            if (mounted) setState(() {});
+          },
+        ),
+      ],
+    ),
+  );
+
+  Widget _stripSection() => CollapsibleSection(
+    key: const Key('upstream-strip-section'),
+    icon: Icons.cleaning_services_outlined,
+    title: '清除配置',
+    subtitle: _stripRows.isEmpty
+        ? '按点路径清除上行 JSON 字段 · 最后施加'
+        : '${_stripRows.length} 条路径 · 最后施加',
+    initiallyExpanded: _source?.strip.isNotEmpty ?? false,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          '请求体定稿后按点路径整键删除，优先级高于默认与覆盖参数；空行忽略。',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        if (_stripRows.isNotEmpty) const SizedBox(height: 14),
+        for (var index = 0; index < _stripRows.length; index++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: TextFormField(
+                    key: _stripRows[index].key,
+                    controller: _stripRows[index].controller,
+                    decoration: const InputDecoration(
+                      hintText: '点路径，如 metadata.user_id',
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: _validateStrip,
+                  ),
+                ),
+                IconButton(
+                  key: ValueKey('upstream-strip-del-$index'),
+                  tooltip: '删除路径',
+                  icon: const Icon(Icons.remove_circle_outline),
+                  onPressed: () {
+                    final row = _stripRows.removeAt(index);
+                    row.dispose(_changed);
+                    _changed();
+                    setState(() {});
+                  },
+                ),
+              ],
+            ),
+          ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            key: const Key('upstream-strip-add'),
+            onPressed: () {
+              final row = _StripRow();
+              row.controller.addListener(_changed);
+              _stripRows.add(row);
+              _changed();
+              setState(() {});
+            },
+            icon: const Icon(Icons.add, size: 16),
+            label: const Text('添加路径'),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class _StripRow {

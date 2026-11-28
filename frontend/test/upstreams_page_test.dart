@@ -6,7 +6,9 @@ import 'package:http/http.dart' as http;
 import 'package:msr_admin/api_client.dart';
 import 'package:msr_admin/models.dart';
 import 'package:msr_admin/pages/upstreams_page.dart';
+import 'package:msr_admin/ui/collapsible_section.dart';
 import 'package:msr_admin/ui/draft_guard.dart';
+import 'package:msr_admin/ui/form_page.dart';
 import 'package:msr_admin/ui/styled_dropdown.dart';
 
 import 'test_support.dart';
@@ -143,6 +145,12 @@ Future<void> _fillRequired(WidgetTester tester, String name) async {
   );
 }
 
+Future<void> _expandSection(WidgetTester tester, String title) async {
+  await tester.ensureVisible(find.text(title));
+  await tester.tap(find.text(title));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets('新建可任选 Group，一次整组 PUT 携带全部参数契约', (tester) async {
     final server = _Server(
@@ -165,6 +173,9 @@ void main() {
     await tester.tap(find.text('backup').last);
     await tester.pumpAndSettle();
     await _fillRequired(tester, 'New endpoint');
+    await _expandSection(tester, '自定义 headers');
+    await _expandSection(tester, '附加参数');
+    await _expandSection(tester, '清除配置');
     await _enter(
       tester,
       _jsonInput(const Key('upstream-headers-field')),
@@ -201,6 +212,47 @@ void main() {
     expect(created['overrides'], {'stream': true});
     expect(created['strip'], ['metadata.user_id']);
     expect(find.text('New endpoint'), findsOneWidget);
+  });
+
+  testWidgets('模型配置采用 Upstream 分区布局，折叠保留输入草稿', (tester) async {
+    final server = _Server();
+    await _pump(tester, server);
+    await tester.tap(find.byTooltip('编辑上游'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(ModelConfigAvatar), findsOneWidget);
+    expect(find.byType(CollapsibleSection), findsNWidgets(4));
+    expect(find.text('基本信息'), findsOneWidget);
+    expect(find.text('自定义 headers'), findsOneWidget);
+    expect(find.text('附加参数'), findsOneWidget);
+    expect(find.text('清除配置'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('模型组')).dy,
+      tester.getTopLeft(find.text('协议')).dy,
+    );
+
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-name-field')),
+      'Draft retained',
+    );
+    await tester.ensureVisible(find.text('基本信息'));
+    await tester.tap(find.text('基本信息'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('基本信息'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(
+            find.descendant(
+              of: find.byKey(const Key('upstream-name-field')),
+              matching: find.byType(TextField),
+            ),
+          )
+          .controller!
+          .text,
+      'Draft retained',
+    );
   });
 
   testWidgets('编辑禁用 Group 选择，整组保存保留其他成员且默认保留密钥', (tester) async {
@@ -469,6 +521,9 @@ void main() {
     await _pump(tester, server);
     await _openCreate(tester);
     await _fillRequired(tester, 'Invalid params');
+    await _expandSection(tester, '自定义 headers');
+    await _expandSection(tester, '附加参数');
+    await _expandSection(tester, '清除配置');
     await _enter(
       tester,
       _jsonInput(const Key('upstream-headers-field')),

@@ -207,6 +207,37 @@ class _CrumbLinkState extends State<_CrumbLink> {
   }
 }
 
+/// 模型配置页顶部的 Relay 身份标识。与 Upstream 的提供商头像同位，
+/// 但使用 Relay 自有品牌，不引入账号或 Provider 语义。
+class ModelConfigAvatar extends StatelessWidget {
+  const ModelConfigAvatar({super.key, this.size = 56});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: t.surface,
+        shape: BoxShape.circle,
+        border: Border.all(color: t.border),
+      ),
+      alignment: Alignment.center,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(size * 0.16),
+        child: Image.asset(
+          'assets/logo.png',
+          width: size * 0.62,
+          height: size * 0.62,
+        ),
+      ),
+    );
+  }
+}
+
 class LabeledField extends StatelessWidget {
   const LabeledField({
     super.key,

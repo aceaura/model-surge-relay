@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../api_client.dart';
 import '../models.dart';
 import '../theme.dart';
+import '../ui/collapsible_section.dart';
 import '../ui/draft_guard.dart';
 import '../ui/feedback.dart';
 import '../ui/form_page.dart';
@@ -658,66 +659,87 @@ class _MemberFormState extends State<MemberForm> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final editing = widget.initial != null;
-    final title = editing ? '编辑 Member' : '添加 Member';
-    final form = Form(
-      key: _formKey,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          TextFormField(
-            key: const Key('member-name-field'),
-            controller: _name,
-            autofocus: true,
-            decoration: const InputDecoration(
-              labelText: 'Member 名称',
-              hintText: '例如 主账号 / 备用端点',
-              border: OutlineInputBorder(),
+  String get _basicSubtitle {
+    final parts = [
+      _name.text.trim(),
+      _protocol,
+      _nativeModel.text.trim(),
+    ].where((part) => part.isNotEmpty).toList();
+    return parts.isEmpty ? 'Member、协议与上游模型' : parts.join(' · ');
+  }
+
+  Widget _basicSection() => CollapsibleSection(
+    key: const Key('member-basic-section'),
+    icon: Icons.smart_toy_outlined,
+    title: '基本信息',
+    subtitle: _basicSubtitle,
+    initiallyExpanded: true,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        FormRow2(
+          LabeledField(
+            label: 'Member 名称',
+            child: TextFormField(
+              key: const Key('member-name-field'),
+              controller: _name,
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: '例如 主账号 / 备用端点',
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (_) => setState(() {}),
+              validator: _required,
             ),
-            validator: _required,
           ),
-          const SizedBox(height: 14),
-          StyledDropdownFormField(
-            key: const Key('member-protocol-field'),
-            value: _protocol,
-            options: protocols,
-            labelOf: protocolLabel,
-            decoration: const InputDecoration(
-              labelText: '上游协议',
-              border: OutlineInputBorder(),
+          LabeledField(
+            label: '协议',
+            child: StyledDropdownFormField(
+              key: const Key('member-protocol-field'),
+              value: _protocol,
+              options: protocols,
+              labelOf: protocolLabel,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+              onChanged: (value) {
+                setState(() => _protocol = value ?? _protocol);
+                _changed();
+              },
             ),
-            onChanged: (value) {
-              setState(() => _protocol = value ?? _protocol);
-              _changed();
-            },
           ),
-          const SizedBox(height: 14),
-          TextFormField(
+        ),
+        const SizedBox(height: 20),
+        LabeledField(
+          label: 'Base URL',
+          child: TextFormField(
             key: const Key('member-base-url-field'),
             controller: _baseUrl,
             decoration: const InputDecoration(
-              labelText: 'Base URL',
               hintText: 'https://api.example.com 或 https://host/v1',
               border: OutlineInputBorder(),
             ),
             validator: _validateBaseUrl,
           ),
-          const SizedBox(height: 14),
-          TextFormField(
+        ),
+        const SizedBox(height: 20),
+        LabeledField(
+          label: '上游模型名',
+          hint: '转发时仅改写 body.model，入站与上游协议必须一致',
+          child: TextFormField(
             key: const Key('member-native-model-field'),
             controller: _nativeModel,
             decoration: const InputDecoration(
-              labelText: '真实模型名',
-              helperText: '转发时仅改写 body.model，入站与上游协议必须一致',
+              hintText: '输入上游实际接受的模型名',
               border: OutlineInputBorder(),
             ),
+            onChanged: (_) => setState(() {}),
             validator: _required,
           ),
-          const SizedBox(height: 14),
-          TextFormField(
+        ),
+        const SizedBox(height: 20),
+        LabeledField(
+          label: 'API Key（可空）',
+          hint: _existing ? '未修改时保留原密钥；显式清除请使用下方开关' : '无认证上游可留空',
+          child: TextFormField(
             key: const Key('member-api-key-field'),
             controller: _apiKey,
             enabled: !_clearKey,
@@ -728,8 +750,6 @@ class _MemberFormState extends State<MemberForm> {
               _changed();
             },
             decoration: InputDecoration(
-              labelText: 'API Key（可空）',
-              helperText: _existing ? '未修改时保留原密钥；显式清除请使用下方开关' : '无认证上游可留空',
               border: const OutlineInputBorder(),
               suffixIcon: IconButton(
                 tooltip: _revealKey ? '隐藏 API Key' : '显示 API Key',
@@ -740,60 +760,87 @@ class _MemberFormState extends State<MemberForm> {
               ),
             ),
           ),
-          if (_existing)
-            Material(
-              color: Colors.transparent,
-              child: SwitchListTile(
-                value: _clearKey,
-                onChanged: (value) {
-                  setState(() {
-                    _clearKey = value;
-                    _keyTouched = true;
-                    if (value) _apiKey.clear();
-                  });
-                  _changed();
-                },
-                title: const Text('清除已配置 API Key'),
-                subtitle: const Text('开启并保存后改为无认证上游；关闭不会自动恢复原密钥'),
-                contentPadding: EdgeInsets.zero,
-              ),
-            ),
-          const SizedBox(height: 8),
-          JsonField(
-            key: const Key('member-headers-field'),
-            label: '自定义 headers JSON（可空）',
-            helper: '值必须是字符串；不能覆盖 Relay 生成的认证头',
-            controller: _headers,
-            onValidityChanged: (valid) {
-              _headersValid = valid;
-              if (valid) _headersSemanticError = null;
-              if (mounted) setState(() {});
+        ),
+        if (_existing)
+          SwitchListTile(
+            value: _clearKey,
+            onChanged: (value) {
+              setState(() {
+                _clearKey = value;
+                _keyTouched = true;
+                if (value) _apiKey.clear();
+              });
+              _changed();
             },
+            title: const Text('清除已配置 API Key'),
+            subtitle: const Text('开启并保存后改为无认证上游；关闭不会自动恢复原密钥'),
+            contentPadding: EdgeInsets.zero,
           ),
-          if (_headersSemanticError != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(
-                _headersSemanticError!,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.error,
-                ),
+        const SizedBox(height: 8),
+        SwitchListTile(
+          value: _enabled,
+          onChanged: (value) {
+            setState(() => _enabled = value);
+            _changed();
+          },
+          title: const Text('启用 Member'),
+          subtitle: const Text('禁用成员不会进入路由候选'),
+          contentPadding: EdgeInsets.zero,
+        ),
+      ],
+    ),
+  );
+
+  Widget _headersSection() => CollapsibleSection(
+    key: const Key('member-headers-section'),
+    icon: Icons.http_outlined,
+    title: '自定义 headers',
+    subtitle: widget.initial?.headers.isNotEmpty == true
+        ? '${widget.initial!.headers.length} 个请求头 · 字符串值'
+        : '字符串值 · 不覆盖 Relay 认证头',
+    initiallyExpanded: widget.initial?.headers.isNotEmpty ?? false,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        JsonField(
+          key: const Key('member-headers-field'),
+          label: 'headers JSON（可空）',
+          helper: '值必须是字符串；不能覆盖 Relay 生成的认证头',
+          controller: _headers,
+          onValidityChanged: (valid) {
+            _headersValid = valid;
+            if (valid) _headersSemanticError = null;
+            if (mounted) setState(() {});
+          },
+        ),
+        if (_headersSemanticError != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              _headersSemanticError!,
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.error,
               ),
             ),
-          Material(
-            color: Colors.transparent,
-            child: SwitchListTile(
-              value: _enabled,
-              onChanged: (value) {
-                setState(() => _enabled = value);
-                _changed();
-              },
-              title: const Text('启用 Member'),
-              subtitle: const Text('禁用成员不会进入路由候选'),
-              contentPadding: EdgeInsets.zero,
-            ),
           ),
+      ],
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final editing = widget.initial != null;
+    final title = editing ? '编辑 ${widget.initial!.name}' : '添加 Member';
+    final form = Form(
+      key: _formKey,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _basicSection(),
+          const SizedBox(height: 26),
+          _headersSection(),
         ],
       ),
     );
@@ -804,6 +851,7 @@ class _MemberFormState extends State<MemberForm> {
           CrumbLevel('Members', onTap: _cancel),
           CrumbLevel(title),
         ],
+        avatar: const ModelConfigAvatar(),
         onCancel: _cancel,
         onSubmit: _submit,
         submitEnabled: _headersValid,
