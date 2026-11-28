@@ -2,10 +2,12 @@ package runtime
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/aceaura/model-surge-relay/backend/domain"
+	"github.com/aceaura/model-surge-relay/backend/internal/testenv"
 	"github.com/aceaura/model-surge-relay/backend/store"
 )
 
@@ -19,11 +21,7 @@ type fixture struct {
 
 func newFixture(t *testing.T, threshold int) *fixture {
 	t.Helper()
-	st, err := store.Open(context.Background(), ":memory:", "DELETE")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := testenv.Store(t)
 	group, err := st.CreateGroup(context.Background(), "model", "", true)
 	if err != nil {
 		t.Fatal(err)
@@ -173,5 +171,100 @@ func TestListIncludesDisabledAndNoRecordAndResetUnknown(t *testing.T) {
 	}
 	if err := f.manager.ResetHealth(ctx, "missing"); err == nil {
 		t.Fatal("unknown member reset accepted")
+	}
+}
+
+func TestConcurrentManagersFailureAndUsageDoNotLoseUpdates(t *testing.T) {
+	f := newFixture(t, 1000)
+	otherStore := testenv.Open(t)
+	other := New(otherStore, 1000, time.Minute)
+	other.Now = func() time.Time { return f.now }
+	ctx := context.Background()
+	const workers = 20
+	start := make(chan struct{})
+	errs := make(chan error, workers*2)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			manager := f.manager
+			if i%2 == 1 {
+				manager = other
+			}
+			if err := manager.RecordFailure(ctx, f.member.ID, nil, true); err != nil {
+				errs <- err
+			}
+			usage := domain.Usage{InputTokens: 2, OutputTokens: 3, CacheReadTokens: 4, RequestCount: 5}
+			if err := manager.AddUsage(ctx, f.member.ID, usage); err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("concurrent write: %v", err)
+	}
+	state := f.state(t)
+	want := domain.Usage{InputTokens: workers * 2, OutputTokens: workers * 3, CacheReadTokens: workers * 4, RequestCount: workers * 6}
+	if state.ConsecutiveFailures != workers || state.Usage != want {
+		t.Fatalf("lost concurrent update: failures=%d usage=%+v, want failures=%d usage=%+v", state.ConsecutiveFailures, state.Usage, workers, want)
+	}
+	if err := f.manager.ResetHealth(ctx, f.member.ID); err != nil {
+		t.Fatal(err)
+	}
+	state = f.state(t)
+	if state.ConsecutiveFailures != 0 || state.CoolingUntil != nil || state.Usage != want {
+		t.Fatalf("reset changed cumulative usage: %+v", state)
+	}
+}
+
+func TestConcurrentSuccessAndFinalCounters(t *testing.T) {
+	f := newFixture(t, 3)
+	otherStore := testenv.Open(t)
+	other := New(otherStore, 3, time.Minute)
+	other.Now = func() time.Time { return f.now }
+	ctx := context.Background()
+	const workers = 16
+	start := make(chan struct{})
+	errs := make(chan error, workers*2)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(2)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			manager := f.manager
+			if i%2 == 1 {
+				manager = other
+			}
+			if err := manager.RecordSuccess(ctx, f.member.ID, domain.Usage{InputTokens: 1}); err != nil {
+				errs <- err
+			}
+		}(i)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			manager := other
+			if i%2 == 1 {
+				manager = f.manager
+			}
+			if err := manager.RecordFinal(ctx, f.member.ID, domain.Usage{OutputTokens: 2}); err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("concurrent write: %v", err)
+	}
+	state := f.state(t)
+	if state.Usage.RequestCount != workers*2 || state.Usage.InputTokens != workers || state.Usage.OutputTokens != workers*2 {
+		t.Fatalf("success/final counters lost updates: %+v", state.Usage)
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/domain"
 	"github.com/aceaura/model-surge-relay/backend/gateway"
 	"github.com/aceaura/model-surge-relay/backend/httpapi"
+	"github.com/aceaura/model-surge-relay/backend/internal/testenv"
 	"github.com/aceaura/model-surge-relay/backend/proxy"
 	runtimepkg "github.com/aceaura/model-surge-relay/backend/runtime"
 	"github.com/aceaura/model-surge-relay/backend/store"
@@ -57,11 +57,7 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 		defer upstreams[p].Close()
 	}
 
-	path := filepath.Join(t.TempDir(), "relay.db")
-	st, err := store.Open(context.Background(), path, "DELETE")
-	if err != nil {
-		t.Fatal(err)
-	}
+	st := testenv.Store(t)
 	states := runtimepkg.New(st, 3, time.Minute)
 	var logs bytes.Buffer
 	server := httptest.NewServer(assemble(st, states, slog.New(slog.NewJSONHandler(&logs, nil))))
@@ -131,10 +127,7 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	st, err = store.Open(context.Background(), path, "DELETE")
-	if err != nil {
-		t.Fatal(err)
-	}
+	st = testenv.Open(t)
 	defer st.Close()
 	states = runtimepkg.New(st, 3, time.Minute)
 	persisted, err := states.List(context.Background())

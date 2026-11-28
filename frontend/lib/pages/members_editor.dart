@@ -3,13 +3,16 @@ import 'package:flutter/material.dart';
 import '../api_client.dart';
 import '../models.dart';
 import '../theme.dart';
+import '../ui/draft_guard.dart';
 import '../ui/feedback.dart';
+import '../ui/form_page.dart';
+import '../ui/hover_card.dart';
 import '../ui/json_field.dart';
 import '../ui/styled_dropdown.dart';
 import '../ui/summary_band.dart';
 
-/// 单个 Group 的有序 Member 草稿。所有增删改和拖拽都先落在本机，
-/// 只有整组保存才调用一次 PUT，失败时原草稿与顺序保持不动。
+/// 单个 Group 的完整有序 Member 草稿。过滤只派生可见子集，保存始终 PUT
+/// 完整 _drafts；校验或网络失败不回滚本地修改。
 class MembersEditor extends StatefulWidget {
   const MembersEditor({
     super.key,
@@ -17,63 +20,126 @@ class MembersEditor extends StatefulWidget {
     required this.groupId,
     required this.initialMembers,
     this.onSaved,
+    this.onDirtyChanged,
+    this.onOpenRuntime,
   });
 
   final ApiClient client;
   final String groupId;
   final List<Member> initialMembers;
   final ValueChanged<List<Member>>? onSaved;
+  final ValueChanged<bool>? onDirtyChanged;
+  final ValueChanged<RuntimeSeed>? onOpenRuntime;
 
   @override
-  State<MembersEditor> createState() => _MembersEditorState();
+  MembersEditorState createState() => MembersEditorState();
 }
 
-class _MembersEditorState extends State<MembersEditor> {
+class MembersEditorState extends State<MembersEditor> {
   late List<MemberDraft> _drafts = _fromRead(widget.initialMembers);
   bool _dirty = false;
   bool _busy = false;
   Object? _error;
+  String _protocolFilter = 'all';
+  String _enabledFilter = 'all';
+  bool _showMemberForm = false;
+  bool _memberFormDirty = false;
+  MemberDraft? _editing;
 
   static List<MemberDraft> _fromRead(List<Member> members) => [
     for (final member in members) MemberDraft.fromMember(member),
   ];
 
+  bool get hasDirtyDraft => _dirty || (_showMemberForm && _memberFormDirty);
+  bool get _filtered => _protocolFilter != 'all' || _enabledFilter != 'all';
+
+  List<MemberDraft> get _visible => _drafts.where((draft) {
+    final protocolHit =
+        _protocolFilter == 'all' || draft.protocol == _protocolFilter;
+    final enabledHit = switch (_enabledFilter) {
+      'enabled' => draft.enabled,
+      'disabled' => !draft.enabled,
+      _ => true,
+    };
+    return protocolHit && enabledHit;
+  }).toList();
+
   @override
   void didUpdateWidget(MembersEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.initialMembers != widget.initialMembers && !_dirty) {
+    if (oldWidget.initialMembers != widget.initialMembers &&
+        !_dirty &&
+        !_showMemberForm) {
       _drafts = _fromRead(widget.initialMembers);
     }
   }
 
+  void _notifyDirty() => widget.onDirtyChanged?.call(hasDirtyDraft);
+
+  /// 主从页切 Group、主壳切导航和换连接共用此出口。
+  Future<bool> confirmLeave(String action) async {
+    if (_busy) return false;
+    if (hasDirtyDraft && !await confirmDiscard(context, action: action)) {
+      return false;
+    }
+    if (!mounted) return false;
+    setState(() {
+      _drafts = _fromRead(widget.initialMembers);
+      _dirty = false;
+      _error = null;
+      _showMemberForm = false;
+      _memberFormDirty = false;
+      _editing = null;
+    });
+    _notifyDirty();
+    return true;
+  }
+
   void _reorder(int oldIndex, int newIndex) {
-    if (_busy) return;
+    if (_busy || _filtered) return;
     setState(() {
       final moved = _drafts.removeAt(oldIndex);
       _drafts.insert(newIndex, moved);
       _dirty = true;
       _error = null;
     });
+    _notifyDirty();
   }
 
-  Future<void> _add() async {
-    final draft = await showMemberForm(context);
-    if (draft == null) return;
+  void _openForm(MemberDraft? initial) {
+    if (_busy) return;
     setState(() {
-      _drafts.add(draft);
-      _dirty = true;
-      _error = null;
+      _editing = initial;
+      _memberFormDirty = false;
+      _showMemberForm = true;
     });
   }
 
-  Future<void> _edit(int index) async {
-    final draft = await showMemberForm(context, initial: _drafts[index]);
-    if (draft == null) return;
+  void _memberFormDone(MemberDraft? draft) {
     setState(() {
-      _drafts[index] = draft;
-      _dirty = true;
-      _error = null;
+      if (draft != null) {
+        final editing = _editing;
+        if (editing == null) {
+          _drafts.add(draft);
+        } else {
+          final index = _drafts.indexWhere(
+            (item) => item.localKey == editing.localKey,
+          );
+          if (index >= 0) {
+            _drafts[index] = draft;
+          } else {
+            // 外部刷新碰巧移除了原行时也不丢弃用户刚提交的编辑。
+            _drafts.add(draft);
+          }
+        }
+        _dirty = true;
+        _error = null;
+      }
+      _showMemberForm = false;
+      _memberFormDirty = false;
+      _editing = null;
     });
+    _notifyDirty();
   }
 
   void _remove(MemberDraft draft) {
@@ -82,6 +148,7 @@ class _MembersEditorState extends State<MembersEditor> {
       _dirty = true;
       _error = null;
     });
+    _notifyDirty();
   }
 
   void _revert() {
@@ -90,6 +157,7 @@ class _MembersEditorState extends State<MembersEditor> {
       _dirty = false;
       _error = null;
     });
+    _notifyDirty();
   }
 
   Future<void> _save() async {
@@ -98,16 +166,17 @@ class _MembersEditorState extends State<MembersEditor> {
       _error = null;
     });
     try {
+      // 不过滤、不按可见索引重排：一次 PUT 提交完整本地草稿。
       final saved = await widget.client.replaceMembers(widget.groupId, _drafts);
       if (!mounted) return;
       setState(() {
         _drafts = _fromRead(saved);
         _dirty = false;
       });
+      _notifyDirty();
       widget.onSaved?.call(saved);
       showInfo(context, 'Member 配置与顺序已保存');
     } catch (error) {
-      // 不回滚、不重新拉取：校验或网络失败后用户可修正/重试当前整组草稿。
       if (mounted) {
         setState(() => _error = error);
         showError(context, error);
@@ -119,180 +188,290 @@ class _MembersEditorState extends State<MembersEditor> {
 
   @override
   Widget build(BuildContext context) {
+    return Stack(
+      alignment: Alignment.topLeft,
+      children: [
+        Offstage(offstage: _showMemberForm, child: _editor()),
+        if (_showMemberForm)
+          MemberForm(
+            key: const Key('member-inline-form'),
+            initial: _editing,
+            inline: true,
+            onDone: _memberFormDone,
+            onDirtyChanged: (dirty) {
+              _memberFormDirty = dirty;
+              _notifyDirty();
+            },
+          ),
+      ],
+    );
+  }
+
+  Widget _editor() {
     final t = context.tokens;
-    return Container(
-      decoration: BoxDecoration(
-        color: t.surface,
-        border: Border.all(color: t.border),
-        borderRadius: BorderRadius.circular(AppConst.radiusCard),
+    final visible = _visible;
+    return SingleChildScrollView(
+      child: Container(
+        decoration: BoxDecoration(
+          color: t.surface,
+          border: Border.all(color: t.border),
+          borderRadius: BorderRadius.circular(AppConst.radiusCard),
+        ),
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 240),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Members${_dirty ? ' · 有未保存改动' : ''}',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: t.ink,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        _filtered
+                            ? '过滤仅影响显示；过滤态禁拖，保存仍提交完整草稿'
+                            : '拖拽调整故障切换顺序；保存前不会修改服务端',
+                        style: TextStyle(fontSize: 11.5, color: t.faint),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_dirty)
+                  TextButton(
+                    onPressed: _busy ? null : _revert,
+                    child: const Text('放弃改动'),
+                  ),
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : () => _openForm(null),
+                  icon: const Icon(Icons.add, size: 16),
+                  label: const Text('添加 Member'),
+                ),
+                BusyButton(
+                  busy: _busy,
+                  onPressed: _dirty ? _save : null,
+                  child: const Text('保存整组'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                StyledDropdown(
+                  key: const Key('member-protocol-filter'),
+                  value: _protocolFilter,
+                  options: const ['all', ...protocols],
+                  labelOf: (value) =>
+                      value == 'all' ? '全部协议' : protocolLabel(value),
+                  fitContent: true,
+                  decoration: const InputDecoration(
+                    labelText: '协议',
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (value) =>
+                      setState(() => _protocolFilter = value ?? 'all'),
+                ),
+                StyledDropdown(
+                  key: const Key('member-enabled-filter'),
+                  value: _enabledFilter,
+                  options: const ['all', 'enabled', 'disabled'],
+                  labelOf: (value) => switch (value) {
+                    'enabled' => '仅启用',
+                    'disabled' => '仅禁用',
+                    _ => '全部启停状态',
+                  },
+                  fitContent: true,
+                  decoration: const InputDecoration(
+                    labelText: '启停',
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (value) =>
+                      setState(() => _enabledFilter = value ?? 'all'),
+                ),
+                if (_filtered)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(
+                      '显示 ${visible.length} / ${_drafts.length}',
+                      style: TextStyle(fontSize: 12, color: t.faint),
+                    ),
+                  ),
+              ],
+            ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: SelectableText(
+                  describeError(_error!),
+                  style: TextStyle(fontSize: 12, color: t.danger),
+                ),
+              ),
+            const SizedBox(height: 12),
+            if (_drafts.isEmpty)
+              _empty('还没有 Member，请先添加完整上游端点。')
+            else if (visible.isEmpty)
+              _empty('没有符合当前过滤条件的 Member；完整草稿仍保留。')
+            else if (_filtered)
+              Column(
+                children: [
+                  for (final draft in visible)
+                    _memberCard(draft, _drafts.indexOf(draft), null),
+                ],
+              )
+            else
+              ReorderableListView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                buildDefaultDragHandles: false,
+                itemCount: _drafts.length,
+                onReorderItem: _reorder,
+                proxyDecorator: (child, _, _) =>
+                    Material(type: MaterialType.transparency, child: child),
+                itemBuilder: (context, index) =>
+                    _memberCard(_drafts[index], index, index),
+              ),
+          ],
+        ),
       ),
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
+    );
+  }
+
+  Widget _empty(String message) => Container(
+    padding: const EdgeInsets.symmetric(vertical: 28),
+    decoration: BoxDecoration(
+      color: context.tokens.bg,
+      borderRadius: BorderRadius.circular(10),
+    ),
+    child: Center(
+      child: Text(message, style: TextStyle(color: context.tokens.faint)),
+    ),
+  );
+
+  Widget _memberCard(MemberDraft draft, int index, int? dragIndex) {
+    final t = context.tokens;
+    return Padding(
+      key: ValueKey(draft.localKey),
+      padding: EdgeInsets.only(bottom: index == _drafts.length - 1 ? 0 : 8),
+      child: HoverCard(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          child: Row(
             children: [
+              if (dragIndex != null)
+                ReorderableDragStartListener(
+                  index: dragIndex,
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.grab,
+                    child: Tooltip(
+                      message: '拖拽排序',
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Icon(
+                          Icons.drag_indicator,
+                          size: 20,
+                          color: t.faint,
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Tooltip(
+                    message: '过滤状态禁用拖拽',
+                    child: Icon(
+                      Icons.filter_alt_outlined,
+                      size: 18,
+                      color: t.faint,
+                    ),
+                  ),
+                ),
+              SizedBox(
+                width: 28,
+                child: Text(
+                  '${index + 1}',
+                  style: TextStyle(fontSize: 12, color: t.faint),
+                ),
+              ),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Members${_dirty ? ' · 有未保存改动' : ''}',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: t.ink,
-                      ),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            draft.name,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: t.ink,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        if (!draft.enabled)
+                          StatusPill(
+                            label: '禁用',
+                            color: t.dim,
+                            background: t.border,
+                          ),
+                      ],
                     ),
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 4),
                     Text(
-                      '拖拽调整故障切换顺序；保存前不会修改服务端',
+                      '${protocolLabel(draft.protocol)} · ${draft.nativeModel}\n${draft.baseUrl}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 11.5, color: t.faint),
                     ),
                   ],
                 ),
               ),
-              if (_dirty) ...[
-                TextButton(
-                  onPressed: _busy ? null : _revert,
-                  child: const Text('放弃改动'),
+              if (draft.id.isNotEmpty && widget.onOpenRuntime != null)
+                IconButton(
+                  tooltip: '查看运行态',
+                  onPressed: _busy
+                      ? null
+                      : () => widget.onOpenRuntime!(
+                          RuntimeSeed(
+                            groupId: widget.groupId,
+                            memberId: draft.id,
+                          ),
+                        ),
+                  icon: const Icon(Icons.monitor_heart_outlined, size: 18),
                 ),
-                const SizedBox(width: 8),
-              ],
-              OutlinedButton.icon(
-                onPressed: _busy ? null : _add,
-                icon: const Icon(Icons.add, size: 16),
-                label: const Text('添加 Member'),
+              IconButton(
+                tooltip: '编辑 Member',
+                onPressed: _busy ? null : () => _openForm(draft),
+                icon: const Icon(Icons.edit_outlined, size: 18),
               ),
-              const SizedBox(width: 8),
-              BusyButton(
-                busy: _busy,
-                onPressed: _dirty ? _save : null,
-                child: const Text('保存整组'),
+              IconButton(
+                tooltip: '移除 Member',
+                onPressed: _busy ? null : () => _remove(draft),
+                icon: Icon(Icons.delete_outline, size: 18, color: t.danger),
               ),
             ],
           ),
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: SelectableText(
-                describeError(_error!),
-                style: TextStyle(fontSize: 12, color: t.danger),
-              ),
-            ),
-          const SizedBox(height: 12),
-          if (_drafts.isEmpty)
-            Container(
-              padding: const EdgeInsets.symmetric(vertical: 28),
-              decoration: BoxDecoration(
-                color: t.bg,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Center(
-                child: Text(
-                  '还没有 Member，请先添加完整上游端点。',
-                  style: TextStyle(color: t.faint),
-                ),
-              ),
-            )
-          else
-            ReorderableListView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              buildDefaultDragHandles: false,
-              itemCount: _drafts.length,
-              onReorderItem: _reorder,
-              proxyDecorator: (child, _, _) =>
-                  Material(type: MaterialType.transparency, child: child),
-              itemBuilder: (context, index) =>
-                  _memberCard(_drafts[index], index),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _memberCard(MemberDraft draft, int index) {
-    final t = context.tokens;
-    return Container(
-      key: ValueKey(draft.localKey),
-      margin: EdgeInsets.only(bottom: index == _drafts.length - 1 ? 0 : 8),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-      decoration: BoxDecoration(
-        color: t.bg,
-        border: Border.all(color: t.border),
-        borderRadius: BorderRadius.circular(AppConst.radiusCtrl),
-      ),
-      child: Row(
-        children: [
-          ReorderableDragStartListener(
-            index: index,
-            child: MouseRegion(
-              cursor: SystemMouseCursors.grab,
-              child: Tooltip(
-                message: '拖拽排序',
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Icon(Icons.drag_indicator, size: 20, color: t.faint),
-                ),
-              ),
-            ),
-          ),
-          SizedBox(
-            width: 28,
-            child: Text(
-              '${index + 1}',
-              style: TextStyle(fontSize: 12, color: t.faint),
-            ),
-          ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        draft.name,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: t.ink,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    if (!draft.enabled)
-                      StatusPill(
-                        label: '禁用',
-                        color: t.dim,
-                        background: t.border,
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '${protocolLabel(draft.protocol)} · ${draft.nativeModel}\n${draft.baseUrl}',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11.5, color: t.faint),
-                ),
-              ],
-            ),
-          ),
-          IconButton(
-            tooltip: '编辑 Member',
-            onPressed: _busy ? null : () => _edit(index),
-            icon: const Icon(Icons.edit_outlined, size: 18),
-          ),
-          IconButton(
-            tooltip: '移除 Member',
-            onPressed: _busy ? null : () => _remove(draft),
-            icon: Icon(Icons.delete_outline, size: 18, color: t.danger),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -307,8 +486,18 @@ Future<MemberDraft?> showMemberForm(
 );
 
 class MemberForm extends StatefulWidget {
-  const MemberForm({super.key, this.initial});
+  const MemberForm({
+    super.key,
+    this.initial,
+    this.inline = false,
+    this.onDone,
+    this.onDirtyChanged,
+  });
+
   final MemberDraft? initial;
+  final bool inline;
+  final ValueChanged<MemberDraft?>? onDone;
+  final ValueChanged<bool>? onDirtyChanged;
 
   @override
   State<MemberForm> createState() => _MemberFormState();
@@ -336,18 +525,59 @@ class _MemberFormState extends State<MemberForm> {
   bool _keyTouched = false;
   bool _clearKey = false;
   bool _headersValid = true;
+  bool _dirty = false;
   String? _headersSemanticError;
 
   bool get _existing => widget.initial?.id.isNotEmpty ?? false;
 
   @override
+  void initState() {
+    super.initState();
+    for (final controller in [
+      _name,
+      _baseUrl,
+      _nativeModel,
+      _headers,
+      _apiKey,
+    ]) {
+      controller.addListener(_changed);
+    }
+  }
+
+  @override
   void dispose() {
-    _name.dispose();
-    _baseUrl.dispose();
-    _nativeModel.dispose();
-    _headers.dispose();
-    _apiKey.dispose();
+    for (final controller in [
+      _name,
+      _baseUrl,
+      _nativeModel,
+      _headers,
+      _apiKey,
+    ]) {
+      controller
+        ..removeListener(_changed)
+        ..dispose();
+    }
     super.dispose();
+  }
+
+  bool _computeDirty() {
+    final initial = widget.initial;
+    return _name.text.trim() != (initial?.name ?? '') ||
+        _protocol != (initial?.protocol ?? protocols.first) ||
+        _baseUrl.text.trim() != (initial?.baseUrl ?? '') ||
+        _nativeModel.text.trim() != (initial?.nativeModel ?? '') ||
+        _headers.text != prettyJson(initial?.headers) ||
+        _enabled != (initial?.enabled ?? true) ||
+        _keyTouched ||
+        _clearKey;
+  }
+
+  void _changed() {
+    final dirty = _computeDirty();
+    if (dirty == _dirty) return;
+    _dirty = dirty;
+    widget.onDirtyChanged?.call(dirty);
+    if (mounted) setState(() {});
   }
 
   String? _required(String? value) =>
@@ -363,6 +593,24 @@ class _MemberFormState extends State<MemberForm> {
       return '请输入合法的 HTTP(S) Base URL';
     }
     return null;
+  }
+
+  Future<void> _cancel() async {
+    if (_dirty && !await confirmDiscard(context, action: '取消编辑')) return;
+    if (!mounted) return;
+    if (widget.inline) {
+      widget.onDone?.call(null);
+    } else {
+      Navigator.of(context).pop();
+    }
+  }
+
+  void _finish(MemberDraft draft) {
+    if (widget.inline) {
+      widget.onDone?.call(draft);
+    } else {
+      Navigator.of(context).pop(draft);
+    }
   }
 
   void _submit() {
@@ -389,9 +637,8 @@ class _MemberFormState extends State<MemberForm> {
     }
 
     final initial = widget.initial;
-    // 新建未触碰与编辑未修改都省略 api_key；只有显式输入/清除才发送。
     final keepSecret = !_keyTouched && !_clearKey;
-    Navigator.of(context).pop(
+    _finish(
       MemberDraft(
         id: initial?.id ?? '',
         groupId: initial?.groupId ?? '',
@@ -411,138 +658,161 @@ class _MemberFormState extends State<MemberForm> {
   @override
   Widget build(BuildContext context) {
     final editing = widget.initial != null;
-    return AlertDialog(
-      title: Text(editing ? '编辑 Member' : '添加 Member'),
-      content: SizedBox(
-        width: 580,
-        child: Form(
-          key: _formKey,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                TextFormField(
-                  key: const Key('member-name-field'),
-                  controller: _name,
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Member 名称',
-                    hintText: '例如 主账号 / 备用端点',
-                    border: OutlineInputBorder(),
-                  ),
-                  validator: _required,
+    final title = editing ? '编辑 Member' : '添加 Member';
+    final form = Form(
+      key: _formKey,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextFormField(
+            key: const Key('member-name-field'),
+            controller: _name,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: 'Member 名称',
+              hintText: '例如 主账号 / 备用端点',
+              border: OutlineInputBorder(),
+            ),
+            validator: _required,
+          ),
+          const SizedBox(height: 14),
+          StyledDropdownFormField(
+            key: const Key('member-protocol-field'),
+            value: _protocol,
+            options: protocols,
+            labelOf: protocolLabel,
+            decoration: const InputDecoration(
+              labelText: '上游协议',
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (value) {
+              setState(() => _protocol = value ?? _protocol);
+              _changed();
+            },
+          ),
+          const SizedBox(height: 14),
+          TextFormField(
+            key: const Key('member-base-url-field'),
+            controller: _baseUrl,
+            decoration: const InputDecoration(
+              labelText: 'Base URL',
+              hintText: 'https://api.example.com 或 https://host/v1',
+              border: OutlineInputBorder(),
+            ),
+            validator: _validateBaseUrl,
+          ),
+          const SizedBox(height: 14),
+          TextFormField(
+            key: const Key('member-native-model-field'),
+            controller: _nativeModel,
+            decoration: const InputDecoration(
+              labelText: '真实模型名',
+              helperText: '转发时仅改写 body.model，入站与上游协议必须一致',
+              border: OutlineInputBorder(),
+            ),
+            validator: _required,
+          ),
+          const SizedBox(height: 14),
+          TextFormField(
+            key: const Key('member-api-key-field'),
+            controller: _apiKey,
+            enabled: !_clearKey,
+            obscureText: !_revealKey,
+            onChanged: (_) {
+              _keyTouched = true;
+              _headersSemanticError = null;
+              _changed();
+            },
+            decoration: InputDecoration(
+              labelText: 'API Key（可空）',
+              helperText: _existing ? '未修改时保留原密钥；显式清除请使用下方开关' : '无认证上游可留空',
+              border: const OutlineInputBorder(),
+              suffixIcon: IconButton(
+                tooltip: _revealKey ? '隐藏 API Key' : '显示 API Key',
+                icon: Icon(
+                  _revealKey ? Icons.visibility_off : Icons.visibility,
                 ),
-                const SizedBox(height: 14),
-                StyledDropdownFormField(
-                  key: const Key('member-protocol-field'),
-                  value: _protocol,
-                  options: protocols,
-                  labelOf: protocolLabel,
-                  decoration: const InputDecoration(
-                    labelText: '上游协议',
-                    border: OutlineInputBorder(),
-                  ),
-                  onChanged: (value) =>
-                      setState(() => _protocol = value ?? _protocol),
-                ),
-                const SizedBox(height: 14),
-                TextFormField(
-                  key: const Key('member-base-url-field'),
-                  controller: _baseUrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Base URL',
-                    hintText: 'https://api.example.com 或 https://host/v1',
-                    border: OutlineInputBorder(),
-                  ),
-                  validator: _validateBaseUrl,
-                ),
-                const SizedBox(height: 14),
-                TextFormField(
-                  key: const Key('member-native-model-field'),
-                  controller: _nativeModel,
-                  decoration: const InputDecoration(
-                    labelText: '真实模型名',
-                    helperText: '转发时仅改写 body.model，入站与上游协议必须一致',
-                    border: OutlineInputBorder(),
-                  ),
-                  validator: _required,
-                ),
-                const SizedBox(height: 14),
-                TextFormField(
-                  key: const Key('member-api-key-field'),
-                  controller: _apiKey,
-                  enabled: !_clearKey,
-                  obscureText: !_revealKey,
-                  onChanged: (_) => setState(() {
-                    _keyTouched = true;
-                    _headersSemanticError = null;
-                  }),
-                  decoration: InputDecoration(
-                    labelText: 'API Key（可空）',
-                    helperText: _existing
-                        ? '未修改时保留原密钥；显式清除请使用下方开关'
-                        : '无认证上游可留空',
-                    border: const OutlineInputBorder(),
-                    suffixIcon: IconButton(
-                      tooltip: _revealKey ? '隐藏 API Key' : '显示 API Key',
-                      icon: Icon(
-                        _revealKey ? Icons.visibility_off : Icons.visibility,
-                      ),
-                      onPressed: () => setState(() => _revealKey = !_revealKey),
-                    ),
-                  ),
-                ),
-                if (_existing)
-                  SwitchListTile(
-                    value: _clearKey,
-                    onChanged: (value) => setState(() {
-                      _clearKey = value;
-                      if (value) _apiKey.clear();
-                    }),
-                    title: const Text('清除已配置 API Key'),
-                    subtitle: const Text('开启并保存后改为无认证上游；关闭不会自动恢复原密钥'),
-                    contentPadding: EdgeInsets.zero,
-                  ),
-                const SizedBox(height: 8),
-                JsonField(
-                  key: const Key('member-headers-field'),
-                  label: '自定义 headers JSON（可空）',
-                  helper: '值必须是字符串；不能覆盖 Relay 生成的认证头',
-                  controller: _headers,
-                  onValidityChanged: (valid) => setState(() {
-                    _headersValid = valid;
-                    if (valid) _headersSemanticError = null;
-                  }),
-                ),
-                if (_headersSemanticError != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text(
-                      _headersSemanticError!,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Theme.of(context).colorScheme.error,
-                      ),
-                    ),
-                  ),
-                SwitchListTile(
-                  value: _enabled,
-                  onChanged: (value) => setState(() => _enabled = value),
-                  title: const Text('启用 Member'),
-                  subtitle: const Text('禁用成员不会进入路由候选'),
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ],
+                onPressed: () => setState(() => _revealKey = !_revealKey),
+              ),
             ),
           ),
-        ),
+          if (_existing)
+            Material(
+              color: Colors.transparent,
+              child: SwitchListTile(
+                value: _clearKey,
+                onChanged: (value) {
+                  setState(() {
+                    _clearKey = value;
+                    _keyTouched = true;
+                    if (value) _apiKey.clear();
+                  });
+                  _changed();
+                },
+                title: const Text('清除已配置 API Key'),
+                subtitle: const Text('开启并保存后改为无认证上游；关闭不会自动恢复原密钥'),
+                contentPadding: EdgeInsets.zero,
+              ),
+            ),
+          const SizedBox(height: 8),
+          JsonField(
+            key: const Key('member-headers-field'),
+            label: '自定义 headers JSON（可空）',
+            helper: '值必须是字符串；不能覆盖 Relay 生成的认证头',
+            controller: _headers,
+            onValidityChanged: (valid) {
+              _headersValid = valid;
+              if (valid) _headersSemanticError = null;
+              if (mounted) setState(() {});
+            },
+          ),
+          if (_headersSemanticError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                _headersSemanticError!,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.error,
+                ),
+              ),
+            ),
+          Material(
+            color: Colors.transparent,
+            child: SwitchListTile(
+              value: _enabled,
+              onChanged: (value) {
+                setState(() => _enabled = value);
+                _changed();
+              },
+              title: const Text('启用 Member'),
+              subtitle: const Text('禁用成员不会进入路由候选'),
+              contentPadding: EdgeInsets.zero,
+            ),
+          ),
+        ],
       ),
+    );
+    if (widget.inline) {
+      return FormPage(
+        breadcrumbs: [
+          CrumbLevel('模型组', onTap: _cancel),
+          CrumbLevel('Members', onTap: _cancel),
+          CrumbLevel(title),
+        ],
+        onCancel: _cancel,
+        onSubmit: _submit,
+        submitEnabled: _headersValid,
+        submitLabel: editing ? '应用到草稿' : '添加到草稿',
+        child: form,
+      );
+    }
+    return AlertDialog(
+      title: Text(title),
+      content: SizedBox(width: 580, child: SingleChildScrollView(child: form)),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
+        TextButton(onPressed: _cancel, child: const Text('取消')),
         FilledButton(
           onPressed: _headersValid ? _submit : null,
           child: Text(editing ? '应用到草稿' : '添加到草稿'),

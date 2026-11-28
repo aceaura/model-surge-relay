@@ -4,6 +4,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../api_client.dart';
+import 'top_toast.dart';
 
 /// describeError 把异常转成面向运维者的文案。
 /// 带 field 的校验错标出字段名，省去运维者在表单上逐项猜。
@@ -78,15 +79,13 @@ class ErrorPanel extends StatelessWidget {
   }
 }
 
-/// showError 用于提交类操作的失败提示（列表已有内容，不该整页替换）。
+/// 提交反馈走顶部非阻塞 Toast，列表与表单不会位移。
 void showError(BuildContext context, Object error) {
-  ScaffoldMessenger.of(
-    context,
-  ).showSnackBar(SnackBar(content: Text(describeError(error))));
+  TopToast.show(context, describeError(error), error: true);
 }
 
 void showInfo(BuildContext context, String message) {
-  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  TopToast.show(context, message);
 }
 
 /// BusyButton 在请求进行中禁用自身并显示进度，避免重复提交。

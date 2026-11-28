@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../theme.dart';
 
-/// Relay 页面页头：克制标题、可选计数与右侧操作区。
+/// Relay 页头，兼容可选返回、面包屑和身份图标。
 class PageHeader extends StatelessWidget {
   const PageHeader({
     super.key,
@@ -10,12 +10,20 @@ class PageHeader extends StatelessWidget {
     this.subtitle,
     this.count,
     this.trailing = const [],
+    this.leading,
+    this.crumb,
+    this.onCrumbTap,
+    this.avatar,
   });
 
   final String title;
   final String? subtitle;
   final int? count;
   final List<Widget> trailing;
+  final Widget? leading;
+  final String? crumb;
+  final VoidCallback? onCrumbTap;
+  final Widget? avatar;
 
   @override
   Widget build(BuildContext context) {
@@ -25,6 +33,23 @@ class PageHeader extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
+          if (leading != null) ...[leading!, const SizedBox(width: 12)],
+          if (crumb != null) ...[
+            InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: onCrumbTap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: Text(
+                  crumb!,
+                  style: TextStyle(fontSize: 13, color: t.faint),
+                ),
+              ),
+            ),
+            Icon(Icons.chevron_right, size: 16, color: t.faint),
+            const SizedBox(width: 4),
+          ],
+          if (avatar != null) ...[avatar!, const SizedBox(width: 8)],
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,

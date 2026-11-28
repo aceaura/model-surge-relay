@@ -3,15 +3,22 @@ import 'package:flutter/material.dart';
 import '../api_client.dart';
 import '../models.dart';
 import '../theme.dart';
+import '../ui/collapsible_section.dart';
 import '../ui/feedback.dart';
 import '../ui/styled_dropdown.dart';
 import '../ui/summary_band.dart';
 
 class DryRunPanel extends StatefulWidget {
-  const DryRunPanel({super.key, required this.client, required this.groupId});
+  const DryRunPanel({
+    super.key,
+    required this.client,
+    required this.groupId,
+    this.initiallyExpanded = true,
+  });
 
   final ApiClient client;
   final String groupId;
+  final bool initiallyExpanded;
 
   @override
   State<DryRunPanel> createState() => _DryRunPanelState();
@@ -42,82 +49,79 @@ class _DryRunPanelState extends State<DryRunPanel> {
   @override
   Widget build(BuildContext context) {
     final t = context.tokens;
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: t.surface,
-        border: Border.all(color: t.border),
-        borderRadius: BorderRadius.circular(AppConst.radiusCard),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            '路由 dry-run',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: t.ink,
+    return CollapsibleSection(
+      icon: Icons.science_outlined,
+      title: '路由 dry-run',
+      subtitle: '只读已保存配置，不访问真实上游，也不写运行态',
+      initiallyExpanded: widget.initiallyExpanded,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 360),
+        child: SingleChildScrollView(
+          child: Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: t.surface,
+              border: Border.all(color: t.border),
+              borderRadius: BorderRadius.circular(AppConst.radiusCard),
             ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '仅使用已保存配置计算候选；不访问真实上游，也不写运行态。',
-            style: TextStyle(fontSize: 11.5, color: t.faint),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              SizedBox(
-                width: 280,
-                child: StyledDropdown(
-                  key: const Key('dry-run-protocol-field'),
-                  value: _protocol,
-                  options: protocols,
-                  labelOf: protocolLabel,
-                  decoration: const InputDecoration(
-                    labelText: '入口协议',
-                    border: OutlineInputBorder(),
-                  ),
-                  onChanged: (value) => setState(() {
-                    _protocol = value ?? _protocol;
-                    _selection = null;
-                    _error = null;
-                  }),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 280,
+                      child: StyledDropdown(
+                        key: const Key('dry-run-protocol-field'),
+                        value: _protocol,
+                        options: protocols,
+                        labelOf: protocolLabel,
+                        decoration: const InputDecoration(
+                          labelText: '入口协议',
+                          border: OutlineInputBorder(),
+                        ),
+                        onChanged: (value) => setState(() {
+                          _protocol = value ?? _protocol;
+                          _selection = null;
+                          _error = null;
+                        }),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    BusyButton(
+                      busy: _busy,
+                      onPressed: _run,
+                      child: const Text('安全试运行'),
+                    ),
+                  ],
                 ),
-              ),
-              const SizedBox(width: 12),
-              BusyButton(
-                busy: _busy,
-                onPressed: _run,
-                child: const Text('安全试运行'),
-              ),
-            ],
-          ),
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: SelectableText(
-                      describeError(_error!),
-                      style: TextStyle(fontSize: 12, color: t.danger),
+                if (_error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: SelectableText(
+                            describeError(_error!),
+                            style: TextStyle(fontSize: 12, color: t.danger),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _busy ? null : _run,
+                          child: const Text('重试'),
+                        ),
+                      ],
                     ),
                   ),
-                  TextButton(
-                    onPressed: _busy ? null : _run,
-                    child: const Text('重试'),
-                  ),
+                if (_selection != null) ...[
+                  const SizedBox(height: 14),
+                  _result(context, _selection!),
                 ],
-              ),
+              ],
             ),
-          if (_selection != null) ...[
-            const SizedBox(height: 14),
-            _result(context, _selection!),
-          ],
-        ],
+          ),
+        ),
       ),
     );
   }

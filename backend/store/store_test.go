@@ -1,26 +1,20 @@
-package store
+package store_test
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/aceaura/model-surge-relay/backend/apperr"
 	"github.com/aceaura/model-surge-relay/backend/domain"
+	"github.com/aceaura/model-surge-relay/backend/internal/testenv"
+	"github.com/aceaura/model-surge-relay/backend/store"
 )
 
-func openTest(t *testing.T, path string) *Store {
-	t.Helper()
-	st, err := Open(context.Background(), path, "DELETE")
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	return st
-}
+func openTest(t *testing.T) *store.Store { return testenv.Store(t) }
 
-func createGroup(t *testing.T, st *Store) domain.Group {
+func createGroup(t *testing.T, st *store.Store) domain.Group {
 	t.Helper()
 	group, err := st.CreateGroup(context.Background(), "public-model", "note", true)
 	if err != nil {
@@ -37,8 +31,7 @@ func input(name string, protocol domain.Protocol) domain.MemberInput {
 
 func TestGroupCRUDValidationAndRestartPersistence(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "data", "relay.db")
-	st := openTest(t, path)
+	st := openTest(t)
 	group := createGroup(t, st)
 	if _, err := st.CreateGroup(ctx, "bad name", "", true); err == nil {
 		t.Fatal("invalid public name accepted")
@@ -53,8 +46,7 @@ func TestGroupCRUDValidationAndRestartPersistence(t *testing.T) {
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
-	st = openTest(t, path)
-	defer st.Close()
+	st = testenv.Open(t)
 	persisted, err := st.GetGroupByName(ctx, "renamed.model")
 	if err != nil || persisted.ID != group.ID || persisted.Note != "new" {
 		t.Fatalf("persisted = %+v, %v", persisted, err)
@@ -63,8 +55,7 @@ func TestGroupCRUDValidationAndRestartPersistence(t *testing.T) {
 
 func TestReplaceMembersOrderingKeySemanticsAndNameSwap(t *testing.T) {
 	ctx := context.Background()
-	st := openTest(t, ":memory:")
-	defer st.Close()
+	st := openTest(t)
 	group := createGroup(t, st)
 	first := input("first", domain.OpenAIChat)
 	first.APIKey = key("first-secret")
@@ -81,10 +72,10 @@ func TestReplaceMembersOrderingKeySemanticsAndNameSwap(t *testing.T) {
 		t.Fatalf("read DTO leaks key: %s", read)
 	}
 	first = input("second", domain.OpenAIResponses)
-	first.ID = members[0].ID // swap names; omitted key must retain
+	first.ID = members[0].ID
 	second = input("first", domain.Anthropic)
 	second.ID = members[1].ID
-	second.APIKey = key("") // explicit empty clears (it was already empty)
+	second.APIKey = key("")
 	reordered, err := st.ReplaceMembers(ctx, group.ID, []domain.MemberInput{second, first})
 	if err != nil {
 		t.Fatal(err)
@@ -105,18 +96,14 @@ func TestReplaceMembersOrderingKeySemanticsAndNameSwap(t *testing.T) {
 
 func TestReplaceValidationRollsBackWholeDraft(t *testing.T) {
 	ctx := context.Background()
-	st := openTest(t, ":memory:")
-	defer st.Close()
+	st := openTest(t)
 	group := createGroup(t, st)
 	original := input("original", domain.OpenAIChat)
 	original.APIKey = key("keep")
 	if _, err := st.ReplaceMembers(ctx, group.ID, []domain.MemberInput{original}); err != nil {
 		t.Fatal(err)
 	}
-	invalid := []domain.MemberInput{
-		input("ok", domain.OpenAIChat),
-		func() domain.MemberInput { m := input("bad", "gemini"); return m }(),
-	}
+	invalid := []domain.MemberInput{input("ok", domain.OpenAIChat), input("bad", "gemini")}
 	if _, err := st.ReplaceMembers(ctx, group.ID, invalid); err == nil {
 		t.Fatal("invalid protocol accepted")
 	}
@@ -144,16 +131,15 @@ func TestReplaceValidationRollsBackWholeDraft(t *testing.T) {
 
 func TestGroupDeleteCascadesMembersAndRuntime(t *testing.T) {
 	ctx := context.Background()
-	st := openTest(t, ":memory:")
-	defer st.Close()
+	st := openTest(t)
 	group := createGroup(t, st)
 	members, err := st.ReplaceMembers(ctx, group.ID, []domain.MemberInput{input("one", domain.OpenAIChat)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.DB().ExecContext(ctx, `INSERT INTO member_runtime
+	if _, err := st.Pool().Exec(ctx, `INSERT INTO member_runtime
 		(member_id, consecutive_failures, input_tokens, output_tokens, cache_read_tokens, request_count, updated_at)
-		VALUES (?, 2, 3, 4, 5, 6, '2026-01-01T00:00:00Z')`, members[0].ID); err != nil {
+		VALUES ($1, 2, 3, 4, 5, 6, $2)`, members[0].ID, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.DeleteGroup(ctx, group.ID); err != nil {
@@ -161,11 +147,11 @@ func TestGroupDeleteCascadesMembersAndRuntime(t *testing.T) {
 	}
 	for _, table := range []string{"members", "member_runtime"} {
 		var count int
-		if err := st.DB().QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count); err != nil || count != 0 {
+		if err := st.Pool().QueryRow(ctx, "SELECT count(*) FROM "+table).Scan(&count); err != nil || count != 0 {
 			t.Fatalf("%s count = %d, %v", table, count, err)
 		}
 	}
-	if err := st.DeleteGroup(ctx, group.ID); !errors.Is(err, apperr.From(err)) || apperr.From(err).Code != apperr.NotFound {
+	if err := st.DeleteGroup(ctx, group.ID); apperr.From(err).Code != apperr.NotFound {
 		t.Fatalf("second delete = %v", err)
 	}
 }
@@ -173,7 +159,6 @@ func TestGroupDeleteCascadesMembersAndRuntime(t *testing.T) {
 func contains(raw []byte, value string) bool {
 	return len(raw) >= len(value) && string(raw) != "" && (string(raw) == value || len(value) == 0 || stringIndex(string(raw), value) >= 0)
 }
-
 func stringIndex(raw, value string) int {
 	for i := 0; i+len(value) <= len(raw); i++ {
 		if raw[i:i+len(value)] == value {

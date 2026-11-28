@@ -5,6 +5,7 @@ import '../models.dart';
 import '../theme.dart';
 import '../ui/feedback.dart';
 import '../ui/page_header.dart';
+import '../ui/styled_dropdown.dart';
 import '../ui/summary_band.dart';
 
 class RuntimePage extends StatefulWidget {
@@ -12,10 +13,14 @@ class RuntimePage extends StatefulWidget {
     super.key,
     required this.client,
     required this.onOpenSettings,
+    this.active = true,
+    this.seed,
   });
 
   final ApiClient client;
   final VoidCallback onOpenSettings;
+  final bool active;
+  final ValueNotifier<RuntimeSeed?>? seed;
 
   @override
   State<RuntimePage> createState() => _RuntimePageState();
@@ -26,11 +31,49 @@ class _RuntimePageState extends State<RuntimePage> {
   Object? _error;
   bool _refreshing = false;
   final _resetting = <String>{};
+  String _groupFilter = 'all';
+  String _memberFilter = 'all';
+  String _statusFilter = 'all';
 
   @override
   void initState() {
     super.initState();
+    _adoptSeed(notify: false);
+    widget.seed?.addListener(_adoptSeed);
     _load();
+  }
+
+  @override
+  void didUpdateWidget(RuntimePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.seed != widget.seed) {
+      oldWidget.seed?.removeListener(_adoptSeed);
+      widget.seed?.addListener(_adoptSeed);
+      _adoptSeed();
+    }
+    if (!oldWidget.active && widget.active) _load();
+  }
+
+  @override
+  void dispose() {
+    widget.seed?.removeListener(_adoptSeed);
+    super.dispose();
+  }
+
+  void _adoptSeed({bool notify = true}) {
+    final seed = widget.seed?.value;
+    if (seed == null) return;
+    void apply() {
+      _groupFilter = seed.groupId;
+      _memberFilter = seed.memberId;
+      _statusFilter = 'all';
+    }
+
+    if (notify && mounted) {
+      setState(apply);
+    } else {
+      apply();
+    }
   }
 
   Future<void> _load() async {
@@ -41,6 +84,7 @@ class _RuntimePageState extends State<RuntimePage> {
     try {
       final states = await widget.client.listRuntime();
       if (!mounted) return;
+      // 只替换数据，三个本地过滤器和滚动位置均不动。
       setState(() => _states = states);
     } catch (error) {
       if (mounted) setState(() => _error = error);
@@ -53,9 +97,7 @@ class _RuntimePageState extends State<RuntimePage> {
     final confirmed = await confirm(
       context,
       title: '重置 ${state.memberName} 的健康状态？',
-      message:
-          '将清除冷却与连续失败计数，使 Member 立即重新参与路由；'
-          '累计 tokens 与请求数会保留。',
+      message: '将清除冷却与连续失败计数，使 Member 立即重新参与路由；累计 tokens 与请求数会保留。',
       confirmLabel: '重置健康状态',
     );
     if (!confirmed) return;
@@ -71,6 +113,21 @@ class _RuntimePageState extends State<RuntimePage> {
     }
   }
 
+  String _statusOf(RuntimeState state) {
+    if (!state.enabled) return 'disabled';
+    if (state.cooling) return 'cooling';
+    if (!state.hasRecord) return 'no_record';
+    return 'normal';
+  }
+
+  List<RuntimeState> get _visible {
+    return (_states ?? const <RuntimeState>[]).where((state) {
+      return (_groupFilter == 'all' || state.groupId == _groupFilter) &&
+          (_memberFilter == 'all' || state.memberId == _memberFilter) &&
+          (_statusFilter == 'all' || _statusOf(state) == _statusFilter);
+    }).toList();
+  }
+
   @override
   Widget build(BuildContext context) {
     final states = _states;
@@ -84,6 +141,7 @@ class _RuntimePageState extends State<RuntimePage> {
         onOpenSettings: widget.onOpenSettings,
       );
     }
+    // 统计始终基于全量响应，不能随本地过滤缩水。
     final cooling = states
         .where((state) => state.enabled && state.cooling)
         .length;
@@ -93,12 +151,13 @@ class _RuntimePageState extends State<RuntimePage> {
       0,
       (sum, state) => sum + state.usage.requestCount,
     );
+    final visible = _visible;
     return Column(
       children: [
         PageHeader(
           title: '运行态',
           subtitle: '按 Member 查看健康、冷却与累计用量',
-          count: states.length,
+          count: visible.length,
           trailing: [
             if (_refreshing)
               const Padding(
@@ -123,8 +182,9 @@ class _RuntimePageState extends State<RuntimePage> {
             BandStat('禁用', disabled),
             BandStat('无记录', noRecord, tone: BandTone.primary),
           ],
-          description: '重置仅恢复健康，不清除用量',
+          description: '统计基于全量数据；重置仅恢复健康，不清除用量',
         ),
+        _filters(states),
         if (_error != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
@@ -144,7 +204,9 @@ class _RuntimePageState extends State<RuntimePage> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
             child: states.isEmpty
-                ? _empty()
+                ? _empty('暂无可展示的 Member。请先在模型组中配置上游。')
+                : visible.isEmpty
+                ? _empty('没有符合当前过滤条件的 Member；全量统计不受影响。')
                 : Container(
                     decoration: BoxDecoration(
                       color: context.tokens.surface,
@@ -155,7 +217,7 @@ class _RuntimePageState extends State<RuntimePage> {
                     child: SingleChildScrollView(
                       child: SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
-                        child: _table(states),
+                        child: _table(visible),
                       ),
                     ),
                   ),
@@ -165,17 +227,101 @@ class _RuntimePageState extends State<RuntimePage> {
     );
   }
 
-  Widget _empty() => Container(
+  Widget _filters(List<RuntimeState> states) {
+    final groups = <String, String>{};
+    final members = <String, String>{};
+    for (final state in states) {
+      groups[state.groupId] = state.groupName;
+      if (_groupFilter == 'all' || state.groupId == _groupFilter) {
+        members[state.memberId] = state.memberName;
+      }
+    }
+    String groupLabel(String id) {
+      if (id == 'all') return '全部 Group';
+      return groups[id] ?? '已移除 Group ($id)';
+    }
+
+    String memberLabel(String id) {
+      if (id == 'all') return '全部 Member';
+      for (final state in states) {
+        if (state.memberId == id) return state.memberName;
+      }
+      return '已移除 Member ($id)';
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 14),
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          StyledDropdown(
+            key: const Key('runtime-group-filter'),
+            value: _groupFilter,
+            options: ['all', ...groups.keys],
+            labelOf: groupLabel,
+            fitContent: true,
+            decoration: const InputDecoration(
+              labelText: 'Group',
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (value) => setState(() {
+              _groupFilter = value ?? 'all';
+              _memberFilter = 'all';
+            }),
+          ),
+          StyledDropdown(
+            key: const Key('runtime-member-filter'),
+            value: _memberFilter,
+            options: ['all', ...members.keys],
+            labelOf: memberLabel,
+            fitContent: true,
+            decoration: const InputDecoration(
+              labelText: 'Member',
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (value) =>
+                setState(() => _memberFilter = value ?? 'all'),
+          ),
+          StyledDropdown(
+            key: const Key('runtime-status-filter'),
+            value: _statusFilter,
+            options: const [
+              'all',
+              'normal',
+              'cooling',
+              'disabled',
+              'no_record',
+            ],
+            labelOf: (value) => switch (value) {
+              'normal' => '正常',
+              'cooling' => '冷却中',
+              'disabled' => '禁用',
+              'no_record' => '无记录',
+              _ => '全部状态',
+            },
+            fitContent: true,
+            decoration: const InputDecoration(
+              labelText: '状态',
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (value) =>
+                setState(() => _statusFilter = value ?? 'all'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _empty(String message) => Container(
     decoration: BoxDecoration(
       color: context.tokens.surface,
       border: Border.all(color: context.tokens.border),
       borderRadius: BorderRadius.circular(AppConst.radiusCard),
     ),
     child: Center(
-      child: Text(
-        '暂无可展示的 Member。请先在模型组中配置上游。',
-        style: TextStyle(color: context.tokens.faint),
-      ),
+      child: Text(message, style: TextStyle(color: context.tokens.faint)),
     ),
   );
 

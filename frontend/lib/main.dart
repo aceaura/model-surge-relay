@@ -2,11 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'api_client.dart';
+import 'models.dart';
 import 'pages/groups_page.dart';
 import 'pages/runtime_page.dart';
 import 'pages/settings_page.dart';
 import 'settings_store.dart';
 import 'theme.dart';
+import 'ui/draft_guard.dart';
+import 'ui/page_entrance.dart';
 
 const kAppVersion = '1.0.0';
 
@@ -57,6 +60,8 @@ class _AdminShellState extends State<AdminShell> {
   Settings? _settings;
   ApiClient? _client;
   String _page = 'groups';
+  final DraftGuardRegistry _draftGuards = DraftGuardRegistry();
+  final ValueNotifier<RuntimeSeed?> _runtimeSeed = ValueNotifier(null);
 
   @override
   void initState() {
@@ -82,15 +87,33 @@ class _AdminShellState extends State<AdminShell> {
     if (!mounted) return;
     setState(() {
       _client?.close();
+      _runtimeSeed.value = null;
       _settings = settings;
       _client = _clientFor(settings);
     });
   }
 
-  void _openSettings() => setState(() => _page = 'settings');
+  void _openSettings() {
+    _onNav('settings');
+  }
+
+  Future<void> _onNav(String id) async {
+    if (id == _page) return;
+    if (!await _draftGuards.confirmLeave(_page, '切换页面')) return;
+    if (!mounted) return;
+    setState(() => _page = id);
+  }
+
+  Future<void> _openRuntime(RuntimeSeed seed) async {
+    if (!await _draftGuards.confirmLeave('groups', '查看 Member 运行态')) return;
+    if (!mounted) return;
+    _runtimeSeed.value = seed;
+    setState(() => _page = 'runtime');
+  }
 
   @override
   void dispose() {
+    _runtimeSeed.dispose();
     _client?.close();
     super.dispose();
   }
@@ -131,27 +154,44 @@ class _AdminShellState extends State<AdminShell> {
             child: Container(
               color: contentBg,
               child: SafeArea(
-                child: KeyedSubtree(
-                  // 数据页随连接更换重建；设置页保留状态，让“连接成功”提示可见。
-                  key: current.id == 'settings'
-                      ? const ValueKey('settings')
-                      : ObjectKey(client),
-                  child: switch (current.id) {
-                    'runtime' => RuntimePage(
-                      client: client,
-                      onOpenSettings: _openSettings,
-                    ),
-                    'settings' => SettingsPage(
-                      initial: settings,
-                      onSaved: _apply,
-                      embedded: true,
-                      clientFactory: widget.clientFactory,
-                    ),
-                    _ => GroupsPage(
-                      client: client,
-                      onOpenSettings: _openSettings,
-                    ),
-                  },
+                child: PageEntrance(
+                  trigger: current.id,
+                  child: IndexedStack(
+                    index: items.indexOf(current),
+                    children: [
+                      KeyedSubtree(
+                        key: ValueKey('groups-${identityHashCode(client)}'),
+                        child: GroupsPage(
+                          client: client,
+                          onOpenSettings: _openSettings,
+                          onOpenRuntime: _openRuntime,
+                          active: current.id == 'groups',
+                          draftRegistry: _draftGuards,
+                        ),
+                      ),
+                      KeyedSubtree(
+                        key: ValueKey('runtime-${identityHashCode(client)}'),
+                        child: RuntimePage(
+                          client: client,
+                          onOpenSettings: _openSettings,
+                          active: current.id == 'runtime',
+                          seed: _runtimeSeed,
+                        ),
+                      ),
+                      KeyedSubtree(
+                        key: const ValueKey('settings'),
+                        child: SettingsPage(
+                          initial: settings,
+                          onSaved: _apply,
+                          embedded: true,
+                          clientFactory: widget.clientFactory,
+                          draftRegistry: _draftGuards,
+                          beforeSave: () =>
+                              _draftGuards.confirmLeave('groups', '更换连接'),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -296,7 +336,7 @@ class _AdminShellState extends State<AdminShell> {
     padding: const EdgeInsets.symmetric(vertical: 1),
     child: InkWell(
       borderRadius: BorderRadius.circular(10),
-      onTap: () => setState(() => _page = item.id),
+      onTap: () => _onNav(item.id),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(

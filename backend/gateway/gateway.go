@@ -131,7 +131,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, adapter protocol.
 		writeError(http.StatusForbidden, string(apperr.Disabled), "model group is disabled")
 		return
 	}
-	members, err := s.Store.ListMembers(r.Context(), group.ID)
+	members, err := s.Store.Route(r.Context(), group.ID)
 	if err != nil {
 		s.writeStoreError(w, adapter, &entry, err)
 		return
@@ -222,7 +222,7 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 		if !group.Enabled {
 			continue
 		}
-		members, err := s.Store.ListMembers(r.Context(), group.ID)
+		members, err := s.Store.Route(r.Context(), group.ID)
 		if err != nil {
 			protocol.For(domain.OpenAIChat).WriteError(w, http.StatusInternalServerError, string(apperr.Internal), "list models")
 			return

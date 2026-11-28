@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/aceaura/model-surge-relay/backend/domain"
+	"github.com/aceaura/model-surge-relay/backend/internal/testenv"
 	"github.com/aceaura/model-surge-relay/backend/runtime"
 	"github.com/aceaura/model-surge-relay/backend/store"
 )
@@ -38,11 +39,7 @@ type dryResponse struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	st, err := store.Open(context.Background(), ":memory:", "DELETE")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := testenv.Store(t)
 	states := runtime.New(st, 1, time.Minute)
 	return &fixture{store: st, runtime: states, handler: (&Server{Store: st, Runtime: states, AdminKey: "admin-secret"}).Handler()}
 }

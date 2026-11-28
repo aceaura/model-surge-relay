@@ -2,9 +2,9 @@ CREATE TABLE IF NOT EXISTS groups (
     id         TEXT PRIMARY KEY,
     name       TEXT NOT NULL UNIQUE,
     note       TEXT NOT NULL DEFAULT '',
-    enabled    INTEGER NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    enabled    BOOLEAN NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS members (
@@ -15,11 +15,11 @@ CREATE TABLE IF NOT EXISTS members (
     base_url     TEXT NOT NULL,
     api_key      TEXT NOT NULL DEFAULT '',
     native_model TEXT NOT NULL,
-    headers_json TEXT NOT NULL DEFAULT '{}',
-    enabled      INTEGER NOT NULL,
+    headers_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    enabled      BOOLEAN NOT NULL,
     position     INTEGER NOT NULL,
-    created_at   TEXT NOT NULL,
-    updated_at   TEXT NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL,
+    updated_at   TIMESTAMPTZ NOT NULL,
     UNIQUE(group_id, name)
 );
 
@@ -27,11 +27,11 @@ CREATE INDEX IF NOT EXISTS members_group_position_idx ON members(group_id, posit
 
 CREATE TABLE IF NOT EXISTS member_runtime (
     member_id            TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE,
-    cooling_until        TEXT,
+    cooling_until        TIMESTAMPTZ,
     consecutive_failures INTEGER NOT NULL DEFAULT 0,
-    input_tokens         INTEGER NOT NULL DEFAULT 0,
-    output_tokens        INTEGER NOT NULL DEFAULT 0,
-    cache_read_tokens    INTEGER NOT NULL DEFAULT 0,
-    request_count        INTEGER NOT NULL DEFAULT 0,
-    updated_at           TEXT NOT NULL
+    input_tokens         BIGINT NOT NULL DEFAULT 0,
+    output_tokens        BIGINT NOT NULL DEFAULT 0,
+    cache_read_tokens    BIGINT NOT NULL DEFAULT 0,
+    request_count        BIGINT NOT NULL DEFAULT 0,
+    updated_at           TIMESTAMPTZ NOT NULL
 );

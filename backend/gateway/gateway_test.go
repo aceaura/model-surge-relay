@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aceaura/model-surge-relay/backend/domain"
+	"github.com/aceaura/model-surge-relay/backend/internal/testenv"
 	"github.com/aceaura/model-surge-relay/backend/proxy"
 	"github.com/aceaura/model-surge-relay/backend/runtime"
 	"github.com/aceaura/model-surge-relay/backend/store"
@@ -27,11 +28,7 @@ type fixture struct {
 
 func newFixture(t *testing.T, threshold int) *fixture {
 	t.Helper()
-	st, err := store.Open(context.Background(), ":memory:", "DELETE")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := testenv.Store(t)
 	states := runtime.New(st, threshold, time.Minute)
 	server := &Server{Store: st, Runtime: states, Client: proxy.NewClient(2 * time.Second), GatewayKey: "gateway-secret"}
 	return &fixture{store: st, runtime: states, handler: server.Handler()}

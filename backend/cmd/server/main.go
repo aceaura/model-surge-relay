@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aceaura/model-surge-relay/backend/adminapi"
+	"github.com/aceaura/model-surge-relay/backend/cache"
 	"github.com/aceaura/model-surge-relay/backend/config"
 	"github.com/aceaura/model-surge-relay/backend/gateway"
 	"github.com/aceaura/model-surge-relay/backend/httpapi"
@@ -36,7 +37,14 @@ func run(log *slog.Logger) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	st, err := store.Open(ctx, cfg.DBPath, cfg.SQLiteJournal)
+
+	var redisBackend cache.Backend
+	if cfg.RedisAddr != "" {
+		redisBackend = cache.NewRedisWithOptions(cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB)
+		defer cache.Close(redisBackend)
+	}
+	configurationCache := cache.New(redisBackend, cfg.CacheTTL)
+	st, err := store.Open(ctx, cfg.PGDSN, configurationCache)
 	if err != nil {
 		return err
 	}
@@ -48,10 +56,8 @@ func run(log *slog.Logger) error {
 		GatewayKey: cfg.GatewayKey, Logger: logging,
 	}
 	management := &adminapi.Server{Store: st, Runtime: states, AdminKey: cfg.AdminKey}
-	api := &httpapi.Server{Gateway: dataPlane.Handler(), Admin: management.Handler(), Store: st, ConfigurationReady: true}
-	server := &http.Server{
-		Addr: cfg.Listen, Handler: api.Handler(), ReadHeaderTimeout: 10 * time.Second,
-	}
+	api := &httpapi.Server{Gateway: dataPlane.Handler(), Admin: management.Handler(), Store: st, Cache: configurationCache, ConfigurationReady: true}
+	server := &http.Server{Addr: cfg.Listen, Handler: api.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	errCh := make(chan error, 1)
 	go func() {
 		log.Info("listening", "addr", cfg.Listen)

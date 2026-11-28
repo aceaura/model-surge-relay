@@ -288,6 +288,14 @@ class Usage {
   );
 }
 
+/// 从已保存 Member 跳转运行态时使用的稳定主键种子。
+class RuntimeSeed {
+  const RuntimeSeed({required this.groupId, required this.memberId});
+
+  final String groupId;
+  final String memberId;
+}
+
 class RuntimeState {
   const RuntimeState({
     required this.memberId,

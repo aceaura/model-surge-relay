@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../api_client.dart';
 import '../models.dart';
 import '../theme.dart';
+import '../ui/draft_guard.dart';
 import '../ui/feedback.dart';
 import '../ui/page_header.dart';
 import '../ui/summary_band.dart';
@@ -15,34 +16,94 @@ class GroupsPage extends StatefulWidget {
     super.key,
     required this.client,
     required this.onOpenSettings,
+    this.onOpenRuntime,
+    this.active = true,
+    this.draftRegistry,
   });
 
   final ApiClient client;
   final VoidCallback onOpenSettings;
+  final ValueChanged<RuntimeSeed>? onOpenRuntime;
+  final bool active;
+  final DraftGuardRegistry? draftRegistry;
 
   @override
-  State<GroupsPage> createState() => _GroupsPageState();
+  GroupsPageState createState() => GroupsPageState();
 }
 
-class _GroupsPageState extends State<GroupsPage> {
+class GroupsPageState extends State<GroupsPage> {
   List<Group>? _groups;
   Object? _error;
   String? _selectedId;
   List<Member>? _members;
   Object? _membersError;
   bool _groupBusy = false;
+  String _query = '';
+  GroupForm? _groupForm;
+  bool _groupFormDirty = false;
+  final GlobalKey<MembersEditorState> _membersKey = GlobalKey();
 
   @override
   void initState() {
     super.initState();
+    widget.draftRegistry?.register('groups', confirmLeave);
     _load();
   }
+
+  @override
+  void didUpdateWidget(GroupsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.draftRegistry != widget.draftRegistry) {
+      oldWidget.draftRegistry?.unregister('groups', confirmLeave);
+      widget.draftRegistry?.register('groups', confirmLeave);
+    }
+    if (!oldWidget.active && widget.active) _load();
+  }
+
+  @override
+  void dispose() {
+    widget.draftRegistry?.unregister('groups', confirmLeave);
+    super.dispose();
+  }
+
+  bool get hasDirtyDraft =>
+      _groupFormDirty || (_membersKey.currentState?.hasDirtyDraft ?? false);
+
+  Future<bool> confirmLeave(String action) async {
+    final form = _groupForm;
+    if (form != null) {
+      if (_groupFormDirty && !await confirmDiscard(context, action: action)) {
+        return false;
+      }
+      if (!mounted) return false;
+      setState(() {
+        _groupForm = null;
+        _groupFormDirty = false;
+      });
+    }
+    final members = _membersKey.currentState;
+    if (members != null && !await members.confirmLeave(action)) return false;
+    return true;
+  }
+
+  Future<bool> _guardMembers(String action) =>
+      _membersKey.currentState?.confirmLeave(action) ?? Future.value(true);
 
   Future<void> _load() async {
     setState(() => _error = null);
     try {
-      final groups = await widget.client.listGroups();
+      final fetched = await widget.client.listGroups();
       if (!mounted) return;
+      final previous = _selected;
+      final groups = List<Group>.of(fetched);
+      // 外部删除恰好发生在本地有草稿时，仍保留当前详情的状态所有者；
+      // 保存会收到服务端错误，而不是在刷新中静默销毁草稿。
+      if (hasDirtyDraft &&
+          _selectedId != null &&
+          previous != null &&
+          !groups.any((group) => group.id == _selectedId)) {
+        groups.add(previous);
+      }
       final selected = groups.any((group) => group.id == _selectedId)
           ? _selectedId
           : (groups.isEmpty ? null : groups.first.id);
@@ -52,16 +113,22 @@ class _GroupsPageState extends State<GroupsPage> {
         _selectedId = selected;
         if (selectionChanged) _members = null;
       });
-      if (selected != null) await _loadMembers(selected);
+      if (selected != null &&
+          !(_membersKey.currentState?.hasDirtyDraft ?? false)) {
+        await _loadMembers(selected);
+      }
     } catch (error) {
       if (mounted) setState(() => _error = error);
     }
   }
 
   Future<void> _loadMembers(String groupId) async {
+    if (_membersKey.currentState?.hasDirtyDraft ?? false) return;
     setState(() {
       _membersError = null;
-      if (_selectedId == groupId) _members = null;
+      if (_selectedId == groupId && _membersKey.currentState == null) {
+        _members = null;
+      }
     });
     try {
       final members = await widget.client.listMembers(groupId);
@@ -74,41 +141,70 @@ class _GroupsPageState extends State<GroupsPage> {
     }
   }
 
-  void _select(Group group) {
-    if (group.id == _selectedId) return;
+  Future<void> _select(Group group) async {
+    if (group.id == _selectedId || !await confirmLeave('切换模型组')) return;
+    if (!mounted) return;
     setState(() {
       _selectedId = group.id;
       _members = null;
       _membersError = null;
     });
-    _loadMembers(group.id);
+    await _loadMembers(group.id);
+  }
+
+  void _openGroupForm(Group? initial) {
+    setState(() {
+      _groupFormDirty = false;
+      _groupForm = GroupForm(
+        initial: initial,
+        inline: true,
+        onDone: _groupFormDone,
+        onDirtyChanged: (dirty) => _groupFormDirty = dirty,
+      );
+    });
   }
 
   Future<void> _create() async {
-    final draft = await showGroupForm(context);
-    if (draft == null) return;
-    try {
-      final created = await widget.client.createGroup(draft);
-      _selectedId = created.id;
-      await _load();
-      if (mounted) showInfo(context, '模型组 ${created.name} 已创建');
-    } catch (error) {
-      if (mounted) showError(context, error);
-    }
+    if (!await _guardMembers('新建模型组') || !mounted) return;
+    _openGroupForm(null);
   }
 
   Future<void> _edit(Group group) async {
-    final draft = await showGroupForm(context, initial: group);
-    if (draft == null) return;
+    if (!await _guardMembers('编辑模型组') || !mounted) return;
+    _openGroupForm(group);
+  }
+
+  void _groupFormDone(Group? draft) {
+    setState(() {
+      _groupForm = null;
+      _groupFormDirty = false;
+    });
+    if (draft != null) _saveGroup(draft);
+  }
+
+  Future<void> _saveGroup(Group draft) async {
+    final creating = draft.id.isEmpty;
+    setState(() => _groupBusy = true);
     try {
-      await widget.client.updateGroup(draft);
-      await _load();
+      if (creating) {
+        final created = await widget.client.createGroup(draft);
+        _selectedId = created.id;
+        await _load();
+        if (mounted) showInfo(context, '模型组 ${created.name} 已创建');
+      } else {
+        await widget.client.updateGroup(draft);
+        await _load();
+        if (mounted) showInfo(context, '模型组 ${draft.name} 已保存');
+      }
     } catch (error) {
       if (mounted) showError(context, error);
+    } finally {
+      if (mounted) setState(() => _groupBusy = false);
     }
   }
 
   Future<void> _toggle(Group group) async {
+    if (!await confirmLeave('切换模型组启停状态') || !mounted) return;
     setState(() => _groupBusy = true);
     try {
       await widget.client.updateGroup(group.copyWith(enabled: !group.enabled));
@@ -130,7 +226,8 @@ class _GroupsPageState extends State<GroupsPage> {
           '及其运行态，且不可撤销。客户端对该公开模型名的请求也会立即失败。',
       confirmLabel: '确认删除',
     );
-    if (!confirmed) return;
+    if (!confirmed || !mounted) return;
+    if (!await confirmLeave('删除模型组') || !mounted) return;
     try {
       await widget.client.deleteGroup(group.id);
       if (_selectedId == group.id) {
@@ -150,8 +247,32 @@ class _GroupsPageState extends State<GroupsPage> {
     return null;
   }
 
+  List<Group> get _visibleGroups {
+    final keywords = _query
+        .toLowerCase()
+        .split(RegExp(r'\s+'))
+        .where((keyword) => keyword.isNotEmpty)
+        .toList();
+    return (_groups ?? const <Group>[]).where((group) {
+      final fields = [group.name.toLowerCase(), group.note.toLowerCase()];
+      return keywords.every(
+        (keyword) => fields.any((field) => field.contains(keyword)),
+      );
+    }).toList();
+  }
+
   @override
   Widget build(BuildContext context) {
+    return Stack(
+      alignment: Alignment.topLeft,
+      children: [
+        Offstage(offstage: _groupForm != null, child: _groupsBody()),
+        ?_groupForm,
+      ],
+    );
+  }
+
+  Widget _groupsBody() {
     final groups = _groups;
     if (groups == null && _error == null) {
       return const Center(child: CircularProgressIndicator());
@@ -163,6 +284,7 @@ class _GroupsPageState extends State<GroupsPage> {
         onOpenSettings: widget.onOpenSettings,
       );
     }
+    final visible = _visibleGroups;
     return Column(
       children: [
         PageHeader(
@@ -193,7 +315,9 @@ class _GroupsPageState extends State<GroupsPage> {
             ),
             BandStat('禁用', groups.where((group) => !group.enabled).length),
           ],
-          description: '组内顺序即故障切换优先级',
+          description: '公开名与备注按多关键字交集搜索；组内顺序即故障切换优先级',
+          searchHint: '搜索公开模型名或备注，空格分隔多关键字',
+          onSearch: (value) => setState(() => _query = value),
         ),
         if (_error != null)
           Padding(
@@ -212,7 +336,10 @@ class _GroupsPageState extends State<GroupsPage> {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SizedBox(width: 270, child: _groupList(groups)),
+                SizedBox(
+                  width: 270,
+                  child: _groupList(visible, groups.isEmpty),
+                ),
                 const SizedBox(width: 16),
                 Expanded(child: _detail()),
               ],
@@ -223,7 +350,7 @@ class _GroupsPageState extends State<GroupsPage> {
     );
   }
 
-  Widget _groupList(List<Group> groups) {
+  Widget _groupList(List<Group> groups, bool noGroups) {
     final t = context.tokens;
     return Container(
       decoration: BoxDecoration(
@@ -237,7 +364,9 @@ class _GroupsPageState extends State<GroupsPage> {
               child: Padding(
                 padding: const EdgeInsets.all(20),
                 child: Text(
-                  '还没有模型组。\n从右上角新建一个公开模型名。',
+                  noGroups
+                      ? '还没有模型组。\n从右上角新建一个公开模型名。'
+                      : '没有匹配的模型组；当前选中项与草稿仍保留。',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: t.faint),
                 ),
@@ -253,32 +382,47 @@ class _GroupsPageState extends State<GroupsPage> {
                 return Material(
                   color: selected ? t.primarySoft : Colors.transparent,
                   borderRadius: BorderRadius.circular(10),
-                  child: ListTile(
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    selected: selected,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
                     onTap: () => _select(group),
-                    title: Text(
-                      group.name,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: selected ? t.primaryInk : t.ink,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
                       ),
-                    ),
-                    subtitle: Text(
-                      group.note.isEmpty ? '无备注' : group.note,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    trailing: Icon(
-                      group.enabled
-                          ? Icons.check_circle_outline
-                          : Icons.pause_circle_outline,
-                      size: 18,
-                      color: group.enabled ? t.success : t.faint,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  group.name,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: selected ? t.primaryInk : t.ink,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  group.note.isEmpty ? '无备注' : group.note,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                          Icon(
+                            group.enabled
+                                ? Icons.check_circle_outline
+                                : Icons.pause_circle_outline,
+                            size: 18,
+                            color: group.enabled ? t.success : t.faint,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 );
@@ -316,23 +460,31 @@ class _GroupsPageState extends State<GroupsPage> {
     if (members == null) {
       return const Center(child: CircularProgressIndicator());
     }
-    return SingleChildScrollView(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _groupCard(group, members.length),
-          const SizedBox(height: 14),
-          MembersEditor(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _groupCard(group, members.length),
+        const SizedBox(height: 14),
+        Expanded(
+          child: KeyedSubtree(
             key: ValueKey(group.id),
-            client: widget.client,
-            groupId: group.id,
-            initialMembers: members,
-            onSaved: (saved) => setState(() => _members = saved),
+            child: MembersEditor(
+              key: _membersKey,
+              client: widget.client,
+              groupId: group.id,
+              initialMembers: members,
+              onSaved: (saved) => setState(() => _members = saved),
+              onOpenRuntime: widget.onOpenRuntime,
+            ),
           ),
-          const SizedBox(height: 14),
-          DryRunPanel(client: widget.client, groupId: group.id),
-        ],
-      ),
+        ),
+        const SizedBox(height: 14),
+        DryRunPanel(
+          client: widget.client,
+          groupId: group.id,
+          initiallyExpanded: false,
+        ),
+      ],
     );
   }
 

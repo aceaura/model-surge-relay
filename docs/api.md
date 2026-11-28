@@ -251,10 +251,10 @@ GET /healthz
 ```
 
 ```json
-{"ready":true,"process":true,"database":true,"configuration":true}
+{"ready":true,"process":true,"database":true,"cache":true,"configuration":true,"status":"ok"}
 ```
 
-数据库不可用返回 503；该响应不使用管理错误信封。
+PostgreSQL 是唯一权威存储，数据库不可用返回 503。Redis 仅作可降级配置缓存，未配置或不可用时 `cache=false`，但仍返回 200；运行态始终直读 PostgreSQL。该响应不使用管理错误信封。
 
 ## 管理错误码
 

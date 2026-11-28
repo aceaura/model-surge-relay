@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../api_client.dart';
 import '../settings_store.dart';
 import '../theme.dart';
+import '../ui/draft_guard.dart';
 import '../ui/feedback.dart';
 import '../ui/page_header.dart';
 import '../ui/summary_band.dart';
@@ -16,6 +17,8 @@ class SettingsPage extends StatefulWidget {
     this.dismissible = true,
     this.embedded = false,
     this.clientFactory,
+    this.draftRegistry,
+    this.beforeSave,
   });
 
   final Settings initial;
@@ -23,6 +26,8 @@ class SettingsPage extends StatefulWidget {
   final bool dismissible;
   final bool embedded;
   final ApiClient Function(Settings settings)? clientFactory;
+  final DraftGuardRegistry? draftRegistry;
+  final Future<bool> Function()? beforeSave;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -38,14 +43,67 @@ class _SettingsPageState extends State<SettingsPage> {
 
   bool _busy = false;
   bool _revealKey = false;
+  bool _dirty = false;
+  late Settings _baseline = widget.initial;
   Object? _error;
   String? _probeResult;
 
   @override
+  void initState() {
+    super.initState();
+    _baseUrl.addListener(_changed);
+    _adminKey.addListener(_changed);
+    widget.draftRegistry?.register('settings', _confirmLeave);
+  }
+
+  @override
+  void didUpdateWidget(SettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.draftRegistry != widget.draftRegistry) {
+      oldWidget.draftRegistry?.unregister('settings', _confirmLeave);
+      widget.draftRegistry?.register('settings', _confirmLeave);
+    }
+    if (oldWidget.initial != widget.initial) {
+      _baseline = widget.initial;
+      _updateDirty();
+    }
+  }
+
+  @override
   void dispose() {
-    _baseUrl.dispose();
-    _adminKey.dispose();
+    widget.draftRegistry?.unregister('settings', _confirmLeave);
+    _baseUrl
+      ..removeListener(_changed)
+      ..dispose();
+    _adminKey
+      ..removeListener(_changed)
+      ..dispose();
     super.dispose();
+  }
+
+  void _changed() {
+    _updateDirty();
+    if (mounted) setState(() {});
+  }
+
+  void _updateDirty() {
+    _dirty =
+        _draft.baseUrl != _baseline.baseUrl ||
+        _draft.adminKey != _baseline.adminKey;
+  }
+
+  Future<bool> _confirmLeave(String action) async {
+    if (_busy) return false;
+    if (_dirty && !await confirmDiscard(context, action: action)) return false;
+    if (!mounted) return false;
+    setState(() {
+      _baseUrl.text = _baseline.baseUrl;
+      _adminKey.text = _baseline.adminKey;
+      _dirty = false;
+      _error = null;
+      _probeResult = null;
+    });
+    return true;
   }
 
   Settings get _draft =>
@@ -77,8 +135,23 @@ class _SettingsPageState extends State<SettingsPage> {
         ApiClient(baseUrl: draft.baseUrl, adminKey: draft.adminKey);
     try {
       final groups = await client.listGroups();
+      if (!mounted) return;
+      final allowed = await widget.beforeSave?.call() ?? true;
+      if (!mounted) return;
+      if (!allowed) {
+        setState(
+          () => _error = const ValidationException(
+            'save_cancelled',
+            '已取消更换连接；当前配置未修改，连接草稿仍保留',
+            400,
+          ),
+        );
+        return;
+      }
       await widget.onSaved(draft);
       if (!mounted) return;
+      _baseline = draft;
+      _dirty = false;
       setState(() => _probeResult = '连接成功，已读取 ${groups.length} 个模型组；新连接已生效');
     } catch (error) {
       if (mounted) setState(() => _error = error);
@@ -173,6 +246,14 @@ class _SettingsPageState extends State<SettingsPage> {
                         ),
                       ),
                       const SizedBox(height: 22),
+                      if (_dirty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Text(
+                            '连接草稿有未保存改动',
+                            style: TextStyle(fontSize: 12, color: t.warn),
+                          ),
+                        ),
                       BusyButton(
                         busy: _busy,
                         onPressed: _testAndSave,

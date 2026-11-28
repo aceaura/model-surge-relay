@@ -1,0 +1,259 @@
+package sqlitemigrate
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/aceaura/model-surge-relay/backend/internal/testenv"
+)
+
+const sqliteSchema = `
+CREATE TABLE groups (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE members (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, name TEXT NOT NULL, protocol TEXT NOT NULL, base_url TEXT NOT NULL, api_key TEXT NOT NULL DEFAULT '', native_model TEXT NOT NULL, headers_json TEXT NOT NULL DEFAULT '{}', enabled INTEGER NOT NULL, position INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(group_id, name));
+CREATE INDEX members_group_position_idx ON members(group_id, position);
+CREATE TABLE member_runtime (member_id TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE, cooling_until TEXT, consecutive_failures INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, request_count INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);`
+
+const (
+	groupID   = "11111111-1111-4111-8111-111111111111"
+	memberOne = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	memberTwo = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+)
+
+func newSQLite(t *testing.T) (string, *sql.DB) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "relay-backup.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(sqliteSchema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return path, db
+}
+
+func seedSQLite(t *testing.T, db *sql.DB) {
+	t.Helper()
+	created := "2025-01-02T03:04:05.123456Z"
+	updated := "2025-02-03T04:05:06.654321Z"
+	if _, err := db.Exec(`INSERT INTO groups VALUES (?, ?, ?, ?, ?, ?)`, groupID, "public.model", "note with unicode 世界", true, created, updated); err != nil {
+		t.Fatal(err)
+	}
+	members := []struct {
+		id, name, protocol, base, key, native, headers string
+		enabled                                        bool
+		position                                       int
+	}{
+		{memberOne, "first", "openai_chat", "https://one.example/prefix/", "one-secret", "native-one", `{"X-Z":"last","X-A":"first"}`, true, 7},
+		{memberTwo, "second", "anthropic", "https://two.example", "", "native-two", `{}`, false, 19},
+	}
+	for _, member := range members {
+		if _, err := db.Exec(`INSERT INTO members VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, member.id, groupID, member.name,
+			member.protocol, member.base, member.key, member.native, member.headers, member.enabled, member.position, created, updated); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cooling := "2026-03-04T05:06:07.123456Z"
+	if _, err := db.Exec(`INSERT INTO member_runtime VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, memberOne, cooling, 4, int64(100), int64(200), int64(300), int64(400), updated); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO member_runtime VALUES (?, NULL, ?, ?, ?, ?, ?, ?)`, memberTwo, 2, int64(10), int64(20), int64(30), int64(40), updated); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackupAndReadSnapshotAllFields(t *testing.T) {
+	path, db := newSQLite(t)
+	seedSQLite(t, db)
+	beforeRaw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := sha256.Sum256(beforeRaw)
+	backup := filepath.Join(t.TempDir(), "consistent.db")
+	if err := Backup(context.Background(), path, backup); err != nil {
+		t.Fatal(err)
+	}
+	afterRaw, _ := os.ReadFile(path)
+	if after := sha256.Sum256(afterRaw); before != after {
+		t.Fatal("backup modified the SQLite source")
+	}
+	snapshot, err := ReadSnapshot(context.Background(), backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Groups) != 1 || len(snapshot.Members) != 2 || len(snapshot.Runtime) != 2 {
+		t.Fatalf("snapshot counts = %+v", snapshot)
+	}
+	if snapshot.Members[0].Position != 7 || snapshot.Members[1].Position != 19 || snapshot.Members[0].APIKey != "one-secret" || snapshot.Members[0].Headers["X-A"] != "first" {
+		t.Fatalf("snapshot did not retain positions, key or headers")
+	}
+	if snapshot.Runtime[0].CoolingUntil == nil || snapshot.Runtime[1].CoolingUntil != nil {
+		t.Fatal("cooling nullability changed")
+	}
+	if err := Backup(context.Background(), path, backup); err == nil {
+		t.Fatal("existing backup was overwritten")
+	}
+}
+
+func TestReadSnapshotNormalizesSubMicroseconds(t *testing.T) {
+	path, db := newSQLite(t)
+	seedSQLite(t, db)
+	if _, err := db.Exec(`UPDATE groups SET created_at = '2025-01-02T03:04:05.123456789Z'`); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := ReadSnapshot(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshot.Groups[0].CreatedAt.Nanosecond(); got != 123456000 {
+		t.Fatalf("created_at nanoseconds = %d, want microsecond normalization", got)
+	}
+}
+
+func TestReadSnapshotRejectsBadData(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		mutate func(*sql.DB) error
+	}{
+		{"headers array", func(db *sql.DB) error {
+			_, err := db.Exec(`UPDATE members SET headers_json = '[]' WHERE id = ?`, memberOne)
+			return err
+		}},
+		{"headers non-string", func(db *sql.DB) error {
+			_, err := db.Exec(`UPDATE members SET headers_json = '{"X":1}' WHERE id = ?`, memberOne)
+			return err
+		}},
+		{"bad timestamp", func(db *sql.DB) error { _, err := db.Exec(`UPDATE groups SET created_at = 'yesterday'`); return err }},
+		{"bad protocol", func(db *sql.DB) error {
+			_, err := db.Exec(`UPDATE members SET protocol = 'gemini' WHERE id = ?`, memberOne)
+			return err
+		}},
+		{"foreign key", func(db *sql.DB) error {
+			_, err := db.Exec(`INSERT INTO member_runtime VALUES ('orphan', NULL, 0, 0, 0, 0, 0, '2025-01-02T03:04:05Z')`)
+			return err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path, db := newSQLite(t)
+			seedSQLite(t, db)
+			if err := test.mutate(db); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ReadSnapshot(context.Background(), path); err == nil {
+				t.Fatal("bad SQLite snapshot accepted")
+			}
+		})
+	}
+}
+
+func TestMigrateAllFieldsSumsAndIdempotence(t *testing.T) {
+	path, db := newSQLite(t)
+	seedSQLite(t, db)
+	target := testenv.Store(t)
+	ctx := context.Background()
+	result, err := Migrate(ctx, path, testenv.DSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.GroupsInserted != 1 || result.MembersInserted != 2 || result.RuntimeInserted != 2 || result.Modified != 0 {
+		t.Fatalf("insert result = %+v", result)
+	}
+	group, err := target.GetGroup(ctx, groupID)
+	if err != nil || group.Name != "public.model" || group.Note != "note with unicode 世界" || group.CreatedAt.Nanosecond() != 123456000 {
+		t.Fatalf("group migration = %+v, %v", group, err)
+	}
+	first, err := target.GetMember(ctx, memberOne)
+	if err != nil || first.APIKey != "one-secret" || first.Position != 7 || first.BaseURL != "https://one.example/prefix/" || first.Headers["X-Z"] != "last" {
+		t.Fatalf("member migration lost fields: %+v, %v", first, err)
+	}
+	second, _ := target.GetMember(ctx, memberTwo)
+	if second.Position != 19 || second.Enabled {
+		t.Fatalf("non-contiguous position or enabled changed: %+v", second)
+	}
+	var input, output, cacheRead, requests int64
+	if err := target.Pool().QueryRow(ctx, `SELECT SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(request_count) FROM member_runtime`).Scan(&input, &output, &cacheRead, &requests); err != nil {
+		t.Fatal(err)
+	}
+	if input != 110 || output != 220 || cacheRead != 330 || requests != 440 {
+		t.Fatalf("usage sums = %d %d %d %d", input, output, cacheRead, requests)
+	}
+	result, err = Migrate(ctx, path, testenv.DSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.GroupsInserted != 0 || result.MembersInserted != 0 || result.RuntimeInserted != 0 || result.GroupsSkipped != 1 || result.MembersSkipped != 2 || result.RuntimeSkipped != 2 || result.Modified != 0 {
+		t.Fatalf("idempotent result = %+v", result)
+	}
+}
+
+func TestMigrateConflictAndExtraTargetRollBack(t *testing.T) {
+	t.Run("same id different content", func(t *testing.T) {
+		path, db := newSQLite(t)
+		seedSQLite(t, db)
+		target := testenv.Store(t)
+		if _, err := Migrate(context.Background(), path, testenv.DSN(t)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`UPDATE members SET api_key = 'changed-secret' WHERE id = ?`, memberOne); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Migrate(context.Background(), path, testenv.DSN(t)); err == nil {
+			t.Fatal("conflicting member overwritten")
+		}
+		member, err := target.GetMember(context.Background(), memberOne)
+		if err != nil || member.APIKey != "one-secret" {
+			t.Fatal("conflict changed PostgreSQL")
+		}
+	})
+	t.Run("transaction rolls back earlier inserts", func(t *testing.T) {
+		path, db := newSQLite(t)
+		seedSQLite(t, db)
+		target := testenv.Store(t)
+		ctx := context.Background()
+		created := time.Date(2025, 1, 2, 3, 4, 5, 123456000, time.UTC)
+		updated := time.Date(2025, 2, 3, 4, 5, 6, 654321000, time.UTC)
+		if _, err := target.Pool().Exec(ctx, `INSERT INTO groups VALUES ($1, $2, $3, $4, $5, $6)`, groupID, "public.model", "note with unicode 世界", true, created, updated); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := target.Pool().Exec(ctx, `INSERT INTO members VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12)`,
+			memberTwo, groupID, "second", "anthropic", "https://two.example", "target-newer", "native-two", `{}`, false, 19, created, updated); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Migrate(ctx, path, testenv.DSN(t)); err == nil {
+			t.Fatal("conflicting target member accepted")
+		}
+		if _, err := target.GetMember(ctx, memberOne); err == nil {
+			t.Fatal("member inserted before a later conflict survived rollback")
+		}
+		member, err := target.GetMember(ctx, memberTwo)
+		if err != nil || member.APIKey != "target-newer" {
+			t.Fatal("conflict overwrote target member")
+		}
+	})
+	t.Run("extra target", func(t *testing.T) {
+		path, db := newSQLite(t)
+		seedSQLite(t, db)
+		target := testenv.Store(t)
+		if _, err := Migrate(context.Background(), path, testenv.DSN(t)); err != nil {
+			t.Fatal(err)
+		}
+		extra, err := target.CreateGroup(context.Background(), "new-production", "do not overwrite", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Migrate(context.Background(), path, testenv.DSN(t)); err == nil {
+			t.Fatal("extra target row accepted")
+		}
+		got, err := target.GetGroup(context.Background(), extra.ID)
+		if err != nil || got.Note != "do not overwrite" {
+			t.Fatal("failed migration removed or changed extra target row")
+		}
+	})
+}
