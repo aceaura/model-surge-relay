@@ -1,5 +1,5 @@
 name: msr_admin
-description: "ModelSurge Relay 调度管理面。"
+description: "ModelSurge Relay 独立三协议网关管理端。"
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev

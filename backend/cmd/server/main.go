@@ -1,4 +1,4 @@
-// Command server 装配 model-surge-relay 的全部组件并提供 HTTP 服务。
+// Command server runs the self-contained ModelSurge Relay gateway.
 package main
 
 import (
@@ -11,16 +11,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aceaura/model-surge-relay/backend/cache"
-	"github.com/aceaura/model-surge-relay/backend/collection"
+	"github.com/aceaura/model-surge-relay/backend/adminapi"
 	"github.com/aceaura/model-surge-relay/backend/config"
-	"github.com/aceaura/model-surge-relay/backend/dispatch"
+	"github.com/aceaura/model-surge-relay/backend/gateway"
 	"github.com/aceaura/model-surge-relay/backend/httpapi"
-	"github.com/aceaura/model-surge-relay/backend/migrate"
-	"github.com/aceaura/model-surge-relay/backend/runstate"
+	"github.com/aceaura/model-surge-relay/backend/proxy"
+	"github.com/aceaura/model-surge-relay/backend/runtime"
 	"github.com/aceaura/model-surge-relay/backend/store"
-	"github.com/aceaura/model-surge-relay/backend/upstreamclient"
-	"github.com/aceaura/model-surge-relay/backend/usermodel"
 )
 
 func main() {
@@ -37,69 +34,31 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
-	st, err := store.Open(ctx, cfg.PGDSN)
+	st, err := store.Open(ctx, cfg.DBPath, cfg.SQLiteJournal)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-
-	var backend cache.Backend
-	if cfg.CacheEnabled() {
-		redis := cache.NewRedisBackend(cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB)
-		defer redis.Close()
-		backend = redis
-	} else {
-		log.Info("cache disabled, reading straight from postgres")
+	states := runtime.New(st, cfg.CooldownThreshold, cfg.CooldownDuration)
+	logging := httpapi.SlogLogger{Log: log}
+	dataPlane := &gateway.Server{
+		Store: st, Runtime: states, Client: proxy.NewClient(cfg.ResponseHeaderTimeout),
+		GatewayKey: cfg.GatewayKey, Logger: logging,
 	}
-	c := cache.New(backend, cfg.CacheTTL)
-
-	upstream := upstreamclient.New(cfg.UpstreamBaseURL, cfg.UpstreamDeliveryKey)
-
-	collections := collection.NewRepo(st.Pool(), c, upstream)
-	userModels := usermodel.NewRepo(st.Pool(), c)
-	runStates := runstate.NewRepo(st.Pool())
-
-	svc := &dispatch.Service{
-		UserModels:  userModels,
-		Collections: collections,
-		RunStates:   runStates,
-		Resolver:    upstream,
-		Thresholds: runstate.Thresholds{
-			FailureThreshold: cfg.CooldownThreshold,
-			CooldownDuration: cfg.CooldownDuration,
-		},
-		Logger: httpapi.SlogLogger{Log: log},
+	management := &adminapi.Server{Store: st, Runtime: states, AdminKey: cfg.AdminKey}
+	api := &httpapi.Server{Gateway: dataPlane.Handler(), Admin: management.Handler(), Store: st, ConfigurationReady: true}
+	server := &http.Server{
+		Addr: cfg.Listen, Handler: api.Handler(), ReadHeaderTimeout: 10 * time.Second,
 	}
-
-	api := &httpapi.Server{
-		Dispatch:    svc,
-		Health:      health{store: st, cache: c, upstream: upstream},
-		Collections: collections,
-		Migrator:    migrate.New(st.Pool(), collections),
-		UserModels:  userModels,
-		RunStates:   runStates,
-		DispatchKey: cfg.DispatchKey,
-		AdminKey:    cfg.AdminKey,
-	}
-
-	srv := &http.Server{
-		Addr:              cfg.Listen,
-		Handler:           api.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
 	errCh := make(chan error, 1)
 	go func() {
-		log.Info("listening", "addr", cfg.Listen, "cache", cfg.CacheEnabled())
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
+		log.Info("listening", "addr", cfg.Listen)
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- errors.New("http server failed")
 		}
 	}()
-
 	select {
 	case err := <-errCh:
 		return err
@@ -107,16 +66,6 @@ func run(log *slog.Logger) error {
 		log.Info("shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return srv.Shutdown(shutdownCtx)
+		return server.Shutdown(shutdownCtx)
 	}
 }
-
-type health struct {
-	store    *store.Store
-	cache    *cache.Cache
-	upstream *upstreamclient.Client
-}
-
-func (h health) PingDatabase(ctx context.Context) error { return h.store.Ping(ctx) }
-func (h health) CacheReady(ctx context.Context) bool    { return h.cache.Ready(ctx) }
-func (h health) UpstreamReady(ctx context.Context) bool { return h.upstream.Ready(ctx) }

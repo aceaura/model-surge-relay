@@ -15,14 +15,15 @@ class StyledDropdown extends StatefulWidget {
   final String Function(String)? labelOf;
   // false=未选占位态：框内显示 label，值隐藏；true=显示值，label 浮在框缘
   final bool showValue;
-  const StyledDropdown(
-      {super.key,
-      required this.value,
-      required this.options,
-      required this.onChanged,
-      this.decoration,
-      this.labelOf,
-      this.showValue = true});
+  const StyledDropdown({
+    super.key,
+    required this.value,
+    required this.options,
+    required this.onChanged,
+    this.decoration,
+    this.labelOf,
+    this.showValue = true,
+  });
 
   @override
   State<StyledDropdown> createState() => _StyledDropdownState();
@@ -44,58 +45,61 @@ class _StyledDropdownState extends State<StyledDropdown> {
     final t = context.tokens;
     final dark = Theme.of(context).brightness == Brightness.dark;
     _entry = OverlayEntry(
-      builder: (_) => Stack(children: [
-        // 透明屏障：点外部收菜单
-        Positioned.fill(
-          child: GestureDetector(
-            onTap: _close,
-            behavior: HitTestBehavior.translucent,
-            child: const SizedBox.expand(),
+      builder: (_) => Stack(
+        children: [
+          // 透明屏障：点外部收菜单
+          Positioned.fill(
+            child: GestureDetector(
+              onTap: _close,
+              behavior: HitTestBehavior.translucent,
+              child: const SizedBox.expand(),
+            ),
           ),
-        ),
-        CompositedTransformFollower(
-          link: _link,
-          showWhenUnlinked: false,
-          offset: Offset(0, box.size.height + 6),
-          child: Align(
-            alignment: Alignment.topLeft,
-            // 底色必须画在 Material 上：InkWell 的 hover 墨水绘在最近 Material 层，
-            // 若底色由子级 Container 画会盖住墨水，悬停永远不可见
-            child: Container(
-              width: box.size.width,
-              constraints: const BoxConstraints(maxHeight: 360),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                    color: dark ? t.border : const Color(0xFFE3E7EE)),
-                boxShadow: [
-                  BoxShadow(
-                    color: dark
-                        ? Colors.black54
-                        : const Color.fromRGBO(20, 30, 60, .16),
-                    blurRadius: 24,
-                    offset: const Offset(0, 6),
+          CompositedTransformFollower(
+            link: _link,
+            showWhenUnlinked: false,
+            offset: Offset(0, box.size.height + 6),
+            child: Align(
+              alignment: Alignment.topLeft,
+              // 底色必须画在 Material 上：InkWell 的 hover 墨水绘在最近 Material 层，
+              // 若底色由子级 Container 画会盖住墨水，悬停永远不可见
+              child: Container(
+                width: box.size.width,
+                constraints: const BoxConstraints(maxHeight: 360),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: dark ? t.border : const Color(0xFFE3E7EE),
                   ),
-                ],
-              ),
-              child: Material(
-                color: t.surface,
-                borderRadius: BorderRadius.circular(12),
-                clipBehavior: Clip.antiAlias,
-                child: Padding(
-                  padding: const EdgeInsets.all(6),
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [for (final o in widget.options) _item(t, o)],
+                  boxShadow: [
+                    BoxShadow(
+                      color: dark
+                          ? Colors.black54
+                          : const Color.fromRGBO(20, 30, 60, .16),
+                      blurRadius: 24,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: Material(
+                  color: t.surface,
+                  borderRadius: BorderRadius.circular(12),
+                  clipBehavior: Clip.antiAlias,
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [for (final o in widget.options) _item(t, o)],
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
           ),
-        ),
-      ]),
+        ],
+      ),
     );
     Overlay.of(context).insert(_entry!);
     setState(() {}); // _open 转真：聚焦描边与浮标（InputDecorator 自带过渡）
@@ -122,20 +126,28 @@ class _StyledDropdownState extends State<StyledDropdown> {
             padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: sel
                 ? BoxDecoration(
-                    color: t.primarySoft, borderRadius: BorderRadius.circular(8))
+                    color: t.primarySoft,
+                    borderRadius: BorderRadius.circular(8),
+                  )
                 : null,
-            child: Row(children: [
-              Text(_label(o),
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: sel ? t.primaryInk : t.ink,
-                    fontWeight: sel ? FontWeight.w600 : null,
-                    fontFamily: AppConst.fontFamily,
-                    fontFamilyFallback: AppConst.fontFallback,
-                  )),
-              const Spacer(),
-              if (sel) Icon(Icons.check, size: 15, color: t.primary),
-            ]),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _label(o),
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: sel ? t.primaryInk : t.ink,
+                      fontWeight: sel ? FontWeight.w600 : null,
+                      fontFamily: AppConst.fontFamily,
+                      fontFamilyFallback: AppConst.fontFallback,
+                    ),
+                  ),
+                ),
+                if (sel) Icon(Icons.check, size: 15, color: t.primary),
+              ],
+            ),
           ),
         ),
       ),
@@ -181,23 +193,26 @@ class _StyledDropdownState extends State<StyledDropdown> {
             child: SizedBox(
               height: 19,
               // 箭头常驻（含占位态）；只值文本按态显隐
-              child: Row(children: [
-                Expanded(
-                  child: !showContent
-                      ? const SizedBox.shrink()
-                      : Text(
-                          current == null ? '' : _label(current),
-                          overflow: TextOverflow.ellipsis,
-                          // 显式钉字体族：textStyle 缺 fontFamily 会在合并链上丢掉字体栈
-                          style: TextStyle(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: !showContent
+                        ? const SizedBox.shrink()
+                        : Text(
+                            current == null ? '' : _label(current),
+                            overflow: TextOverflow.ellipsis,
+                            // 显式钉字体族：textStyle 缺 fontFamily 会在合并链上丢掉字体栈
+                            style: TextStyle(
                               fontSize: 13,
                               color: t.ink,
                               fontFamily: AppConst.fontFamily,
-                              fontFamilyFallback: AppConst.fontFallback),
-                        ),
-                ),
-                Icon(Icons.expand_more_rounded, size: 18, color: t.dim),
-              ]),
+                              fontFamilyFallback: AppConst.fontFallback,
+                            ),
+                          ),
+                  ),
+                  Icon(Icons.expand_more_rounded, size: 18, color: t.dim),
+                ],
+              ),
             ),
           ),
         ),
@@ -217,17 +232,17 @@ class StyledDropdownFormField extends FormField<String> {
     String Function(String)? labelOf,
     super.validator,
   }) : super(
-          initialValue: value,
-          builder: (field) => StyledDropdown(
-            value: field.value,
-            options: options,
-            labelOf: labelOf,
-            showValue: field.value != null,
-            decoration: decoration.copyWith(errorText: field.errorText),
-            onChanged: (v) {
-              field.didChange(v);
-              onChanged(v);
-            },
-          ),
-        );
+         initialValue: value,
+         builder: (field) => StyledDropdown(
+           value: field.value,
+           options: options,
+           labelOf: labelOf,
+           showValue: field.value != null,
+           decoration: decoration.copyWith(errorText: field.errorText),
+           onChanged: (v) {
+             field.didChange(v);
+             onChanged(v);
+           },
+         ),
+       );
 }

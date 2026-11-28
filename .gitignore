@@ -1,2 +1,4 @@
 .kiro/
 .env
+data/
+relay.db*

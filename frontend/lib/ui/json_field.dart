@@ -1,19 +1,19 @@
-/// JSON 编辑控件。内容不是合法 JSON object 时给出提示，由外层据此阻止提交。
+/// JSON object 编辑控件；空内容按空对象处理，适用于 Member.headers。
 library;
 
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
-/// parseJsonObject 返回 (对象, 错误说明)。
-/// 空内容解为 null 而非 {}：Group 的 config 缺省与 config={} 在服务端是两种语义。
+import '../theme.dart';
+
 (Map<String, dynamic>?, String?) parseJsonObject(String raw) {
   final text = raw.trim();
-  if (text.isEmpty) return (null, null);
+  if (text.isEmpty) return (<String, dynamic>{}, null);
   try {
     final decoded = jsonDecode(text);
     if (decoded is! Map<String, dynamic>) {
-      return (null, '必须是 JSON 对象，例如 {"weight":3}');
+      return (null, '必须是 JSON 对象，例如 {"X-Region":"cn"}');
     }
     return (decoded, null);
   } on FormatException catch (e) {
@@ -21,10 +21,9 @@ import 'package:flutter/material.dart';
   }
 }
 
-String prettyJson(Map<String, dynamic>? value) =>
-    value == null || value.isEmpty
-        ? ''
-        : const JsonEncoder.withIndent('  ').convert(value);
+String prettyJson(Map<String, dynamic>? value) => value == null || value.isEmpty
+    ? ''
+    : const JsonEncoder.withIndent('  ').convert(value);
 
 class JsonField extends StatefulWidget {
   const JsonField({
@@ -59,6 +58,16 @@ class _JsonFieldState extends State<JsonField> {
   }
 
   @override
+  void didUpdateWidget(JsonField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_validate);
+      widget.controller.addListener(_validate);
+      _validate();
+    }
+  }
+
+  @override
   void dispose() {
     widget.controller.removeListener(_validate);
     super.dispose();
@@ -73,19 +82,17 @@ class _JsonFieldState extends State<JsonField> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return TextField(
-      controller: widget.controller,
-      minLines: widget.minLines,
-      maxLines: widget.maxLines,
-      style: const TextStyle(fontFamily: 'Consolas'),
-      decoration: InputDecoration(
-        labelText: widget.label,
-        helperText: widget.helper,
-        errorText: _error,
-        border: const OutlineInputBorder(),
-        alignLabelWithHint: true,
-      ),
-    );
-  }
+  Widget build(BuildContext context) => TextField(
+    controller: widget.controller,
+    minLines: widget.minLines,
+    maxLines: widget.maxLines,
+    style: const TextStyle(fontFamily: AppConst.fontMono, fontSize: 12.5),
+    decoration: InputDecoration(
+      labelText: widget.label,
+      helperText: widget.helper,
+      errorText: _error,
+      border: const OutlineInputBorder(),
+      alignLabelWithHint: true,
+    ),
+  );
 }

@@ -1,27 +1,29 @@
-// Package apperr 定义服务的错误码与错误类型。
-// 错误码同时决定 HTTP 状态与可重试性，避免调用点各自判断。
+// Package apperr defines safe errors shared by the management and data planes.
 package apperr
 
-import "net/http"
+import (
+	"errors"
+	"net/http"
+)
 
 type Code string
 
 const (
-	Unauthorized      Code = "unauthorized"
-	NotFound          Code = "not_found"
-	InvalidRequest    Code = "invalid_request"
-	Conflict          Code = "conflict"
-	Disabled          Code = "disabled"
-	TargetUnavailable Code = "target_unavailable"
-	Internal          Code = "internal_error"
+	Unauthorized       Code = "unauthorized"
+	NotFound           Code = "not_found"
+	InvalidRequest     Code = "invalid_request"
+	Conflict           Code = "conflict"
+	Disabled           Code = "disabled"
+	NoAvailableMember  Code = "no_available_member"
+	ServiceUnavailable Code = "service_unavailable"
+	Internal           Code = "internal_error"
 )
 
 type Error struct {
-	Code    Code   `json:"code"`
-	Message string `json:"message"`
-	// Retryable 由 Code 决定，序列化出去供调用方判断是否换目标重试。
-	Retryable bool   `json:"retryable"`
+	Code      Code   `json:"code"`
+	Message   string `json:"message"`
 	Field     string `json:"field,omitempty"`
+	Retryable bool   `json:"retryable"`
 }
 
 func (e *Error) Error() string { return string(e.Code) + ": " + e.Message }
@@ -36,14 +38,8 @@ func Field(code Code, field, message string) *Error {
 	return e
 }
 
-// retryable 只有"换个目标或稍后重试可能成功"的失败为真。
 func retryable(code Code) bool {
-	switch code {
-	case TargetUnavailable, Internal:
-		return true
-	default:
-		return false
-	}
+	return code == NoAvailableMember || code == ServiceUnavailable || code == Internal
 }
 
 func Status(code Code) int {
@@ -58,21 +54,21 @@ func Status(code Code) int {
 		return http.StatusConflict
 	case Disabled:
 		return http.StatusForbidden
-	case TargetUnavailable:
+	case NoAvailableMember, ServiceUnavailable:
 		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError
 	}
 }
 
-// From 提取 *Error；非本包错误统一归为 internal_error，
-// 避免底层错误细节泄露到响应里。
+// From deliberately hides database, URL and transport details from clients.
 func From(err error) *Error {
 	if err == nil {
 		return nil
 	}
-	if e, ok := err.(*Error); ok {
+	var e *Error
+	if errors.As(err, &e) {
 		return e
 	}
-	return New(Internal, err.Error())
+	return New(Internal, "internal server error")
 }

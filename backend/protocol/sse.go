@@ -1,0 +1,92 @@
+package protocol
+
+import (
+	"bytes"
+	"strings"
+	"sync"
+
+	"github.com/aceaura/model-surge-relay/backend/domain"
+)
+
+const maxObservedEvent = 4 << 20
+
+// sseObserver incrementally parses only data fields. The original bytes never
+// pass through this type on their way to the client.
+type sseObserver struct {
+	mu       sync.Mutex
+	buffer   []byte
+	data     []string
+	usage    domain.Usage
+	onEvent  func([]byte, domain.Usage) domain.Usage
+	finished bool
+}
+
+func newSSEObserver(onEvent func([]byte, domain.Usage) domain.Usage) StreamObserver {
+	return &sseObserver{buffer: make([]byte, 0, 4096), onEvent: onEvent}
+}
+
+func (o *sseObserver) Observe(chunk []byte) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.finished || len(o.buffer)+len(chunk) > maxObservedEvent {
+		// Statistics are optional; never let observation grow without bound.
+		o.buffer = o.buffer[:0]
+		o.data = nil
+		return
+	}
+	o.buffer = append(o.buffer, chunk...)
+	for {
+		index := bytes.IndexByte(o.buffer, '\n')
+		if index < 0 {
+			return
+		}
+		line := string(bytes.TrimSuffix(o.buffer[:index], []byte{'\r'}))
+		o.buffer = append(o.buffer[:0], o.buffer[index+1:]...)
+		o.consumeLine(line)
+	}
+}
+
+func (o *sseObserver) consumeLine(line string) {
+	if line == "" {
+		o.dispatch()
+		return
+	}
+	if strings.HasPrefix(line, "data:") {
+		value := strings.TrimPrefix(line, "data:")
+		value = strings.TrimPrefix(value, " ")
+		o.data = append(o.data, value)
+	}
+}
+
+func (o *sseObserver) dispatch() {
+	if len(o.data) == 0 {
+		return
+	}
+	data := strings.Join(o.data, "\n")
+	o.data = nil
+	if data == "[DONE]" {
+		return
+	}
+	o.usage = o.onEvent([]byte(data), o.usage)
+}
+
+func (o *sseObserver) Finish() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.finished {
+		return
+	}
+	o.finished = true
+	if len(o.buffer) != 0 {
+		line := string(bytes.TrimSuffix(o.buffer, []byte{'\r'}))
+		o.buffer = nil
+		o.consumeLine(line)
+	}
+	o.dispatch()
+}
+
+func (o *sseObserver) Usage() domain.Usage {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.usage
+}

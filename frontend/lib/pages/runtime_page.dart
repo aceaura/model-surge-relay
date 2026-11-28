@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../api_client.dart';
 import '../models.dart';
+import '../theme.dart';
 import '../ui/feedback.dart';
+import '../ui/page_header.dart';
+import '../ui/summary_band.dart';
 
 class RuntimePage extends StatefulWidget {
   const RuntimePage({
@@ -21,6 +24,8 @@ class RuntimePage extends StatefulWidget {
 class _RuntimePageState extends State<RuntimePage> {
   List<RuntimeState>? _states;
   Object? _error;
+  bool _refreshing = false;
+  final _resetting = <String>{};
 
   @override
   void initState() {
@@ -30,136 +35,257 @@ class _RuntimePageState extends State<RuntimePage> {
 
   Future<void> _load() async {
     setState(() {
-      _states = null;
+      _refreshing = true;
       _error = null;
     });
     try {
-      final list = await widget.client.listRuntime();
+      final states = await widget.client.listRuntime();
       if (!mounted) return;
-      setState(() => _states = list);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _error = e);
+      setState(() => _states = states);
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
     }
   }
 
-  Future<void> _reset(RuntimeState s) async {
-    final ok = await confirm(
+  Future<void> _reset(RuntimeState state) async {
+    final confirmed = await confirm(
       context,
-      title: '清除 ${s.modelId} 的运行态',
-      message: '清除冷却状态与连续失败计数，保留累计用量（用量是审计数据）。\n'
-          '该目标会立即重新参与调度。',
-      confirmLabel: '清除',
+      title: '重置 ${state.memberName} 的健康状态？',
+      message:
+          '将清除冷却与连续失败计数，使 Member 立即重新参与路由；'
+          '累计 tokens 与请求数会保留。',
+      confirmLabel: '重置健康状态',
     );
-    if (!ok) return;
+    if (!confirmed) return;
+    setState(() => _resetting.add(state.memberId));
     try {
-      await widget.client.resetRuntime(s.modelId);
+      await widget.client.resetRuntime(state.memberId);
       await _load();
-    } catch (e) {
-      if (mounted) showError(context, e);
+      if (mounted) showInfo(context, '${state.memberName} 的健康状态已重置，用量已保留');
+    } catch (error) {
+      if (mounted) showError(context, error);
+    } finally {
+      if (mounted) setState(() => _resetting.remove(state.memberId));
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_error != null) {
+    final states = _states;
+    if (states == null && _error == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (states == null) {
       return ErrorPanel(
         error: _error!,
         onRetry: _load,
         onOpenSettings: widget.onOpenSettings,
       );
     }
-    final states = _states;
-    if (states == null) {
-      return const Center(child: CircularProgressIndicator());
-    }
-
+    final cooling = states
+        .where((state) => state.enabled && state.cooling)
+        .length;
+    final disabled = states.where((state) => !state.enabled).length;
+    final noRecord = states.where((state) => !state.hasRecord).length;
+    final requests = states.fold<int>(
+      0,
+      (sum, state) => sum + state.usage.requestCount,
+    );
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text('运行态', style: Theme.of(context).textTheme.titleSmall),
+        PageHeader(
+          title: '运行态',
+          subtitle: '按 Member 查看健康、冷却与累计用量',
+          count: states.length,
+          trailing: [
+            if (_refreshing)
+              const Padding(
+                padding: EdgeInsets.only(right: 10),
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
               ),
-              IconButton(
-                tooltip: '刷新',
-                icon: const Icon(Icons.refresh, size: 20),
-                onPressed: _load,
-              ),
-              const SizedBox(width: 8),
-            ],
+            OutlinedButton.icon(
+              onPressed: _refreshing ? null : _load,
+              icon: const Icon(Icons.refresh, size: 17),
+              label: const Text('刷新'),
+            ),
+          ],
+        ),
+        SummaryBand(
+          summary: '累计 $requests 次上游请求',
+          stats: [
+            BandStat('冷却', cooling, tone: BandTone.warn),
+            BandStat('禁用', disabled),
+            BandStat('无记录', noRecord, tone: BandTone.primary),
+          ],
+          description: '重置仅恢复健康，不清除用量',
+        ),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    describeError(_error!),
+                    style: TextStyle(color: context.tokens.danger),
+                  ),
+                ),
+                TextButton(onPressed: _load, child: const Text('重试')),
+              ],
+            ),
+          ),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+            child: states.isEmpty
+                ? _empty()
+                : Container(
+                    decoration: BoxDecoration(
+                      color: context.tokens.surface,
+                      border: Border.all(color: context.tokens.border),
+                      borderRadius: BorderRadius.circular(AppConst.radiusCard),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: SingleChildScrollView(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: _table(states),
+                      ),
+                    ),
+                  ),
           ),
         ),
-        Expanded(
-          child: states.isEmpty
-              ? const Center(child: Text('还没有运行态记录。结果上报后才会产生。'))
-              : SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: _table(states),
-                ),
-        ),
       ],
     );
   }
+
+  Widget _empty() => Container(
+    decoration: BoxDecoration(
+      color: context.tokens.surface,
+      border: Border.all(color: context.tokens.border),
+      borderRadius: BorderRadius.circular(AppConst.radiusCard),
+    ),
+    child: Center(
+      child: Text(
+        '暂无可展示的 Member。请先在模型组中配置上游。',
+        style: TextStyle(color: context.tokens.faint),
+      ),
+    ),
+  );
 
   Widget _table(List<RuntimeState> states) {
-    final scheme = Theme.of(context).colorScheme;
+    final t = context.tokens;
     return DataTable(
-      columnSpacing: 24,
+      headingRowColor: WidgetStatePropertyAll(t.bg),
+      columnSpacing: 22,
+      horizontalMargin: 16,
       columns: const [
-        DataColumn(label: Text('目标')),
+        DataColumn(label: Text('Group / Member')),
         DataColumn(label: Text('状态')),
+        DataColumn(label: Text('冷却截止')),
         DataColumn(label: Text('连续失败'), numeric: true),
-        DataColumn(label: Text('请求数'), numeric: true),
         DataColumn(label: Text('输入 tokens'), numeric: true),
         DataColumn(label: Text('输出 tokens'), numeric: true),
+        DataColumn(label: Text('缓存读取 tokens'), numeric: true),
+        DataColumn(label: Text('请求数'), numeric: true),
         DataColumn(label: Text('更新时间')),
-        DataColumn(label: Text('')),
+        DataColumn(label: Text('操作')),
       ],
-      rows: states.map((s) {
-        final remaining = s.remaining;
-        return DataRow(
-          cells: [
-            DataCell(Text(s.modelId,
-                style: const TextStyle(fontFamily: 'Consolas'))),
-            DataCell(s.cooling
-                ? Row(
+      rows: [
+        for (final state in states)
+          DataRow(
+            cells: [
+              DataCell(
+                SizedBox(
+                  width: 170,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(Icons.ac_unit, size: 16, color: scheme.error),
-                      const SizedBox(width: 4),
                       Text(
-                        remaining == null
-                            ? '冷却中'
-                            : '冷却中 剩余 ${_short(remaining)}',
-                        style: TextStyle(color: scheme.error),
+                        state.groupName,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, color: t.faint),
+                      ),
+                      Text(
+                        state.memberName,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: t.ink,
+                        ),
                       ),
                     ],
-                  )
-                : const Text('正常')),
-            DataCell(Text('${s.consecutiveFailures}')),
-            DataCell(Text('${s.usage.requestCount}')),
-            DataCell(Text('${s.usage.inputTokens}')),
-            DataCell(Text('${s.usage.outputTokens}')),
-            DataCell(Text(s.updatedAt == null ? '-' : _stamp(s.updatedAt!))),
-            DataCell(TextButton(
-              onPressed: () => _reset(s),
-              child: const Text('清除'),
-            )),
-          ],
-        );
-      }).toList(),
+                  ),
+                ),
+              ),
+              DataCell(_status(state)),
+              DataCell(
+                Text(
+                  state.coolingUntil == null
+                      ? '—'
+                      : _stamp(state.coolingUntil!),
+                ),
+              ),
+              DataCell(Text('${state.consecutiveFailures}')),
+              DataCell(Text('${state.usage.inputTokens}')),
+              DataCell(Text('${state.usage.outputTokens}')),
+              DataCell(Text('${state.usage.cacheReadTokens}')),
+              DataCell(Text('${state.usage.requestCount}')),
+              DataCell(
+                Text(state.updatedAt == null ? '—' : _stamp(state.updatedAt!)),
+              ),
+              DataCell(
+                _resetting.contains(state.memberId)
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : TextButton(
+                        onPressed: () => _reset(state),
+                        child: const Text('重置'),
+                      ),
+              ),
+            ],
+          ),
+      ],
     );
   }
 
-  static String _short(Duration d) {
-    if (d.inMinutes >= 1) return '${d.inMinutes}m${d.inSeconds % 60}s';
-    return '${d.inSeconds}s';
+  Widget _status(RuntimeState state) {
+    final t = context.tokens;
+    if (!state.enabled) {
+      return StatusPill(label: '禁用', color: t.dim, background: t.bg);
+    }
+    if (state.cooling) {
+      return StatusPill(
+        label: '冷却中',
+        color: t.warn,
+        background: t.warn.withValues(alpha: .12),
+      );
+    }
+    if (!state.hasRecord) {
+      return StatusPill(
+        label: '无记录',
+        color: t.primaryInk,
+        background: t.primarySoft,
+      );
+    }
+    return StatusPill(label: '正常', color: t.success, background: t.successSoft);
   }
 
-  static String _stamp(DateTime t) =>
-      '${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')} '
-      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:'
-      '${t.second.toString().padLeft(2, '0')}';
+  static String _stamp(DateTime value) {
+    final local = value.toLocal();
+    String two(int number) => number.toString().padLeft(2, '0');
+    return '${local.year}-${two(local.month)}-${two(local.day)} '
+        '${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
+  }
 }

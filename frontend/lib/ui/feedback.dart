@@ -8,12 +8,12 @@ import '../api_client.dart';
 /// describeError 把异常转成面向运维者的文案。
 /// 带 field 的校验错标出字段名，省去运维者在表单上逐项猜。
 String describeError(Object error) => switch (error) {
-      UnreachableException e => '${e.message}\n请确认服务已启动、地址可达。',
-      UnauthorizedException _ => '管理密钥无效，请到设置页更新。',
-      ValidationException e =>
-        e.field == null || e.field!.isEmpty ? e.message : '${e.field}：${e.message}',
-      _ => '$error',
-    };
+  UnreachableException e => '${e.message}\n请确认服务已启动、地址可达。',
+  UnauthorizedException _ => '管理密钥无效，请到设置页更新。',
+  ValidationException e =>
+    e.field == null || e.field!.isEmpty ? e.message : '${e.field}：${e.message}',
+  _ => '$error',
+};
 
 /// needsSettings 判断该错误是否应引导运维者去设置页。
 bool needsSettings(Object error) =>
@@ -45,8 +45,10 @@ class ErrorPanel extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    Icon(Icons.error_outline,
-                        color: Theme.of(context).colorScheme.error),
+                    Icon(
+                      Icons.error_outline,
+                      color: Theme.of(context).colorScheme.error,
+                    ),
                     const SizedBox(width: 8),
                     const Text('请求失败'),
                   ],
@@ -78,9 +80,9 @@ class ErrorPanel extends StatelessWidget {
 
 /// showError 用于提交类操作的失败提示（列表已有内容，不该整页替换）。
 void showError(BuildContext context, Object error) {
-  ScaffoldMessenger.of(context).showSnackBar(
-    SnackBar(content: Text(describeError(error))),
-  );
+  ScaffoldMessenger.of(
+    context,
+  ).showSnackBar(SnackBar(content: Text(describeError(error))));
 }
 
 void showInfo(BuildContext context, String message) {

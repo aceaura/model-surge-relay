@@ -2,14 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'api_client.dart';
-import 'pages/collections_page.dart';
+import 'pages/groups_page.dart';
 import 'pages/runtime_page.dart';
 import 'pages/settings_page.dart';
-import 'pages/user_models_page.dart';
 import 'settings_store.dart';
 import 'theme.dart';
 
-/// 应用版本号（侧栏展示；发版时与 pubspec version 同步）。
 const kAppVersion = '1.0.0';
 
 Future<void> main() async {
@@ -17,9 +15,9 @@ Future<void> main() async {
   await windowManager.ensureInitialized();
   await windowManager.waitUntilReadyToShow(
     const WindowOptions(
-      size: Size(1320, 820),
-      minimumSize: Size(1060, 680),
-      title: 'ModelSurge Relay 调度管理',
+      size: Size(1360, 860),
+      minimumSize: Size(1080, 700),
+      title: 'ModelSurge Relay 管理端',
       titleBarStyle: TitleBarStyle.normal,
     ),
     () async {
@@ -34,24 +32,21 @@ class AdminApp extends StatelessWidget {
   const AdminApp({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'ModelSurge Relay 调度管理',
-      debugShowCheckedModeBanner: false,
-      theme: buildAppTheme(),
-      darkTheme: buildAppDarkTheme(),
-      home: const AdminShell(),
-    );
-  }
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'ModelSurge Relay 管理端',
+    debugShowCheckedModeBanner: false,
+    theme: buildAppTheme(),
+    darkTheme: buildAppDarkTheme(),
+    home: const AdminShell(),
+  );
 }
 
-/// AdminShell 只做三件事：读本机配置、按配置构造客户端、把客户端注入各页。
-/// 配置不完整时渲染不可跳过的设置页，因此各页可以假定客户端已配置完整。
-/// 布局同峰神管理版：左侧边栏（品牌头 + 分组导航 + 连接状态），右侧内容区。
+/// 独立 Relay 三页外壳；连接变更后关闭旧 client 并强制重建页面。
 class AdminShell extends StatefulWidget {
-  const AdminShell({super.key, this.store});
+  const AdminShell({super.key, this.store, this.clientFactory});
 
   final SettingsStore? store;
+  final ApiClient Function(Settings settings)? clientFactory;
 
   @override
   State<AdminShell> createState() => _AdminShellState();
@@ -59,10 +54,9 @@ class AdminShell extends StatefulWidget {
 
 class _AdminShellState extends State<AdminShell> {
   late final SettingsStore _store = widget.store ?? SettingsStore();
-
   Settings? _settings;
   ApiClient? _client;
-  String _page = 'collections';
+  String _page = 'groups';
 
   @override
   void initState() {
@@ -79,16 +73,17 @@ class _AdminShellState extends State<AdminShell> {
     });
   }
 
-  ApiClient _clientFor(Settings s) =>
-      ApiClient(baseUrl: s.baseUrl, adminKey: s.adminKey);
+  ApiClient _clientFor(Settings settings) =>
+      widget.clientFactory?.call(settings) ??
+      ApiClient(baseUrl: settings.baseUrl, adminKey: settings.adminKey);
 
-  Future<void> _apply(Settings s) async {
-    await _store.save(s);
+  Future<void> _apply(Settings settings) async {
+    await _store.save(settings);
     if (!mounted) return;
     setState(() {
       _client?.close();
-      _settings = s;
-      _client = _clientFor(s);
+      _settings = settings;
+      _client = _clientFor(settings);
     });
   }
 
@@ -98,32 +93,6 @@ class _AdminShellState extends State<AdminShell> {
   void dispose() {
     _client?.close();
     super.dispose();
-  }
-
-  List<_NavGroup> get _groups {
-    final client = _client!;
-    return [
-      _NavGroup('调度', [
-        _NavItem('collections', Icons.layers_outlined, '集合',
-            () => CollectionsPage(client: client, onOpenSettings: _openSettings)),
-        _NavItem('models', Icons.badge_outlined, '模型名',
-            () => UserModelsPage(client: client, onOpenSettings: _openSettings)),
-        _NavItem('runtime', Icons.monitor_heart_outlined, '运行态',
-            () => RuntimePage(client: client, onOpenSettings: _openSettings)),
-      ]),
-      _NavGroup('系统', [
-        _NavItem(
-          'settings',
-          Icons.settings_outlined,
-          '连接设置',
-          () => SettingsPage(
-            initial: _settings ?? Settings.empty,
-            onSaved: _apply,
-            embedded: true,
-          ),
-        ),
-      ]),
-    ];
   }
 
   @override
@@ -137,24 +106,54 @@ class _AdminShellState extends State<AdminShell> {
         initial: settings,
         onSaved: _apply,
         dismissible: false,
+        clientFactory: widget.clientFactory,
       );
     }
 
-    final groups = _groups;
-    final all = [for (final g in groups) ...g.items];
-    final cur = all.firstWhere((i) => i.id == _page, orElse: () => all[0]);
-    // 内容区底色对齐 Upstream 端：亮模式纯白（干净底色），暗模式跟随 tokens
+    final client = _client!;
     final contentBg = Theme.of(context).brightness == Brightness.light
         ? Colors.white
         : context.tokens.bg;
+    final items = [
+      _NavItem('groups', Icons.layers_outlined, '模型组'),
+      _NavItem('runtime', Icons.monitor_heart_outlined, '运行态'),
+      _NavItem('settings', Icons.settings_outlined, '连接设置'),
+    ];
+    final current = items.firstWhere(
+      (item) => item.id == _page,
+      orElse: () => items.first,
+    );
     return Scaffold(
       body: Row(
         children: [
-          _sidebar(context.tokens, groups, cur.id, settings),
+          _sidebar(context.tokens, items, current.id, settings),
           Expanded(
             child: Container(
               color: contentBg,
-              child: SafeArea(child: cur.build()),
+              child: SafeArea(
+                child: KeyedSubtree(
+                  // 数据页随连接更换重建；设置页保留状态，让“连接成功”提示可见。
+                  key: current.id == 'settings'
+                      ? const ValueKey('settings')
+                      : ObjectKey(client),
+                  child: switch (current.id) {
+                    'runtime' => RuntimePage(
+                      client: client,
+                      onOpenSettings: _openSettings,
+                    ),
+                    'settings' => SettingsPage(
+                      initial: settings,
+                      onSaved: _apply,
+                      embedded: true,
+                      clientFactory: widget.clientFactory,
+                    ),
+                    _ => GroupsPage(
+                      client: client,
+                      onOpenSettings: _openSettings,
+                    ),
+                  },
+                ),
+              ),
             ),
           ),
         ],
@@ -164,48 +163,93 @@ class _AdminShellState extends State<AdminShell> {
 
   Widget _sidebar(
     AppTokens t,
-    List<_NavGroup> groups,
+    List<_NavItem> items,
     String currentId,
     Settings settings,
-  ) {
-    return Container(
-      width: 236,
-      decoration: BoxDecoration(
-        color: t.surface,
-        border: Border(right: BorderSide(color: t.border)),
-      ),
-      padding: const EdgeInsets.fromLTRB(14, 20, 14, 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 2, 10, 16),
+  ) => Container(
+    width: 236,
+    decoration: BoxDecoration(
+      color: t.surface,
+      border: Border(right: BorderSide(color: t.border)),
+    ),
+    padding: const EdgeInsets.fromLTRB(14, 20, 14, 14),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 2, 10, 22),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Image.asset(
+                  'assets/logo.png',
+                  width: 36,
+                  height: 36,
+                  fit: BoxFit.cover,
+                ),
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'ModelSurge Relay',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: t.ink,
+                      ),
+                    ),
+                    Text(
+                      '独立网关 v$kAppVersion',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11, color: t.faint),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        _sectionLabel('网关'),
+        for (final item in items.take(2))
+          _navItem(t, item, currentId == item.id),
+        _sectionLabel('系统'),
+        _navItem(t, items.last, currentId == items.last.id),
+        const Spacer(),
+        InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: _openSettings,
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            decoration: BoxDecoration(
+              color: t.bg,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: t.border),
+            ),
             child: Row(
               children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: Image.asset(
-                    'assets/logo.png',
-                    width: 36,
-                    height: 36,
-                  ),
-                ),
-                const SizedBox(width: 11),
+                Icon(Icons.dns_outlined, size: 16, color: t.faint),
+                const SizedBox(width: 9),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'ModelSurge Relay',
+                        settings.baseUrl,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
                           color: t.ink,
                         ),
                       ),
                       Text(
-                        '调度管理 v$kAppVersion',
+                        'key ${mask(settings.adminKey)}',
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 11, color: t.faint),
                       ),
@@ -215,143 +259,72 @@ class _AdminShellState extends State<AdminShell> {
               ],
             ),
           ),
-          Expanded(
-            child: ListView(
-              padding: EdgeInsets.zero,
-              children: [
-                for (final g in groups) ...[
-                  if (g.section.isNotEmpty) _SectionLabel(g.section),
-                  for (final it in g.items) _navItem(t, it, currentId == it.id),
-                  const SizedBox(height: 10),
-                ],
-              ],
-            ),
-          ),
-          // 底部连接状态卡：取代原 AppBar 的地址+密钥摘要，点击直达连接设置。
-          InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: _openSettings,
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: t.border),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.dns_outlined, size: 16, color: t.faint),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          settings.baseUrl,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: t.ink,
-                          ),
-                        ),
-                        Text(
-                          'key ${mask(settings.adminKey)}',
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 11, color: t.faint),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+        ),
+      ],
+    ),
+  );
 
-  Widget _navItem(AppTokens t, _NavItem item, bool on) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 1),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: () => setState(() => _page = item.id),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+  Widget _sectionLabel(String label) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+    child: Row(
+      children: [
+        Container(
+          width: 3,
+          height: 13,
           decoration: BoxDecoration(
-            color: on ? t.primarySoft : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Row(
-            children: [
-              Icon(item.icon, size: 17, color: on ? t.primaryInk : t.faint),
-              const SizedBox(width: 11),
-              Text(
-                item.label,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: on ? FontWeight.w600 : FontWeight.w500,
-                  color: on ? t.primaryInk : t.dim,
-                ),
-              ),
-            ],
+            color: context.tokens.primary,
+            borderRadius: BorderRadius.circular(2),
           ),
         ),
-      ),
-    );
-  }
-}
+        const SizedBox(width: 7),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 1.5,
+            color: context.tokens.ink,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(child: Container(height: 1, color: context.tokens.border)),
+      ],
+    ),
+  );
 
-class _NavGroup {
-  final String section;
-  final List<_NavItem> items;
-  const _NavGroup(this.section, this.items);
+  Widget _navItem(AppTokens t, _NavItem item, bool selected) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 1),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: () => setState(() => _page = item.id),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: selected ? t.primarySoft : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          children: [
+            Icon(item.icon, size: 17, color: selected ? t.primaryInk : t.faint),
+            const SizedBox(width: 11),
+            Text(
+              item.label,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                color: selected ? t.primaryInk : t.dim,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 class _NavItem {
+  const _NavItem(this.id, this.icon, this.label);
   final String id;
   final IconData icon;
   final String label;
-  final Widget Function() build;
-  const _NavItem(this.id, this.icon, this.label, this.build);
-}
-
-/// 侧栏节标题（峰神管理版同款）：主色指示条 + 加粗墨色 + 延伸分隔线。
-class _SectionLabel extends StatelessWidget {
-  final String text;
-  const _SectionLabel(this.text);
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.tokens;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 14, 12, 8),
-      child: Row(
-        children: [
-          Container(
-            width: 3,
-            height: 13,
-            decoration: BoxDecoration(
-              color: t.primary,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-          const SizedBox(width: 7),
-          Text(
-            text,
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 1.5,
-              color: t.ink,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(child: Container(height: 1, color: t.border)),
-        ],
-      ),
-    );
-  }
 }

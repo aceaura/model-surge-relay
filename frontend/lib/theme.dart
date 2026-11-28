@@ -114,8 +114,9 @@ ThemeData _build(AppTokens t, Brightness brightness) {
     colorScheme: scheme,
     scaffoldBackgroundColor: t.bg,
     textTheme: base.textTheme.apply(
-        fontFamily: AppConst.fontFamily,
-        fontFamilyFallback: AppConst.fontFallback),
+      fontFamily: AppConst.fontFamily,
+      fontFamilyFallback: AppConst.fontFallback,
+    ),
     extensions: [t],
     cardTheme: CardThemeData(
       color: t.surface,
@@ -166,10 +167,11 @@ ThemeData _build(AppTokens t, Brightness brightness) {
         // 显式钉字体族：按钮 textStyle 若缺 fontFamily，合并链上会丢掉
         // textTheme 的族设置回退 Roboto（中文 tofu）
         textStyle: const TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-            fontFamily: AppConst.fontFamily,
-            fontFamilyFallback: AppConst.fontFallback),
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          fontFamily: AppConst.fontFamily,
+          fontFamilyFallback: AppConst.fontFallback,
+        ),
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppConst.radiusCtrl),
@@ -180,10 +182,11 @@ ThemeData _build(AppTokens t, Brightness brightness) {
       style: OutlinedButton.styleFrom(
         foregroundColor: t.dim,
         textStyle: const TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-            fontFamily: AppConst.fontFamily,
-            fontFamilyFallback: AppConst.fontFallback),
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          fontFamily: AppConst.fontFamily,
+          fontFamilyFallback: AppConst.fontFallback,
+        ),
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
         side: BorderSide(color: t.border),
         shape: RoundedRectangleBorder(
@@ -219,14 +222,16 @@ ThemeData _build(AppTokens t, Brightness brightness) {
       behavior: SnackBarBehavior.floating,
       backgroundColor: isDark ? const Color(0xFF263040) : null,
       contentTextStyle: TextStyle(
-          color: isDark ? t.ink : null,
-          fontFamily: AppConst.fontFamily,
-          fontFamilyFallback: AppConst.fontFallback),
+        color: isDark ? t.ink : null,
+        fontFamily: AppConst.fontFamily,
+        fontFamilyFallback: AppConst.fontFallback,
+      ),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
     ),
     progressIndicatorTheme: ProgressIndicatorThemeData(
-      linearTrackColor:
-          isDark ? const Color(0xFF263040) : const Color(0xFFC9D0DD),
+      linearTrackColor: isDark
+          ? const Color(0xFF263040)
+          : const Color(0xFFC9D0DD),
     ),
   );
 }

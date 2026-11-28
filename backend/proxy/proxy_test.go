@@ -1,0 +1,189 @@
+package proxy
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/aceaura/model-surge-relay/backend/domain"
+	"github.com/aceaura/model-surge-relay/backend/protocol"
+)
+
+func testMember(serverURL string) domain.Member {
+	return domain.Member{ID: "member", Name: "member", Protocol: domain.OpenAIChat, BaseURL: serverURL, APIKey: "member-secret", NativeModel: "native", Headers: map[string]string{"X-Member": "yes", "Authorization": "blocked"}, Enabled: true}
+}
+
+func inbound(raw string) *http.Request {
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(raw))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer client-secret")
+	request.Header.Set("X-Api-Key", "client-secret")
+	request.Header.Set("X-Client", "kept")
+	request.Header.Set("Connection", "X-Hop")
+	request.Header.Set("X-Hop", "remove")
+	return request
+}
+
+func TestExecuteRewritesOnlyModelAndForwardsNativeResponse(t *testing.T) {
+	const responseBody = "{ \"id\" : \"ok\", \"usage\" : {\"prompt_tokens\":4,\"completion_tokens\":2,\"prompt_tokens_details\":{\"cached_tokens\":1}} }\n"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer member-secret" || r.Header.Get("X-Api-Key") != "" || r.Header.Get("X-Member") != "yes" || r.Header.Get("X-Client") != "kept" || r.Header.Get("X-Hop") != "" {
+			t.Errorf("upstream request headers/path = %s %v", r.URL.Path, r.Header)
+		}
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if string(body["model"]) != `"native"` || string(body["unknown"]) != `{"kept":1}` {
+			t.Errorf("upstream body = %v", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Native", "kept")
+		w.Header().Set("Connection", "X-Hop-Response")
+		w.Header().Set("X-Hop-Response", "secret")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, responseBody)
+	}))
+	defer upstream.Close()
+	recorder := httptest.NewRecorder()
+	result := (Attempt{Client: NewClient(time.Second), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), recorder, inbound(`{"model":"public","unknown":{"kept":1}}`), testMember(upstream.URL), []byte(`{"model":"public","unknown":{"kept":1}}`), false)
+	if result.Err != nil || !result.Committed || !result.Complete || result.Status != http.StatusCreated {
+		t.Fatalf("result = %+v", result)
+	}
+	if recorder.Body.String() != responseBody || recorder.Header().Get("X-Native") != "kept" || recorder.Header().Get("X-Hop-Response") != "" || recorder.Header().Get("Connection") != "" {
+		t.Fatalf("response = %q %v", recorder.Body.String(), recorder.Header())
+	}
+	if result.Usage.InputTokens != 4 || result.Usage.OutputTokens != 2 || result.Usage.CacheReadTokens != 1 {
+		t.Fatalf("usage = %+v", result.Usage)
+	}
+}
+
+func TestRetryableStatusDoesNotCommit(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "30")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, "private upstream error")
+	}))
+	defer upstream.Close()
+	recorder := httptest.NewRecorder()
+	result := (Attempt{Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), recorder, inbound(`{"model":"public"}`), testMember(upstream.URL), []byte(`{"model":"public"}`), false)
+	if result.Committed || result.Status != 429 || result.RetryAfter == nil || recorder.Body.Len() != 0 || recorder.Code != http.StatusOK {
+		t.Fatalf("retryable result = %+v, response = %d %q", result, recorder.Code, recorder.Body.String())
+	}
+}
+
+type streamWriter struct {
+	header http.Header
+	chunk  chan string
+	status int
+}
+
+func (w *streamWriter) Header() http.Header    { return w.header }
+func (w *streamWriter) WriteHeader(status int) { w.status = status }
+func (w *streamWriter) Write(p []byte) (int, error) {
+	w.chunk <- string(append([]byte(nil), p...))
+	return len(p), nil
+}
+func (w *streamWriter) Flush() {}
+
+func TestStreamingFlushesBeforeUpstreamFinishes(t *testing.T) {
+	firstSent := make(chan struct{})
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: first\n\n")
+		w.(http.Flusher).Flush()
+		close(firstSent)
+		<-release
+		_, _ = io.WriteString(w, "data: {\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\n")
+	}))
+	defer upstream.Close()
+	writer := &streamWriter{header: make(http.Header), chunk: make(chan string, 4)}
+	done := make(chan Result, 1)
+	go func() {
+		done <- (Attempt{Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), writer, inbound(`{"model":"public","stream":true}`), testMember(upstream.URL), []byte(`{"model":"public","stream":true}`), true)
+	}()
+	<-firstSent
+	select {
+	case chunk := <-writer.chunk:
+		if chunk != "data: first\n\n" {
+			t.Fatalf("first chunk = %q", chunk)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first chunk was buffered until upstream EOF")
+	}
+	close(release)
+	result := <-done
+	if !result.Complete || result.Usage.InputTokens != 1 {
+		t.Fatalf("stream result = %+v", result)
+	}
+}
+
+func TestCancellationReachesUpstream(t *testing.T) {
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		close(started)
+		<-r.Context().Done()
+		close(canceled)
+	}))
+	defer upstream.Close()
+	defer upstream.CloseClientConnections()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan Result, 1)
+	go func() {
+		done <- (Attempt{Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat)}).Execute(ctx, httptest.NewRecorder(), inbound(`{"model":"public"}`), testMember(upstream.URL), []byte(`{"model":"public"}`), false)
+	}()
+	<-started
+	cancel()
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream request was not canceled")
+	}
+	result := <-done
+	if result.Complete || result.Err == nil {
+		t.Fatalf("canceled result = %+v", result)
+	}
+}
+
+type failingWriter struct{ header http.Header }
+
+func (w failingWriter) Header() http.Header       { return w.header }
+func (w failingWriter) WriteHeader(int)           {}
+func (w failingWriter) Write([]byte) (int, error) { return 0, errors.New("closed") }
+
+func TestClientWriteFailureIsCommittedAndKeepsObservedUsage(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":3}}\n\n")
+	}))
+	defer upstream.Close()
+	result := (Attempt{Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), failingWriter{header: make(http.Header)}, inbound(`{"model":"public","stream":true}`), testMember(upstream.URL), []byte(`{"model":"public","stream":true}`), true)
+	if !result.Committed || result.Complete || result.Usage.InputTokens != 9 || result.Usage.OutputTokens != 3 {
+		t.Fatalf("write failure result = %+v", result)
+	}
+}
+
+func TestTransportFailureDoesNotCommit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	url := server.URL
+	server.Close()
+	var calls atomic.Int32
+	recorder := httptest.NewRecorder()
+	result := (Attempt{Client: NewClient(100 * time.Millisecond), Adapter: protocol.For(domain.OpenAIChat)}).Execute(context.Background(), recorder, inbound(`{"model":"public"}`), testMember(url), []byte(`{"model":"public"}`), false)
+	calls.Add(1)
+	if result.Err == nil || result.Committed || recorder.Body.Len() != 0 || calls.Load() != 1 {
+		t.Fatalf("transport result = %+v", result)
+	}
+}

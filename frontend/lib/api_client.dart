@@ -1,8 +1,4 @@
-/// 客户端与 relay backend 管理面的唯一 HTTP 出口。
-///
-/// 三类失败分开建模，让界面能给出可操作提示而不是通用文案：
-/// 服务不可达 / 管理密钥无效 / 服务端校验错误。
-/// 本文件不打印任何日志——管理密钥会出现在请求头上。
+/// Relay 管理面的唯一 HTTP 出口；不记录请求头、密钥或请求体。
 library;
 
 import 'dart:convert';
@@ -18,23 +14,28 @@ sealed class ApiException implements Exception {
   String toString() => message;
 }
 
-/// 服务不可达。携带所用地址，便于运维者核对配置。
 class UnreachableException extends ApiException {
   const UnreachableException(this.baseUrl, super.message);
   final String baseUrl;
 }
 
-/// 管理密钥无效。
 class UnauthorizedException extends ApiException {
   const UnauthorizedException() : super('管理密钥无效');
 }
 
-/// 服务端校验类错误。field 来自后端错误信封，用于把错误落到具体表单项。
 class ValidationException extends ApiException {
-  const ValidationException(this.code, super.message, this.status, {this.field});
+  const ValidationException(
+    this.code,
+    super.message,
+    this.status, {
+    this.field,
+    this.retryable = false,
+  });
+
   final String code;
   final int status;
   final String? field;
+  final bool retryable;
 }
 
 class ApiClient {
@@ -50,15 +51,15 @@ class ApiClient {
 
   static const _timeout = Duration(seconds: 15);
 
-  /// 两面同用 Bearer，区分靠密钥本身：填了调度密钥会被后端一路 401。
   Map<String, String> get _headers => {
-        'Authorization': 'Bearer $adminKey',
-        'Content-Type': 'application/json',
-      };
+    'Authorization': 'Bearer $adminKey',
+    'Content-Type': 'application/json',
+  };
 
   Uri _uri(String path) {
-    final root =
-        baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
+    final root = baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
     return Uri.parse('$root$path');
   }
 
@@ -68,9 +69,7 @@ class ApiClient {
     Map<String, dynamic>? body,
   }) async {
     final request = http.Request(method, _uri(path))..headers.addAll(_headers);
-    if (body != null) {
-      request.body = jsonEncode(body);
-    }
+    if (body != null) request.body = jsonEncode(body);
 
     http.Response response;
     try {
@@ -80,20 +79,16 @@ class ApiClient {
       throw UnreachableException(baseUrl, '无法连接服务：$baseUrl');
     }
 
-    if (response.statusCode == 401) {
-      throw const UnauthorizedException();
-    }
-    if (response.statusCode == 204) {
-      return const {};
-    }
+    if (response.statusCode == 401) throw const UnauthorizedException();
+    if (response.statusCode == 204) return const {};
     if (response.statusCode >= 200 && response.statusCode < 300) {
       if (response.body.isEmpty) return const {};
       return jsonDecode(response.body) as Map<String, dynamic>;
     }
-    throw _validationOf(response);
+    throw _errorOf(response);
   }
 
-  ValidationException _validationOf(http.Response response) {
+  ValidationException _errorOf(http.Response response) {
     try {
       final decoded = jsonDecode(response.body) as Map<String, dynamic>;
       final error = decoded['error'] as Map<String, dynamic>;
@@ -102,164 +97,94 @@ class ApiClient {
         error['message'] as String? ?? '请求失败',
         response.statusCode,
         field: error['field'] as String?,
+        retryable: error['retryable'] == true,
       );
     } catch (_) {
       return ValidationException(
         'unknown',
         '请求失败（HTTP ${response.statusCode}）',
         response.statusCode,
+        retryable: response.statusCode >= 500,
       );
     }
   }
 
-  /// _segment 编码单个路径段。model_id 形如 kimi-1/k3，含斜杠，
-  /// 必须逐段编码后再拼 `/`：整体编码会把斜杠变成 %2F，后端多段通配就匹配不到。
   static String _segment(String value) => Uri.encodeComponent(value);
 
-  static String _multiSegment(String value) =>
-      value.split('/').map(_segment).join('/');
-
-  // ---- Collection ----
-
-  Future<List<CollectionInfo>> listCollections() async {
-    final body = await _send('GET', '/admin/collections');
-    return (body['collections'] as List<dynamic>? ?? const [])
-        .map((e) => CollectionInfo.fromJson(e as Map<String, dynamic>))
-        .toList();
-  }
-
-  Future<CollectionInfo> createCollection({
-    required String name,
-    String note = '',
-  }) async {
-    final body = await _send('POST', '/admin/collections',
-        body: {'name': name, 'note': note});
-    return CollectionInfo.fromJson(body);
-  }
-
-  Future<void> updateCollectionNote(String name, String note) =>
-      _send('PUT', '/admin/collections/${_segment(name)}', body: {'note': note});
-
-  Future<void> deleteCollection(String name) =>
-      _send('DELETE', '/admin/collections/${_segment(name)}');
-
-  Future<Snapshot> getSnapshot(String name) async {
-    final body =
-        await _send('GET', '/admin/collections/${_segment(name)}/snapshot');
-    return Snapshot.fromJson(body);
-  }
-
-  // ---- Group ----
-
-  Future<List<Group>> listGroups(String collection) async {
-    final body =
-        await _send('GET', '/admin/collections/${_segment(collection)}/groups');
+  Future<List<Group>> listGroups() async {
+    final body = await _send('GET', '/admin/groups');
     return (body['groups'] as List<dynamic>? ?? const [])
         .map((e) => Group.fromJson(e as Map<String, dynamic>))
         .toList();
   }
 
-  Future<Group> createGroup(String collection, Group g) async {
+  Future<Group> createGroup(Group group) async {
     final body = await _send(
       'POST',
-      '/admin/collections/${_segment(collection)}/groups',
-      body: {
-        'name': g.name,
-        'type': g.type,
-        'position': g.position,
-        'config': ?g.config,
-      },
+      '/admin/groups',
+      body: group.toWriteJson(),
     );
     return Group.fromJson(body);
   }
 
-  Future<void> updateGroup(String collection, Group g) => _send(
-        'PUT',
-        '/admin/collections/${_segment(collection)}/groups/${_segment(g.name)}',
-        body: {
-          'type': g.type,
-          'position': g.position,
-          'config': ?g.config,
-        },
-      );
-
-  Future<void> deleteGroup(String collection, String group) => _send(
-        'DELETE',
-        '/admin/collections/${_segment(collection)}/groups/${_segment(group)}',
-      );
-
-  /// replaceMembers 是整组替换：提交的列表就是该组的全部成员与顺序。
-  Future<void> replaceMembers(
-    String collection,
-    String group,
-    List<String> modelIds,
-  ) =>
-      _send(
-        'PUT',
-        '/admin/collections/${_segment(collection)}/groups/${_segment(group)}/members',
-        body: {'members': modelIds},
-      );
-
-  // ---- 策略组合 ----
-
-  Future<Strategy> getStrategy(String collection) async {
-    final body =
-        await _send('GET', '/admin/collections/${_segment(collection)}/strategy');
-    return Strategy.fromJson(body);
+  Future<Group> getGroup(String id) async {
+    final body = await _send('GET', '/admin/groups/${_segment(id)}');
+    return Group.fromJson(body);
   }
 
-  Future<void> putStrategy(String collection, Strategy st) => _send(
-        'PUT',
-        '/admin/collections/${_segment(collection)}/strategy',
-        body: st.toJson(),
-      );
+  Future<Group> updateGroup(Group group) async {
+    final body = await _send(
+      'PUT',
+      '/admin/groups/${_segment(group.id)}',
+      body: group.toWriteJson(),
+    );
+    return Group.fromJson(body);
+  }
 
-  /// 试运行与真实调度共用同一个 compose 核：看到的序列就是上线后的序列。
-  Future<DryRunDecision> dryRunStrategy(
-    String collection, {
-    int estTokens = 0,
+  Future<void> deleteGroup(String id) =>
+      _send('DELETE', '/admin/groups/${_segment(id)}');
+
+  Future<List<Member>> listMembers(String groupId) async {
+    final body = await _send(
+      'GET',
+      '/admin/groups/${_segment(groupId)}/members',
+    );
+    return (body['members'] as List<dynamic>? ?? const [])
+        .map((e) => Member.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<List<Member>> replaceMembers(
+    String groupId,
+    List<MemberDraft> drafts,
+  ) async {
+    final body = await _send(
+      'PUT',
+      '/admin/groups/${_segment(groupId)}/members',
+      body: {
+        'members': [for (final draft in drafts) draft.toWriteJson()],
+      },
+    );
+    return (body['members'] as List<dynamic>? ?? const [])
+        .map((e) => Member.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<Selection> dryRun(
+    String groupId,
+    String protocol, {
     List<String> triedIds = const [],
   }) async {
     final body = await _send(
       'POST',
-      '/admin/collections/${_segment(collection)}/strategy/dry-run',
-      body: {'est_tokens': estTokens, 'tried_ids': triedIds},
+      '/admin/groups/${_segment(groupId)}/dry-run',
+      body: {
+        'protocol': protocol,
+        if (triedIds.isNotEmpty) 'tried_ids': triedIds,
+      },
     );
-    final decision = body['decision'] as Map<String, dynamic>? ?? const {};
-    return DryRunDecision.fromJson(decision);
+    return Selection.fromJson(body);
   }
-
-  // ---- user model ----
-
-  Future<List<UserModel>> listUserModels() async {
-    final body = await _send('GET', '/admin/user-models');
-    return (body['user_models'] as List<dynamic>? ?? const [])
-        .map((e) => UserModel.fromJson(e as Map<String, dynamic>))
-        .toList();
-  }
-
-  Future<UserModel> getUserModel(String name) async {
-    final body = await _send('GET', '/admin/user-models/${_segment(name)}');
-    return UserModel.fromJson(body);
-  }
-
-  Future<UserModel> createUserModel(UserModel m, String clientKey) async {
-    final body = await _send('POST', '/admin/user-models',
-        body: {...m.toJson(), 'client_key': clientKey});
-    return UserModel.fromJson(body);
-  }
-
-  /// 后端 Update 是全量覆盖：clientKey 传什么就存什么，空串会让鉴权失败。
-  Future<UserModel> updateUserModel(UserModel m, String clientKey) async {
-    final body = await _send('PUT', '/admin/user-models/${_segment(m.name)}',
-        body: {...m.toJson(), 'client_key': clientKey});
-    return UserModel.fromJson(body);
-  }
-
-  Future<void> deleteUserModel(String name) =>
-      _send('DELETE', '/admin/user-models/${_segment(name)}');
-
-  // ---- 运行态 ----
 
   Future<List<RuntimeState>> listRuntime() async {
     final body = await _send('GET', '/admin/runtime');
@@ -268,8 +193,8 @@ class ApiClient {
         .toList();
   }
 
-  Future<void> resetRuntime(String modelId) =>
-      _send('DELETE', '/admin/runtime/${_multiSegment(modelId)}');
+  Future<void> resetRuntime(String memberId) =>
+      _send('DELETE', '/admin/runtime/${_segment(memberId)}');
 
   void close() => _http.close();
 }

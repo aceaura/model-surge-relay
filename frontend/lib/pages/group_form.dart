@@ -1,106 +1,116 @@
 import 'package:flutter/material.dart';
 
 import '../models.dart';
-import '../ui/json_field.dart';
 
-/// showGroupForm 返回待提交的 Group，取消则返回 null。
-Future<Group?> showGroupForm(
-  BuildContext context, {
-  required String collection,
-  required int position,
-  Group? initial,
-}) =>
+Future<Group?> showGroupForm(BuildContext context, {Group? initial}) =>
     showDialog<Group>(
       context: context,
-      builder: (_) => _GroupForm(
-        collection: collection,
-        position: position,
-        initial: initial,
-      ),
+      builder: (_) => GroupForm(initial: initial),
     );
 
-class _GroupForm extends StatefulWidget {
-  const _GroupForm({
-    required this.collection,
-    required this.position,
-    this.initial,
-  });
-
-  final String collection;
-  final int position;
+class GroupForm extends StatefulWidget {
+  const GroupForm({super.key, this.initial});
   final Group? initial;
 
   @override
-  State<_GroupForm> createState() => _GroupFormState();
+  State<GroupForm> createState() => _GroupFormState();
 }
 
-class _GroupFormState extends State<_GroupForm> {
-  late final TextEditingController _name =
-      TextEditingController(text: widget.initial?.name ?? '');
-  late final TextEditingController _type =
-      TextEditingController(text: widget.initial?.type ?? '');
-  late final TextEditingController _config =
-      TextEditingController(text: prettyJson(widget.initial?.config));
-
-  bool _configValid = true;
+class _GroupFormState extends State<GroupForm> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _name = TextEditingController(
+    text: widget.initial?.name ?? '',
+  );
+  late final TextEditingController _note = TextEditingController(
+    text: widget.initial?.note ?? '',
+  );
+  late bool _enabled = widget.initial?.enabled ?? true;
 
   @override
   void dispose() {
     _name.dispose();
-    _type.dispose();
-    _config.dispose();
+    _note.dispose();
     super.dispose();
   }
 
   void _submit() {
-    final (config, error) = parseJsonObject(_config.text);
-    if (error != null) return;
-    Navigator.of(context).pop(Group(
-      collection: widget.collection,
-      name: _name.text.trim(),
-      type: _type.text.trim(),
-      position: widget.position,
-      config: config,
-      members: widget.initial?.members ?? const [],
-    ));
+    if (!_formKey.currentState!.validate()) return;
+    Navigator.of(context).pop(
+      Group(
+        id: widget.initial?.id ?? '',
+        name: _name.text.trim(),
+        note: _note.text.trim(),
+        enabled: _enabled,
+        createdAt: widget.initial?.createdAt,
+        updatedAt: widget.initial?.updatedAt,
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final editing = widget.initial != null;
     return AlertDialog(
-      title: Text(editing ? '编辑组 ${widget.initial!.name}' : '新建组'),
+      title: Text(editing ? '编辑模型组' : '新建模型组'),
       content: SizedBox(
-        width: 520,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: _name,
-                enabled: !editing,
-                decoration: const InputDecoration(
-                  labelText: '名称',
-                  border: OutlineInputBorder(),
+        width: 500,
+        child: Form(
+          key: _formKey,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextFormField(
+                  key: const Key('group-name-field'),
+                  controller: _name,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    labelText: '公开模型名',
+                    hintText: '例如 gpt-4o-pool',
+                    helperText: '客户端通过此名称调用；仅允许字母、数字、点、下划线和连字符',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (value) {
+                    final name = value?.trim() ?? '';
+                    if (name.isEmpty) return '公开模型名不能为空';
+                    if (!RegExp(r'^[A-Za-z0-9._-]+$').hasMatch(name)) {
+                      return '名称包含不支持的字符';
+                    }
+                    return null;
+                  },
                 ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _type,
-                decoration: const InputDecoration(
-                  labelText: '类型',
-                  helperText: '自由文本，由策略脚本按业务语义读取，服务端不解释',
-                  border: OutlineInputBorder(),
+                if (editing) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    '改名会影响仍在使用旧公开模型名的客户端。',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 16),
+                TextFormField(
+                  key: const Key('group-note-field'),
+                  controller: _note,
+                  minLines: 2,
+                  maxLines: 4,
+                  decoration: const InputDecoration(
+                    labelText: '备注（可空）',
+                    border: OutlineInputBorder(),
+                    alignLabelWithHint: true,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              JsonField(
-                label: '组配置（可留空）',
-                helper: '策略脚本可从 group.config 读取，服务端同样不解释其含义',
-                controller: _config,
-                onValidityChanged: (ok) => setState(() => _configValid = ok),
-              ),
-            ],
+                SwitchListTile(
+                  value: _enabled,
+                  onChanged: (value) => setState(() => _enabled = value),
+                  title: const Text('启用模型组'),
+                  subtitle: const Text('禁用后数据面会拒绝此公开模型名的请求'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -109,10 +119,7 @@ class _GroupFormState extends State<_GroupForm> {
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('取消'),
         ),
-        FilledButton(
-          onPressed: _configValid ? _submit : null,
-          child: const Text('保存'),
-        ),
+        FilledButton(onPressed: _submit, child: const Text('保存')),
       ],
     );
   }

@@ -1,20 +1,22 @@
-/// backend JSON 与界面之间的数据类。
-///
-/// 缺省字段一律解为 null 而非空值：Group.config 缺省与 config={} 在服务端
-/// 是两种语义，替换成空 Map 就是一次静默改写。
+/// Relay 管理 API 的 JSON 模型。Member 读模型 deliberately 不含 API Key。
 library;
 
-/// 协议取值，对齐 model-surge-upstream 命名。
-const protocols = <String>[
-  'anthropic',
-  'chat_completions',
-  'responses',
-  'gemini',
-];
+const protocols = <String>['openai_chat', 'openai_responses', 'anthropic'];
 
-/// 候选阶段取值，与 relayv1 契约字面量一致：未触发超长只有 standard；
-/// 触发后先 compact（压缩组托管）再 resume（回落原链继续）。
-const phases = <String>['standard', 'compact', 'resume'];
+String protocolLabel(String protocol) => switch (protocol) {
+  'openai_chat' => 'OpenAI Chat Completions',
+  'openai_responses' => 'OpenAI Responses',
+  'anthropic' => 'Anthropic Messages',
+  _ => protocol,
+};
+
+String exclusionReasonLabel(String reason) => switch (reason) {
+  'disabled' => '成员已禁用',
+  'protocol_mismatch' => '协议不匹配',
+  'cooling' => '成员冷却中',
+  'already_tried' => '本次已尝试',
+  _ => reason,
+};
 
 DateTime? _time(Object? raw) {
   if (raw is! String || raw.isEmpty) return null;
@@ -22,329 +24,247 @@ DateTime? _time(Object? raw) {
 }
 
 int _int(Object? raw) => raw is num ? raw.toInt() : 0;
-
 String _str(Object? raw) => raw is String ? raw : '';
+bool _bool(Object? raw) => raw == true;
 
-class CollectionInfo {
-  const CollectionInfo({
+Map<String, String> _headers(Object? raw) {
+  if (raw is! Map) return const {};
+  return {
+    for (final entry in raw.entries)
+      if (entry.key is String && entry.value is String)
+        entry.key as String: entry.value as String,
+  };
+}
+
+class Group {
+  const Group({
+    required this.id,
     required this.name,
-    required this.note,
+    this.note = '',
+    this.enabled = true,
     this.createdAt,
     this.updatedAt,
   });
 
+  final String id;
   final String name;
   final String note;
+  final bool enabled;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
-  factory CollectionInfo.fromJson(Map<String, dynamic> json) => CollectionInfo(
-        name: _str(json['name']),
-        note: _str(json['note']),
-        createdAt: _time(json['created_at']),
-        updatedAt: _time(json['updated_at']),
-      );
-}
-
-/// Group 的 type 是服务端也不解释的自由文本，config 同理保留原样。
-class Group {
-  const Group({
-    required this.collection,
-    required this.name,
-    required this.type,
-    required this.position,
-    this.config,
-    this.members = const [],
-  });
-
-  final String collection;
-  final String name;
-  final String type;
-  final int position;
-  final Map<String, dynamic>? config;
-  final List<String> members;
-
   factory Group.fromJson(Map<String, dynamic> json) => Group(
-        collection: _str(json['collection']),
-        name: _str(json['name']),
-        type: _str(json['type']),
-        position: _int(json['position']),
-        config: json['config'] is Map<String, dynamic>
-            ? json['config'] as Map<String, dynamic>
-            : null,
-        members: (json['members'] as List<dynamic>? ?? const []).cast<String>(),
-      );
+    id: _str(json['id']),
+    name: _str(json['name']),
+    note: _str(json['note']),
+    enabled: _bool(json['enabled']),
+    createdAt: _time(json['created_at']),
+    updatedAt: _time(json['updated_at']),
+  );
 
-  Group copyWith({int? position, String? type, Map<String, dynamic>? config}) =>
-      Group(
-        collection: collection,
-        name: name,
-        type: type ?? this.type,
-        position: position ?? this.position,
-        config: config ?? this.config,
-        members: members,
-      );
+  Map<String, dynamic> toWriteJson() => {
+    'name': name,
+    'note': note,
+    'enabled': enabled,
+  };
+
+  Group copyWith({String? name, String? note, bool? enabled}) => Group(
+    id: id,
+    name: name ?? this.name,
+    note: note ?? this.note,
+    enabled: enabled ?? this.enabled,
+    createdAt: createdAt,
+    updatedAt: updatedAt,
+  );
 }
 
-/// Member 是成员引用叠加 upstream 目录属性的结果。
-/// known 为假表示该引用在目录中已消失——那是配置错误，与 enabled=false
-/// 的"上游临时禁用"是两回事，界面需分别呈现。
 class Member {
   const Member({
-    required this.modelId,
-    required this.account,
-    required this.providerId,
+    required this.id,
+    required this.groupId,
+    required this.name,
     required this.protocol,
+    required this.baseUrl,
+    required this.apiKeyConfigured,
     required this.nativeModel,
-    required this.contextWindow,
-    required this.position,
-    required this.enabled,
-    required this.known,
+    this.headers = const {},
+    this.enabled = true,
+    this.position = 0,
+    this.createdAt,
+    this.updatedAt,
   });
 
-  final String modelId;
-  final String account;
-  final String providerId;
+  final String id;
+  final String groupId;
+  final String name;
   final String protocol;
+  final String baseUrl;
+  final bool apiKeyConfigured;
   final String nativeModel;
-  final int contextWindow;
-  final int position;
+  final Map<String, String> headers;
   final bool enabled;
-  final bool known;
+  final int position;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
 
   factory Member.fromJson(Map<String, dynamic> json) => Member(
-        modelId: _str(json['model_id']),
-        account: _str(json['account']),
-        providerId: _str(json['provider_id']),
-        protocol: _str(json['protocol']),
-        nativeModel: _str(json['native_model']),
-        contextWindow: _int(json['context_window']),
-        position: _int(json['position']),
-        enabled: json['enabled'] == true,
-        known: json['known'] == true,
-      );
+    id: _str(json['id']),
+    groupId: _str(json['group_id']),
+    name: _str(json['name']),
+    protocol: _str(json['protocol']),
+    baseUrl: _str(json['base_url']),
+    apiKeyConfigured: _bool(json['api_key_configured']),
+    nativeModel: _str(json['native_model']),
+    headers: _headers(json['headers']),
+    enabled: _bool(json['enabled']),
+    position: _int(json['position']),
+    createdAt: _time(json['created_at']),
+    updatedAt: _time(json['updated_at']),
+  );
 }
 
-class GroupSnapshot {
-  const GroupSnapshot({
+int _draftSeed = 0;
+
+/// 本地整组草稿。apiKeyTouched=false 且已有 id 时序列化会缺省 api_key，
+/// 服务端据此保留密钥；显式空串配合 touched=true 表示清除。
+class MemberDraft {
+  MemberDraft({
+    this.id = '',
+    this.groupId = '',
     required this.name,
-    required this.type,
-    required this.position,
-    this.config,
-    this.members = const [],
-  });
+    required this.protocol,
+    required this.baseUrl,
+    required this.nativeModel,
+    this.headers = const {},
+    this.enabled = true,
+    this.apiKey,
+    this.apiKeyTouched = false,
+    String? localKey,
+  }) : localKey = localKey ?? (id.isNotEmpty ? id : 'draft-${_draftSeed++}');
 
+  final String id;
+  final String groupId;
   final String name;
-  final String type;
-  final int position;
-  final Map<String, dynamic>? config;
-  final List<Member> members;
-
-  factory GroupSnapshot.fromJson(Map<String, dynamic> json) => GroupSnapshot(
-        name: _str(json['name']),
-        type: _str(json['type']),
-        position: _int(json['position']),
-        config: json['config'] is Map<String, dynamic>
-            ? json['config'] as Map<String, dynamic>
-            : null,
-        members: (json['members'] as List<dynamic>? ?? const [])
-            .map((e) => Member.fromJson(e as Map<String, dynamic>))
-            .toList(),
-      );
-}
-
-class Snapshot {
-  const Snapshot({required this.name, this.groups = const []});
-
-  final String name;
-  final List<GroupSnapshot> groups;
-
-  factory Snapshot.fromJson(Map<String, dynamic> json) => Snapshot(
-        name: _str(json['name']),
-        groups: (json['groups'] as List<dynamic>? ?? const [])
-            .map((e) => GroupSnapshot.fromJson(e as Map<String, dynamic>))
-            .toList(),
-      );
-}
-
-/// Strategy 是挂在 Collection 上的策略组合：优先级链 + 超长压缩托管。
-/// 两组字段缺省都按服务端 omitempty 语义解：空链表示"按组顺序"，
-/// overflow.enabled=false 表示托管关闭。
-class Strategy {
-  const Strategy({
-    this.priorityChain = const [],
-    this.overflow = const OverflowConfig(),
-  });
-
-  final List<String> priorityChain;
-  final OverflowConfig overflow;
-
-  factory Strategy.fromJson(Map<String, dynamic> json) => Strategy(
-        priorityChain:
-            (json['priority_chain'] as List<dynamic>? ?? const []).cast<String>(),
-        overflow: json['overflow'] is Map<String, dynamic>
-            ? OverflowConfig.fromJson(json['overflow'] as Map<String, dynamic>)
-            : const OverflowConfig(),
-      );
-
-  Map<String, dynamic> toJson() => {
-        'priority_chain': priorityChain,
-        'overflow': overflow.toJson(),
-      };
-}
-
-class OverflowConfig {
-  const OverflowConfig({
-    this.enabled = false,
-    this.thresholdTokens = 0,
-    this.compactGroups = const [],
-  });
-
+  final String protocol;
+  final String baseUrl;
+  final String nativeModel;
+  final Map<String, String> headers;
   final bool enabled;
-  final int thresholdTokens;
-  final List<String> compactGroups;
+  final String? apiKey;
+  final bool apiKeyTouched;
+  final String localKey;
 
-  factory OverflowConfig.fromJson(Map<String, dynamic> json) => OverflowConfig(
-        enabled: json['enabled'] == true,
-        thresholdTokens: _int(json['threshold_tokens']),
-        compactGroups:
-            (json['compact_groups'] as List<dynamic>? ?? const []).cast<String>(),
-      );
+  factory MemberDraft.fromMember(Member member) => MemberDraft(
+    id: member.id,
+    groupId: member.groupId,
+    name: member.name,
+    protocol: member.protocol,
+    baseUrl: member.baseUrl,
+    nativeModel: member.nativeModel,
+    headers: member.headers,
+    enabled: member.enabled,
+    localKey: member.id,
+  );
 
-  Map<String, dynamic> toJson() => {
-        'enabled': enabled,
-        'threshold_tokens': thresholdTokens,
-        'compact_groups': compactGroups,
-      };
+  factory MemberDraft.blank() => MemberDraft(
+    name: '',
+    protocol: protocols.first,
+    baseUrl: '',
+    nativeModel: '',
+  );
 
-  OverflowConfig copyWith({
+  MemberDraft copyWith({
+    String? name,
+    String? protocol,
+    String? baseUrl,
+    String? nativeModel,
+    Map<String, String>? headers,
     bool? enabled,
-    int? thresholdTokens,
-    List<String>? compactGroups,
-  }) =>
-      OverflowConfig(
-        enabled: enabled ?? this.enabled,
-        thresholdTokens: thresholdTokens ?? this.thresholdTokens,
-        compactGroups: compactGroups ?? this.compactGroups,
-      );
+    String? apiKey,
+    bool? apiKeyTouched,
+  }) => MemberDraft(
+    id: id,
+    groupId: groupId,
+    name: name ?? this.name,
+    protocol: protocol ?? this.protocol,
+    baseUrl: baseUrl ?? this.baseUrl,
+    nativeModel: nativeModel ?? this.nativeModel,
+    headers: headers ?? this.headers,
+    enabled: enabled ?? this.enabled,
+    apiKey: apiKey ?? this.apiKey,
+    apiKeyTouched: apiKeyTouched ?? this.apiKeyTouched,
+    localKey: localKey,
+  );
+
+  Map<String, dynamic> toWriteJson() => {
+    if (id.isNotEmpty) 'id': id,
+    'name': name,
+    'protocol': protocol,
+    'base_url': baseUrl,
+    if (apiKeyTouched || (id.isEmpty && apiKey != null))
+      'api_key': apiKey ?? '',
+    'native_model': nativeModel,
+    'headers': headers,
+    'enabled': enabled,
+  };
 }
 
-class PhasedCandidate {
-  const PhasedCandidate({required this.modelId, required this.phase});
+class Candidate {
+  const Candidate({
+    required this.id,
+    required this.name,
+    required this.protocol,
+    required this.nativeModel,
+    required this.position,
+  });
 
-  final String modelId;
-  final String phase;
+  final String id;
+  final String name;
+  final String protocol;
+  final String nativeModel;
+  final int position;
 
-  factory PhasedCandidate.fromJson(Map<String, dynamic> json) =>
-      PhasedCandidate(
-        modelId: _str(json['model_id']),
-        phase: _str(json['phase']),
-      );
+  factory Candidate.fromJson(Map<String, dynamic> json) => Candidate(
+    id: _str(json['id']),
+    name: _str(json['name']),
+    protocol: _str(json['protocol']),
+    nativeModel: _str(json['native_model']),
+    position: _int(json['position']),
+  );
 }
 
-class GroupSkip {
-  const GroupSkip({required this.group, required this.reason, this.detail = ''});
-
-  final String group;
-  final String reason;
-  final String detail;
-
-  factory GroupSkip.fromJson(Map<String, dynamic> json) => GroupSkip(
-        group: _str(json['group']),
-        reason: _str(json['reason']),
-        detail: _str(json['detail']),
-      );
-}
-
-class MemberSkip {
-  const MemberSkip({
-    required this.modelId,
-    required this.group,
+class ExcludedMember {
+  const ExcludedMember({
+    required this.memberId,
+    required this.name,
     required this.reason,
   });
 
-  final String modelId;
-  final String group;
+  final String memberId;
+  final String name;
   final String reason;
 
-  factory MemberSkip.fromJson(Map<String, dynamic> json) => MemberSkip(
-        modelId: _str(json['model_id']),
-        group: _str(json['group']),
-        reason: _str(json['reason']),
-      );
+  factory ExcludedMember.fromJson(Map<String, dynamic> json) => ExcludedMember(
+    memberId: _str(json['member_id']),
+    name: _str(json['name']),
+    reason: _str(json['reason']),
+  );
 }
 
-/// DryRunDecision 是集合策略试运行的结果：与真实调度同一个 compose 核，
-/// 看到的序列就是上线后的序列。
-class DryRunDecision {
-  const DryRunDecision({
-    required this.collection,
-    this.candidates = const [],
-    this.groupSkips = const [],
-    this.skipped = const [],
-  });
+class Selection {
+  const Selection({this.candidates = const [], this.excluded = const []});
 
-  final String collection;
-  final List<PhasedCandidate> candidates;
-  final List<GroupSkip> groupSkips;
-  final List<MemberSkip> skipped;
+  final List<Candidate> candidates;
+  final List<ExcludedMember> excluded;
 
-  factory DryRunDecision.fromJson(Map<String, dynamic> json) =>
-      DryRunDecision(
-        collection: _str(json['collection']),
-        candidates: (json['candidates'] as List<dynamic>? ?? const [])
-            .map((e) => PhasedCandidate.fromJson(e as Map<String, dynamic>))
-            .toList(),
-        groupSkips: (json['group_skips'] as List<dynamic>? ?? const [])
-            .map((e) => GroupSkip.fromJson(e as Map<String, dynamic>))
-            .toList(),
-        skipped: (json['skipped'] as List<dynamic>? ?? const [])
-            .map((e) => MemberSkip.fromJson(e as Map<String, dynamic>))
-            .toList(),
-      );
-}
-
-/// UserModel 刻意没有密钥字段：服务端从不返回它，客户端也就无从持有。
-/// 密钥只作为写入方法的独立参数存在。
-class UserModel {
-  const UserModel({
-    required this.name,
-    required this.collection,
-    required this.protocol,
-    required this.enabled,
-    this.note = '',
-    this.createdAt,
-    this.updatedAt,
-  });
-
-  final String name;
-  final String collection;
-  final String protocol;
-  final bool enabled;
-  final String note;
-  final DateTime? createdAt;
-  final DateTime? updatedAt;
-
-  factory UserModel.fromJson(Map<String, dynamic> json) => UserModel(
-        name: _str(json['name']),
-        collection: _str(json['collection']),
-        protocol: _str(json['protocol']),
-        enabled: json['enabled'] == true,
-        note: _str(json['note']),
-        createdAt: _time(json['created_at']),
-        updatedAt: _time(json['updated_at']),
-      );
-
-  Map<String, dynamic> toJson() => {
-        'name': name,
-        'collection': collection,
-        'protocol': protocol,
-        'enabled': enabled,
-      };
-
-  @override
-  String toString() => 'UserModel($name -> $collection, '
-      'protocol=$protocol, enabled=$enabled)';
+  factory Selection.fromJson(Map<String, dynamic> json) => Selection(
+    candidates: (json['candidates'] as List<dynamic>? ?? const [])
+        .map((e) => Candidate.fromJson(e as Map<String, dynamic>))
+        .toList(),
+    excluded: (json['excluded'] as List<dynamic>? ?? const [])
+        .map((e) => ExcludedMember.fromJson(e as Map<String, dynamic>))
+        .toList(),
+  );
 }
 
 class Usage {
@@ -361,24 +281,21 @@ class Usage {
   final int requestCount;
 
   factory Usage.fromJson(Map<String, dynamic> json) => Usage(
-        inputTokens: _int(json['input_tokens']),
-        outputTokens: _int(json['output_tokens']),
-        cacheReadTokens: _int(json['cache_read_tokens']),
-        requestCount: _int(json['request_count']),
-      );
-
-  Map<String, dynamic> toJson() => {
-        'input_tokens': inputTokens,
-        'output_tokens': outputTokens,
-        'cache_read_tokens': cacheReadTokens,
-        'request_count': requestCount,
-      };
+    inputTokens: _int(json['input_tokens']),
+    outputTokens: _int(json['output_tokens']),
+    cacheReadTokens: _int(json['cache_read_tokens']),
+    requestCount: _int(json['request_count']),
+  );
 }
 
-/// coolingUntil 为 null 表示未冷却：服务端标了 omitzero，零值不出现在 JSON 里。
 class RuntimeState {
   const RuntimeState({
-    required this.modelId,
+    required this.memberId,
+    required this.memberName,
+    required this.groupId,
+    required this.groupName,
+    required this.enabled,
+    required this.hasRecord,
     required this.cooling,
     this.coolingUntil,
     this.consecutiveFailures = 0,
@@ -386,7 +303,12 @@ class RuntimeState {
     this.updatedAt,
   });
 
-  final String modelId;
+  final String memberId;
+  final String memberName;
+  final String groupId;
+  final String groupName;
+  final bool enabled;
+  final bool hasRecord;
   final bool cooling;
   final DateTime? coolingUntil;
   final int consecutiveFailures;
@@ -394,22 +316,18 @@ class RuntimeState {
   final DateTime? updatedAt;
 
   factory RuntimeState.fromJson(Map<String, dynamic> json) => RuntimeState(
-        modelId: _str(json['model_id']),
-        cooling: json['cooling'] == true,
-        coolingUntil: _time(json['cooling_until']),
-        consecutiveFailures: _int(json['consecutive_failures']),
-        usage: json['usage'] is Map<String, dynamic>
-            ? Usage.fromJson(json['usage'] as Map<String, dynamic>)
-            : const Usage(),
-        updatedAt: _time(json['updated_at']),
-      );
-
-  /// remaining 是剩余冷却时长，仅供展示；判断冷却与否始终以服务端的
-  /// cooling 字段为准，本机时钟不参与决策。
-  Duration? get remaining {
-    final until = coolingUntil;
-    if (!cooling || until == null) return null;
-    final left = until.difference(DateTime.now());
-    return left.isNegative ? Duration.zero : left;
-  }
+    memberId: _str(json['member_id']),
+    memberName: _str(json['member_name']),
+    groupId: _str(json['group_id']),
+    groupName: _str(json['group_name']),
+    enabled: _bool(json['enabled']),
+    hasRecord: _bool(json['has_record']),
+    cooling: _bool(json['cooling']),
+    coolingUntil: _time(json['cooling_until']),
+    consecutiveFailures: _int(json['consecutive_failures']),
+    usage: json['usage'] is Map<String, dynamic>
+        ? Usage.fromJson(json['usage'] as Map<String, dynamic>)
+        : const Usage(),
+    updatedAt: _time(json['updated_at']),
+  );
 }

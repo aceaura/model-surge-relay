@@ -1,0 +1,409 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/aceaura/model-surge-relay/backend/domain"
+	"github.com/aceaura/model-surge-relay/backend/proxy"
+	"github.com/aceaura/model-surge-relay/backend/runtime"
+	"github.com/aceaura/model-surge-relay/backend/store"
+)
+
+type fixture struct {
+	store   *store.Store
+	runtime *runtime.Manager
+	handler http.Handler
+}
+
+func newFixture(t *testing.T, threshold int) *fixture {
+	t.Helper()
+	st, err := store.Open(context.Background(), ":memory:", "DELETE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	states := runtime.New(st, threshold, time.Minute)
+	server := &Server{Store: st, Runtime: states, Client: proxy.NewClient(2 * time.Second), GatewayKey: "gateway-secret"}
+	return &fixture{store: st, runtime: states, handler: server.Handler()}
+}
+
+func (f *fixture) group(t *testing.T, inputs ...domain.MemberInput) (domain.Group, []domain.Member) {
+	t.Helper()
+	group, err := f.store.CreateGroup(context.Background(), "public", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := f.store.ReplaceMembers(context.Background(), group.ID, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return group, members
+}
+
+func draft(name, baseURL string, protocol domain.Protocol) domain.MemberInput {
+	return domain.MemberInput{Name: name, BaseURL: baseURL, Protocol: protocol, APIKey: stringPointer("member-secret"), NativeModel: "native-" + name, Headers: map[string]string{}, Enabled: true}
+}
+
+func stringPointer(value string) *string { return &value }
+
+func (f *fixture) call(t *testing.T, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer gateway-secret")
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	f.handler.ServeHTTP(recorder, request)
+	return recorder
+}
+
+func nativeResponse(protocol domain.Protocol) string {
+	switch protocol {
+	case domain.OpenAIChat:
+		return "{ \"id\":\"chat\", \"usage\":{\"prompt_tokens\":11,\"completion_tokens\":5,\"prompt_tokens_details\":{\"cached_tokens\":2}} }\n"
+	case domain.OpenAIResponses:
+		return `{"id":"responses","usage":{"input_tokens":12,"output_tokens":6,"input_tokens_details":{"cached_tokens":3}}}`
+	default:
+		return `{"id":"messages","usage":{"input_tokens":13,"output_tokens":7,"cache_read_input_tokens":4}}`
+	}
+}
+
+func expectedUsage(protocol domain.Protocol) domain.Usage {
+	switch protocol {
+	case domain.OpenAIChat:
+		return domain.Usage{InputTokens: 11, OutputTokens: 5, CacheReadTokens: 2, RequestCount: 1}
+	case domain.OpenAIResponses:
+		return domain.Usage{InputTokens: 12, OutputTokens: 6, CacheReadTokens: 3, RequestCount: 1}
+	default:
+		return domain.Usage{InputTokens: 13, OutputTokens: 7, CacheReadTokens: 4, RequestCount: 1}
+	}
+}
+
+func TestThreeProtocolsNativeNonStreamAndUsage(t *testing.T) {
+	for _, p := range domain.Protocols() {
+		t.Run(string(p), func(t *testing.T) {
+			f := newFixture(t, 3)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != p.Path() {
+					t.Errorf("path = %s, want %s", r.URL.Path, p.Path())
+				}
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["model"] != "native-member" || body["unknown"] != "preserved" {
+					t.Errorf("native request = %v, %v", body, err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, nativeResponse(p))
+			}))
+			defer upstream.Close()
+			_, members := f.group(t, draft("member", upstream.URL, p))
+			response := f.call(t, p.Path(), `{"model":"public","unknown":"preserved"}`)
+			if response.Code != 200 || response.Body.String() != nativeResponse(p) {
+				t.Fatalf("response = %d %q", response.Code, response.Body.String())
+			}
+			states, err := f.runtime.States(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := states[members[0].ID].Usage; got != expectedUsage(p) {
+				t.Fatalf("usage = %+v, want %+v", got, expectedUsage(p))
+			}
+		})
+	}
+}
+
+func TestRetryableFailureFailoverRetryAfterAndNoSecretLeak(t *testing.T) {
+	f := newFixture(t, 3)
+	var firstCalls atomic.Int32
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		firstCalls.Add(1)
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(500)
+		_, _ = io.WriteString(w, "member-secret and private-upstream-body")
+	}))
+	defer first.Close()
+	var secondCalls atomic.Int32
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secondCalls.Add(1)
+		_, _ = io.WriteString(w, nativeResponse(domain.OpenAIChat))
+	}))
+	defer second.Close()
+	_, members := f.group(t, draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
+	for i := 0; i < 2; i++ {
+		response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
+		if response.Code != 200 || response.Body.String() != nativeResponse(domain.OpenAIChat) || strings.Contains(response.Body.String(), "private-upstream") {
+			t.Fatalf("failover response = %d %q", response.Code, response.Body.String())
+		}
+	}
+	if firstCalls.Load() != 1 || secondCalls.Load() != 2 {
+		t.Fatalf("calls first=%d second=%d; retry-after cooling not honored", firstCalls.Load(), secondCalls.Load())
+	}
+	states, _ := f.runtime.States(context.Background())
+	if states[members[0].ID].ConsecutiveFailures != 1 || states[members[0].ID].CoolingUntil == nil || states[members[0].ID].Usage.RequestCount != 1 {
+		t.Fatalf("failed member runtime = %+v", states[members[0].ID])
+	}
+	if states[members[1].ID].ConsecutiveFailures != 0 || states[members[1].ID].Usage.RequestCount != 2 {
+		t.Fatalf("successful member runtime = %+v", states[members[1].ID])
+	}
+}
+
+func TestOrdinary4xxPassesThroughWithoutRetryOrCooldown(t *testing.T) {
+	f := newFixture(t, 1)
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Native-Error", "yes")
+		w.WriteHeader(422)
+		_, _ = io.WriteString(w, `{"error":{"message":"bad request"}}`)
+	}))
+	defer first.Close()
+	var secondCalls atomic.Int32
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { secondCalls.Add(1) }))
+	defer second.Close()
+	_, members := f.group(t, draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
+	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
+	if response.Code != 422 || response.Body.String() != `{"error":{"message":"bad request"}}` || response.Header().Get("X-Native-Error") != "yes" || secondCalls.Load() != 0 {
+		t.Fatalf("4xx = %d %q calls=%d", response.Code, response.Body.String(), secondCalls.Load())
+	}
+	states, _ := f.runtime.States(context.Background())
+	if states[members[0].ID].ConsecutiveFailures != 0 || states[members[0].ID].CoolingUntil != nil || states[members[0].ID].Usage.RequestCount != 1 {
+		t.Fatalf("4xx runtime = %+v", states[members[0].ID])
+	}
+}
+
+func TestTransportFailureFailsOverWithoutRequestCount(t *testing.T) {
+	f := newFixture(t, 3)
+	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closedURL := closed.URL
+	closed.Close()
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, nativeResponse(domain.OpenAIChat))
+	}))
+	defer second.Close()
+	_, members := f.group(t, draft("first", closedURL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
+	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
+	if response.Code != 200 {
+		t.Fatalf("transport failover = %d %s", response.Code, response.Body.String())
+	}
+	states, _ := f.runtime.States(context.Background())
+	if states[members[0].ID].ConsecutiveFailures != 1 || states[members[0].ID].Usage.RequestCount != 0 {
+		t.Fatalf("transport runtime = %+v", states[members[0].ID])
+	}
+}
+
+func TestSameProtocolRequiredAndNativeErrors(t *testing.T) {
+	f := newFixture(t, 1)
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
+	defer upstream.Close()
+	f.group(t, draft("anthropic", upstream.URL, domain.Anthropic))
+	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
+	if response.Code != 503 || calls.Load() != 0 || !strings.Contains(response.Body.String(), "no_available_member") {
+		t.Fatalf("cross-protocol = %d %s calls=%d", response.Code, response.Body.String(), calls.Load())
+	}
+	response = f.call(t, domain.Anthropic.Path(), `{"model":"missing"}`)
+	if response.Code != 404 || !strings.Contains(response.Body.String(), `"type":"error"`) {
+		t.Fatalf("missing group = %d %s", response.Code, response.Body.String())
+	}
+	response = f.call(t, domain.Anthropic.Path(), `{"model":`)
+	if response.Code != 400 {
+		t.Fatalf("malformed JSON = %d %s", response.Code, response.Body.String())
+	}
+	request := httptest.NewRequest(http.MethodPost, domain.Anthropic.Path(), strings.NewReader(`{"model":"public"}`))
+	request.Header.Set("Authorization", "Bearer wrong")
+	recorder := httptest.NewRecorder()
+	f.handler.ServeHTTP(recorder, request)
+	if recorder.Code != 401 || strings.Contains(recorder.Body.String(), "gateway-secret") {
+		t.Fatalf("auth = %d %s", recorder.Code, recorder.Body.String())
+	}
+	group, _ := f.store.GetGroupByName(context.Background(), "public")
+	if _, err := f.store.UpdateGroup(context.Background(), group.ID, group.Name, group.Note, false); err != nil {
+		t.Fatal(err)
+	}
+	response = f.call(t, domain.Anthropic.Path(), `{"model":"public"}`)
+	if response.Code != 403 {
+		t.Fatalf("disabled group = %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestAllRetryableCandidatesExhaustedReturnsSafe503(t *testing.T) {
+	f := newFixture(t, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(500)
+		_, _ = io.WriteString(w, "member-secret https://private.invalid/?api_key=secret")
+	}))
+	defer upstream.Close()
+	f.group(t, draft("member", upstream.URL, domain.OpenAIChat))
+	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
+	for _, banned := range []string{"member-secret", "private.invalid", "api_key=secret"} {
+		if strings.Contains(response.Body.String(), banned) {
+			t.Fatalf("503 leaks %q: %s", banned, response.Body.String())
+		}
+	}
+	if response.Code != 503 || !strings.Contains(response.Body.String(), "no_available_member") {
+		t.Fatalf("exhausted = %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestModelsListsEnabledGroupsAndProtocolArrays(t *testing.T) {
+	f := newFixture(t, 1)
+	f.group(t, draft("chat", "https://unused.invalid", domain.OpenAIChat), draft("anthropic", "https://unused.invalid", domain.Anthropic))
+	request := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	request.Header.Set("Authorization", "Bearer gateway-secret")
+	recorder := httptest.NewRecorder()
+	f.handler.ServeHTTP(recorder, request)
+	if recorder.Code != 200 || !strings.Contains(recorder.Body.String(), `"id":"public"`) || !strings.Contains(recorder.Body.String(), `"protocols":["openai_chat","anthropic"]`) || strings.Contains(recorder.Body.String(), "unused.invalid") {
+		t.Fatalf("models = %d %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestNoLegacyDispatchOrResultsRoutes(t *testing.T) {
+	f := newFixture(t, 1)
+	for _, path := range []string{"/v1/dispatch", "/v1/results"} {
+		response := f.call(t, path, `{}`)
+		if response.Code != 404 {
+			t.Errorf("%s = %d, want 404", path, response.Code)
+		}
+	}
+}
+
+func TestCommittedInterruptedStreamNeverRetries(t *testing.T) {
+	f := newFixture(t, 10)
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hijacker := w.(http.Hijacker)
+		connection, _, err := hijacker.Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = fmt.Fprintf(connection, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\nD\r\ndata: first\n\n\r\n")
+		connection.Close()
+	}))
+	defer first.Close()
+	var secondCalls atomic.Int32
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { secondCalls.Add(1) }))
+	defer second.Close()
+	_, members := f.group(t, draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
+	if err := f.runtime.RecordFailure(context.Background(), members[0].ID, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public","stream":true}`)
+	if response.Code != 200 || !strings.Contains(response.Body.String(), "data: first") || secondCalls.Load() != 0 {
+		t.Fatalf("interrupted stream = %d %q second=%d", response.Code, response.Body.String(), secondCalls.Load())
+	}
+	states, _ := f.runtime.States(context.Background())
+	if states[members[0].ID].ConsecutiveFailures != 1 || states[members[0].ID].Usage.RequestCount != 1 {
+		t.Fatalf("interrupted runtime = %+v", states[members[0].ID])
+	}
+}
+
+func TestThreeProtocolsNativeStreamingUsage(t *testing.T) {
+	for _, p := range domain.Protocols() {
+		t.Run(string(p), func(t *testing.T) {
+			f := newFixture(t, 3)
+			streamBody := nativeStream(p)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, chunk := range strings.SplitAfter(streamBody, "\n\n") {
+					_, _ = io.WriteString(w, chunk)
+					w.(http.Flusher).Flush()
+				}
+			}))
+			defer upstream.Close()
+			_, members := f.group(t, draft("member", upstream.URL, p))
+			response := f.call(t, p.Path(), `{"model":"public","stream":true}`)
+			if response.Code != 200 || !bytes.Equal(response.Body.Bytes(), []byte(streamBody)) {
+				t.Fatalf("stream = %d %q, want %q", response.Code, response.Body.String(), streamBody)
+			}
+			states, _ := f.runtime.States(context.Background())
+			if got := states[members[0].ID].Usage; got != expectedUsage(p) {
+				t.Fatalf("stream usage = %+v, want %+v", got, expectedUsage(p))
+			}
+		})
+	}
+}
+
+func nativeStream(protocol domain.Protocol) string {
+	switch protocol {
+	case domain.OpenAIChat:
+		return "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}],\"usage\":null}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":5,\"prompt_tokens_details\":{\"cached_tokens\":2}}}\n\ndata: [DONE]\n\n"
+	case domain.OpenAIResponses:
+		return "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":12,\"output_tokens\":6,\"input_tokens_details\":{\"cached_tokens\":3}}}}\n\n"
+	default:
+		return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":13,\"output_tokens\":1,\"cache_read_input_tokens\":4}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"hi\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":7}}\n\n"
+	}
+}
+
+type logCapture struct{ entries []LogEntry }
+
+func (c *logCapture) GatewayRequest(entry LogEntry) { c.entries = append(c.entries, entry) }
+
+func TestUnknownModelCannotInjectSecretsIntoLogs(t *testing.T) {
+	f := newFixture(t, 3)
+	capture := &logCapture{}
+	f.handler = (&Server{Store: f.store, Runtime: f.runtime, Client: proxy.NewClient(time.Second), GatewayKey: "gateway-secret", Logger: capture}).Handler()
+	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"gateway-secret admin-secret member-secret CLIENT-BODY"}`)
+	if response.Code != 404 || len(capture.entries) != 1 {
+		t.Fatalf("response/log entries = %d %+v", response.Code, capture.entries)
+	}
+	if capture.entries[0].Model != "" {
+		t.Fatalf("unknown raw model reached log DTO: %+v", capture.entries[0])
+	}
+	if raw := fmt.Sprintf("%+v", capture.entries); strings.Contains(raw, "admin-secret") || strings.Contains(raw, "CLIENT-BODY") {
+		t.Fatalf("log DTO contains attacker-controlled secret/body: %s", raw)
+	}
+}
+
+func TestClientCancellationCancelsUpstreamAndDoesNotInventUsage(t *testing.T) {
+	f := newFixture(t, 3)
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		close(started)
+		<-r.Context().Done()
+		close(canceled)
+	}))
+	defer upstream.Close()
+	_, members := f.group(t, draft("member", upstream.URL, domain.OpenAIChat))
+	gatewayServer := httptest.NewServer(f.handler)
+	defer gatewayServer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	request, _ := http.NewRequestWithContext(ctx, http.MethodPost, gatewayServer.URL+domain.OpenAIChat.Path(), strings.NewReader(`{"model":"public","stream":true}`))
+	request.Header.Set("Authorization", "Bearer gateway-secret")
+	response, err := gatewayServer.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	cancel()
+	response.Body.Close()
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream did not observe cancellation")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		states, _ := f.runtime.States(context.Background())
+		state := states[members[0].ID]
+		if state.Usage.RequestCount == 1 {
+			if state.Usage.InputTokens != 0 || state.Usage.OutputTokens != 0 || state.ConsecutiveFailures != 0 {
+				t.Fatalf("cancellation invented state: %+v", state)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("cancelled response was not recorded: %+v", state)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

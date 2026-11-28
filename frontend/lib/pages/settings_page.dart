@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../api_client.dart';
 import '../settings_store.dart';
+import '../theme.dart';
 import '../ui/feedback.dart';
+import '../ui/page_header.dart';
+import '../ui/summary_band.dart';
 
-/// 服务地址与管理密钥的设置页。保存前做一次连通性探测，
-/// 让运维者在这里就发现地址或密钥错误，而不是回到列表页才看到空白。
+/// 首启与内嵌设置共用：只有管理 API 探测成功才持久化并替换应用客户端。
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
@@ -13,24 +15,26 @@ class SettingsPage extends StatefulWidget {
     required this.onSaved,
     this.dismissible = true,
     this.embedded = false,
+    this.clientFactory,
   });
 
   final Settings initial;
   final Future<void> Function(Settings) onSaved;
   final bool dismissible;
-
-  /// 嵌入侧栏内容区时不带 AppBar（外壳已有导航）；standalone（首启引导/推送路由）时保留。
   final bool embedded;
+  final ApiClient Function(Settings settings)? clientFactory;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  late final TextEditingController _baseUrl =
-      TextEditingController(text: widget.initial.baseUrl);
-  late final TextEditingController _adminKey =
-      TextEditingController(text: widget.initial.adminKey);
+  late final TextEditingController _baseUrl = TextEditingController(
+    text: widget.initial.baseUrl,
+  );
+  late final TextEditingController _adminKey = TextEditingController(
+    text: widget.initial.adminKey,
+  );
 
   bool _busy = false;
   bool _revealKey = false;
@@ -44,16 +48,23 @@ class _SettingsPageState extends State<SettingsPage> {
     super.dispose();
   }
 
-  Settings get _draft => Settings(
-        baseUrl: _baseUrl.text.trim(),
-        adminKey: _adminKey.text.trim(),
-      );
+  Settings get _draft =>
+      Settings(baseUrl: _baseUrl.text.trim(), adminKey: _adminKey.text.trim());
 
-  Future<void> _save() async {
+  Future<void> _testAndSave() async {
     final draft = _draft;
-    if (!draft.complete) {
-      setState(() => _error = const ValidationException(
-          'invalid_request', '服务地址与管理密钥都不能为空', 400));
+    final uri = Uri.tryParse(draft.baseUrl);
+    if (!draft.complete ||
+        uri == null ||
+        !(uri.scheme == 'http' || uri.scheme == 'https') ||
+        uri.host.isEmpty) {
+      setState(
+        () => _error = const ValidationException(
+          'invalid_request',
+          '请输入合法的服务地址与完整管理密钥',
+          400,
+        ),
+      );
       return;
     }
     setState(() {
@@ -61,15 +72,16 @@ class _SettingsPageState extends State<SettingsPage> {
       _error = null;
       _probeResult = null;
     });
-    final client = ApiClient(baseUrl: draft.baseUrl, adminKey: draft.adminKey);
+    final client =
+        widget.clientFactory?.call(draft) ??
+        ApiClient(baseUrl: draft.baseUrl, adminKey: draft.adminKey);
     try {
-      final collections = await client.listCollections();
+      final groups = await client.listGroups();
       await widget.onSaved(draft);
       if (!mounted) return;
-      setState(() => _probeResult = '连接成功，已有 Collection ${collections.length} 个');
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _error = e);
+      setState(() => _probeResult = '连接成功，已读取 ${groups.length} 个模型组；新连接已生效');
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
     } finally {
       client.close();
       if (mounted) setState(() => _busy = false);
@@ -78,94 +90,146 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final onboarding = !widget.initial.complete;
+    final body = _body(context);
+    if (widget.embedded) return body;
     return Scaffold(
-      appBar: widget.embedded
-          ? null
-          : AppBar(
-              title: const Text('连接设置'),
-              automaticallyImplyLeading: widget.dismissible,
-            ),
-      body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (widget.embedded)
-              const Padding(
-                padding: EdgeInsets.fromLTRB(28, 22, 28, 4),
-                child: Text(
-                  '连接设置',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+      appBar: AppBar(
+        title: const Text('ModelSurge Relay · 连接设置'),
+        automaticallyImplyLeading: widget.dismissible,
+      ),
+      body: SafeArea(child: body),
+    );
+  }
+
+  Widget _body(BuildContext context) {
+    final onboarding = !widget.initial.complete;
+    final t = context.tokens;
+    return Column(
+      children: [
+        if (widget.embedded)
+          const PageHeader(
+            title: '连接设置',
+            subtitle: '连接只指向本 Relay 服务；管理密钥仅保存在本机',
+          ),
+        if (widget.embedded)
+          SummaryBand(
+            summary: widget.initial.complete ? '已有本机连接' : '等待首次连接',
+            description: '保存前会验证地址与管理密钥，失败不会覆盖当前配置',
+          ),
+        Expanded(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 620),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+                child: Container(
+                  padding: const EdgeInsets.all(24),
+                  decoration: BoxDecoration(
+                    color: t.surface,
+                    border: Border.all(color: t.border),
+                    borderRadius: BorderRadius.circular(AppConst.radiusCard),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (onboarding)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 18),
+                          child: Text(
+                            '首次使用 ModelSurge Relay，请先连接独立网关的管理面。',
+                            style: TextStyle(fontSize: 12.5, color: t.dim),
+                          ),
+                        ),
+                      TextField(
+                        key: const Key('settings-base-url-field'),
+                        controller: _baseUrl,
+                        decoration: const InputDecoration(
+                          labelText: '服务地址',
+                          hintText: 'http://127.0.0.1:8080',
+                          helperText: 'Relay 服务根地址，不需要追加 /admin',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      TextField(
+                        key: const Key('settings-admin-key-field'),
+                        controller: _adminKey,
+                        obscureText: !_revealKey,
+                        decoration: InputDecoration(
+                          labelText: '管理密钥',
+                          helperText: '对应 MSR_ADMIN_KEY，不是客户端网关密钥',
+                          border: const OutlineInputBorder(),
+                          suffixIcon: IconButton(
+                            tooltip: _revealKey ? '隐藏管理密钥' : '显示管理密钥',
+                            icon: Icon(
+                              _revealKey
+                                  ? Icons.visibility_off
+                                  : Icons.visibility,
+                            ),
+                            onPressed: () =>
+                                setState(() => _revealKey = !_revealKey),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      BusyButton(
+                        busy: _busy,
+                        onPressed: _testAndSave,
+                        child: const Text('测试连接并保存'),
+                      ),
+                      if (_probeResult != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 16),
+                          child: Text(
+                            _probeResult!,
+                            style: TextStyle(color: t.success),
+                          ),
+                        ),
+                      if (_error != null) _errorCard(_error!),
+                    ],
+                  ),
                 ),
               ),
-            Expanded(
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 560),
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (onboarding)
-                  const Padding(
-                    padding: EdgeInsets.only(bottom: 16),
-                    child: Text('首次使用请先填写 relay 服务地址与管理密钥。'),
-                  ),
-                TextField(
-                  controller: _baseUrl,
-                  decoration: const InputDecoration(
-                    labelText: '服务地址',
-                    hintText: 'http://127.0.0.1:8081',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: _adminKey,
-                  obscureText: !_revealKey,
-                  decoration: InputDecoration(
-                    labelText: '管理密钥（MSR_ADMIN_KEY）',
-                    helperText: '不是调度密钥；两把密钥在服务端是隔离的',
-                    border: const OutlineInputBorder(),
-                    suffixIcon: IconButton(
-                      tooltip: _revealKey ? '隐藏' : '显示',
-                      icon: Icon(
-                          _revealKey ? Icons.visibility_off : Icons.visibility),
-                      onPressed: () => setState(() => _revealKey = !_revealKey),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 24),
-                BusyButton(
-                  busy: _busy,
-                  onPressed: _save,
-                  child: const Text('测试连接并保存'),
-                ),
-                if (_probeResult != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 16),
-                    child: Text(_probeResult!,
-                        style: TextStyle(
-                            color: Theme.of(context).colorScheme.primary)),
-                  ),
-                if (_error != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 16),
-                    child: SelectableText(
-                      describeError(_error!),
-                      style:
-                          TextStyle(color: Theme.of(context).colorScheme.error),
-                    ),
-                  ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
             ),
-          ],
+          ),
         ),
+      ],
+    );
+  }
+
+  Widget _errorCard(Object error) {
+    final t = context.tokens;
+    return Container(
+      margin: const EdgeInsets.only(top: 16),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: t.dangerSoft,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '连接失败',
+            style: TextStyle(fontWeight: FontWeight.w700, color: t.danger),
+          ),
+          const SizedBox(height: 6),
+          SelectableText(
+            describeError(error),
+            style: TextStyle(fontSize: 12.5, color: t.danger),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              onPressed: _busy ? null : _testAndSave,
+              icon: const Icon(Icons.refresh, size: 16),
+              label: const Text('重试'),
+            ),
+          ),
+        ],
       ),
     );
   }

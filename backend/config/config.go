@@ -1,110 +1,113 @@
-// Package config 从环境变量装载运行参数。
-//
-// 必填项缺失即启动失败并列出全部缺失名称：一次报全比逐个试错省一轮部署。
+// Package config loads and validates standalone Relay configuration.
 package config
 
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
-type Config struct {
-	PGDSN               string
-	RedisAddr           string
-	RedisPassword       string
-	RedisDB             int
-	CacheTTL            time.Duration
-	DispatchKey         string
-	AdminKey            string
-	UpstreamBaseURL     string
-	UpstreamDeliveryKey string
-	CooldownThreshold   int
-	CooldownDuration    time.Duration
-	Listen              string
-}
-
 const (
-	defaultCacheTTL          = time.Minute
-	defaultCooldownThreshold = 3
-	defaultCooldownDuration  = time.Minute
-	defaultListen            = ":8080"
+	defaultListen                = ":8080"
+	defaultCooldownThreshold     = 3
+	defaultCooldownDuration      = time.Minute
+	defaultResponseHeaderTimeout = 60 * time.Second
 )
 
+type Config struct {
+	Listen                string
+	DBPath                string
+	GatewayKey            string
+	AdminKey              string
+	CooldownThreshold     int
+	CooldownDuration      time.Duration
+	ResponseHeaderTimeout time.Duration
+	SQLiteJournal         string
+}
+
+func DefaultDBPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("locate program data directory")
+	}
+	return filepath.Join(dir, "ModelSurgeRelay", "relay.db"), nil
+}
+
+// Load aggregates every configuration error so deployment can be fixed in one pass.
 func Load() (Config, error) {
 	cfg := Config{
-		PGDSN:               os.Getenv("MSR_PG_DSN"),
-		RedisAddr:           os.Getenv("MSR_REDIS_ADDR"),
-		RedisPassword:       os.Getenv("MSR_REDIS_PASSWORD"),
-		DispatchKey:         os.Getenv("MSR_DISPATCH_KEY"),
-		AdminKey:            os.Getenv("MSR_ADMIN_KEY"),
-		UpstreamBaseURL:     os.Getenv("MSR_UPSTREAM_BASE_URL"),
-		UpstreamDeliveryKey: os.Getenv("MSR_UPSTREAM_DELIVERY_KEY"),
-		Listen:              valueOr("MSR_LISTEN", defaultListen),
+		Listen:        valueOr("MSR_LISTEN", defaultListen),
+		DBPath:        strings.TrimSpace(os.Getenv("MSR_DB_PATH")),
+		GatewayKey:    os.Getenv("MSR_GATEWAY_KEY"),
+		AdminKey:      os.Getenv("MSR_ADMIN_KEY"),
+		SQLiteJournal: strings.ToUpper(valueOr("MSR_SQLITE_JOURNAL", "WAL")),
 	}
-
-	var missing []string
-	for name, value := range map[string]string{
-		"MSR_PG_DSN":                cfg.PGDSN,
-		"MSR_DISPATCH_KEY":          cfg.DispatchKey,
-		"MSR_ADMIN_KEY":             cfg.AdminKey,
-		"MSR_UPSTREAM_BASE_URL":     cfg.UpstreamBaseURL,
-		"MSR_UPSTREAM_DELIVERY_KEY": cfg.UpstreamDeliveryKey,
-	} {
-		if strings.TrimSpace(value) == "" {
-			missing = append(missing, name)
+	var errs []string
+	if strings.TrimSpace(cfg.GatewayKey) == "" {
+		errs = append(errs, "MSR_GATEWAY_KEY is required")
+	}
+	if strings.TrimSpace(cfg.AdminKey) == "" {
+		errs = append(errs, "MSR_ADMIN_KEY is required")
+	}
+	if cfg.GatewayKey != "" && cfg.GatewayKey == cfg.AdminKey {
+		errs = append(errs, "MSR_GATEWAY_KEY and MSR_ADMIN_KEY must differ")
+	}
+	if cfg.DBPath == "" {
+		path, err := DefaultDBPath()
+		if err != nil {
+			errs = append(errs, "MSR_DB_PATH default is unavailable")
+		} else {
+			cfg.DBPath = path
 		}
 	}
-	if len(missing) > 0 {
-		sort.Strings(missing)
-		return Config{}, fmt.Errorf("missing required configuration: %s", strings.Join(missing, ", "))
+	if cfg.Listen == "" {
+		errs = append(errs, "MSR_LISTEN must not be empty")
 	}
-	if cfg.DispatchKey == cfg.AdminKey {
-		return Config{}, fmt.Errorf("MSR_DISPATCH_KEY and MSR_ADMIN_KEY must differ, otherwise the two planes are not isolated")
+	if cfg.SQLiteJournal != "WAL" && cfg.SQLiteJournal != "DELETE" {
+		errs = append(errs, "MSR_SQLITE_JOURNAL must be WAL or DELETE")
 	}
 
 	var err error
-	if cfg.CacheTTL, err = duration("MSR_CACHE_TTL", defaultCacheTTL); err != nil {
-		return Config{}, err
-	}
-	if cfg.CooldownDuration, err = duration("MSR_COOLDOWN_DURATION", defaultCooldownDuration); err != nil {
-		return Config{}, err
-	}
 	if cfg.CooldownThreshold, err = integer("MSR_COOLDOWN_THRESHOLD", defaultCooldownThreshold); err != nil {
-		return Config{}, err
+		errs = append(errs, err.Error())
 	}
-	if cfg.RedisDB, err = integer("MSR_REDIS_DB", 0); err != nil {
-		return Config{}, err
+	if cfg.CooldownDuration, err = duration("MSR_COOLDOWN_DURATION", defaultCooldownDuration, false); err != nil {
+		errs = append(errs, err.Error())
+	}
+	if cfg.ResponseHeaderTimeout, err = duration("MSR_RESPONSE_HEADER_TIMEOUT", defaultResponseHeaderTimeout, false); err != nil {
+		errs = append(errs, err.Error())
+	}
+	if len(errs) != 0 {
+		sort.Strings(errs)
+		return Config{}, fmt.Errorf("invalid configuration: %s", strings.Join(errs, "; "))
 	}
 	return cfg, nil
 }
 
-// CacheEnabled 报告是否配置了 Redis。未配置时缓存层以 nil backend 构建，全程直读 PG。
-func (c Config) CacheEnabled() bool { return c.RedisAddr != "" }
-
 func valueOr(name, fallback string) string {
-	if v := os.Getenv(name); v != "" {
-		return v
+	if value := os.Getenv(name); value != "" {
+		return value
 	}
 	return fallback
 }
 
-func duration(name string, fallback time.Duration) (time.Duration, error) {
+func duration(name string, fallback time.Duration, allowNegative bool) (time.Duration, error) {
 	raw := os.Getenv(name)
 	if raw == "" {
 		return fallback, nil
 	}
-	d, err := time.ParseDuration(raw)
+	value, err := time.ParseDuration(raw)
 	if err != nil {
-		return 0, fmt.Errorf("%s must be a duration like 200ms or 60s: %w", name, err)
+		return 0, fmt.Errorf("%s must be a duration", name)
 	}
-	if d < 0 {
+	if !allowNegative && value < 0 {
 		return 0, fmt.Errorf("%s must not be negative", name)
 	}
-	return d, nil
+	return value, nil
 }
 
 func integer(name string, fallback int) (int, error) {
@@ -112,12 +115,9 @@ func integer(name string, fallback int) (int, error) {
 	if raw == "" {
 		return fallback, nil
 	}
-	n, err := strconv.Atoi(raw)
+	value, err := strconv.Atoi(raw)
 	if err != nil {
-		return 0, fmt.Errorf("%s must be an integer: %w", name, err)
+		return 0, fmt.Errorf("%s must be an integer", name)
 	}
-	if n < 0 {
-		return 0, fmt.Errorf("%s must not be negative", name)
-	}
-	return n, nil
+	return value, nil
 }

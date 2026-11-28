@@ -2,149 +2,138 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:msr_admin/models.dart';
 
 void main() {
-  group('缺省字段不被改写成空值', () {
-    test('Group.config 缺省解为 null 而非空 Map', () {
-      final g = Group.fromJson({
-        'collection': 'c1',
-        'name': 'g1',
-        'type': 'fast',
+  test('Group 严格解析独立网关字段并生成写 DTO', () {
+    final group = Group.fromJson({
+      'id': 'g1',
+      'name': 'public-model',
+      'note': 'note',
+      'enabled': true,
+      'created_at': '2026-11-28T08:00:00Z',
+      'updated_at': '2026-11-28T09:00:00Z',
+    });
+    expect(group.id, 'g1');
+    expect(group.createdAt, isNotNull);
+    expect(group.toWriteJson(), {
+      'name': 'public-model',
+      'note': 'note',
+      'enabled': true,
+    });
+  });
+
+  test('Member 读 DTO 不持有 api_key，headers 保持字符串映射', () {
+    final member = Member.fromJson({
+      'id': 'm1',
+      'group_id': 'g1',
+      'name': 'primary',
+      'protocol': 'anthropic',
+      'base_url': 'https://example.com/v1',
+      'api_key': 'must-not-be-retained',
+      'api_key_configured': true,
+      'native_model': 'claude-sonnet',
+      'headers': {'X-Region': 'cn'},
+      'enabled': true,
+      'position': 2,
+    });
+    expect(member.apiKeyConfigured, isTrue);
+    expect(member.headers, {'X-Region': 'cn'});
+    expect(member.position, 2);
+    expect(member.toString(), isNot(contains('must-not-be-retained')));
+  });
+
+  group('MemberDraft api_key 三态', () {
+    MemberDraft existing() => MemberDraft.fromMember(
+      Member.fromJson({
+        'id': 'm1',
+        'group_id': 'g1',
+        'name': 'primary',
+        'protocol': 'openai_chat',
+        'base_url': 'https://example.com',
+        'api_key_configured': true,
+        'native_model': 'gpt',
+        'headers': {},
+        'enabled': true,
         'position': 0,
-      });
-      // config 缺省与 config={} 在服务端是两种语义，替换成空 Map 就是静默改写。
-      expect(g.config, isNull);
+      }),
+    );
+
+    test('已有成员未编辑密钥时缺省 api_key', () {
+      expect(existing().toWriteJson().containsKey('api_key'), isFalse);
     });
 
-    test('Group.config 存在时原样保留', () {
-      final g = Group.fromJson({
-        'collection': 'c1',
-        'name': 'g1',
-        'type': 'fast',
-        'position': 1,
-        'config': {'weight': 3},
-      });
-      expect(g.config, {'weight': 3});
+    test('已有成员显式空串表示清除', () {
+      final draft = MemberDraft(
+        id: 'm1',
+        groupId: 'g1',
+        name: 'primary',
+        protocol: 'openai_chat',
+        baseUrl: 'https://example.com',
+        nativeModel: 'gpt',
+        apiKey: '',
+        apiKeyTouched: true,
+      );
+      expect(draft.toWriteJson()['api_key'], '');
     });
 
-    test('cooling_until 缺失解为 null', () {
-      final s = RuntimeState.fromJson({
-        'model_id': 'kimi-1/k3',
-        'cooling': false,
-        'consecutive_failures': 0,
-      });
-      expect(s.coolingUntil, isNull);
-      expect(s.remaining, isNull);
-    });
-
-    test('usage 缺失解为零值而非崩溃', () {
-      final s = RuntimeState.fromJson({'model_id': 'a/b', 'cooling': false});
-      expect(s.usage.requestCount, 0);
-      expect(s.usage.inputTokens, 0);
+    test('新成员可省略密钥，也可提交填写的密钥', () {
+      final empty = MemberDraft.blank();
+      expect(empty.toWriteJson().containsKey('api_key'), isFalse);
+      final keyed = MemberDraft(
+        name: 'new',
+        protocol: 'openai_chat',
+        baseUrl: 'https://example.com',
+        nativeModel: 'gpt',
+        apiKey: 'secret',
+      );
+      expect(keyed.toWriteJson()['api_key'], 'secret');
+      expect(keyed.toWriteJson().containsKey('id'), isFalse);
     });
   });
 
-  group('Member 的两种"不可用"分开表达', () {
-    test('known 与 enabled 各自独立解出', () {
-      final gone = Member.fromJson({
-        'model_id': 'dead/model',
-        'enabled': false,
-        'known': false,
-      });
-      final disabled = Member.fromJson({
-        'model_id': 'kimi-1/k3',
-        'account': 'kimi-1',
-        'protocol': 'anthropic',
-        'native_model': 'k3',
-        'context_window': 262144,
-        'enabled': false,
-        'known': true,
-      });
-      expect(gone.known, isFalse);
-      expect(disabled.known, isTrue);
-      expect(disabled.enabled, isFalse);
-      expect(disabled.contextWindow, 262144);
+  test('Selection 解析候选与排除原因，缺省列表非 null', () {
+    final empty = Selection.fromJson(const {});
+    expect(empty.candidates, isEmpty);
+    expect(empty.excluded, isEmpty);
+    final selection = Selection.fromJson({
+      'candidates': [
+        {
+          'id': 'm1',
+          'name': 'a',
+          'protocol': 'openai_chat',
+          'native_model': 'gpt',
+          'position': 0,
+        },
+      ],
+      'excluded': [
+        {'member_id': 'm2', 'name': 'b', 'reason': 'cooling'},
+      ],
     });
+    expect(selection.candidates.single.name, 'a');
+    expect(exclusionReasonLabel(selection.excluded.single.reason), '成员冷却中');
   });
 
-  group('冷却剩余时长只作展示', () {
-    test('冷却中返回正剩余', () {
-      final s = RuntimeState(
-        modelId: 'a/b',
-        cooling: true,
-        coolingUntil: DateTime.now().add(const Duration(seconds: 90)),
-      );
-      expect(s.remaining!.inSeconds, greaterThan(60));
+  test('RuntimeState 保留 enabled/has_record 与完整三类 tokens', () {
+    final state = RuntimeState.fromJson({
+      'member_id': 'm1',
+      'member_name': 'primary',
+      'group_id': 'g1',
+      'group_name': 'pool',
+      'enabled': false,
+      'has_record': false,
+      'cooling': true,
+      'cooling_until': '2026-11-28T10:00:00Z',
+      'consecutive_failures': 3,
+      'usage': {
+        'input_tokens': 11,
+        'output_tokens': 12,
+        'cache_read_tokens': 13,
+        'request_count': 14,
+      },
+      'updated_at': '2026-11-28T09:30:00Z',
     });
-
-    test('已过期的冷却截止返回零而非负值', () {
-      final s = RuntimeState(
-        modelId: 'a/b',
-        cooling: true,
-        coolingUntil: DateTime.now().subtract(const Duration(minutes: 5)),
-      );
-      expect(s.remaining, Duration.zero);
-    });
-
-    test('未冷却时无剩余，即便带了截止时间', () {
-      final s = RuntimeState(
-        modelId: 'a/b',
-        cooling: false,
-        coolingUntil: DateTime.now().add(const Duration(minutes: 5)),
-      );
-      expect(s.remaining, isNull);
-    });
-  });
-
-  group('Snapshot', () {
-    test('组与成员顺序按服务端给的次序保留', () {
-      final snap = Snapshot.fromJson({
-        'name': 'c1',
-        'groups': [
-          {
-            'name': 'primary',
-            'type': 'fast',
-            'position': 0,
-            'members': [
-              {'model_id': 'a/1', 'known': true, 'enabled': true},
-              {'model_id': 'b/2', 'known': true, 'enabled': true},
-            ],
-          },
-          {'name': 'backup', 'type': 'cheap', 'position': 1, 'members': []},
-        ],
-      });
-      expect(snap.groups.map((g) => g.name), ['primary', 'backup']);
-      expect(snap.groups.first.members.map((m) => m.modelId), ['a/1', 'b/2']);
-      expect(snap.groups.last.members, isEmpty);
-    });
-
-    test('groups 缺失解为空列表', () {
-      final snap = Snapshot.fromJson({'name': 'empty'});
-      expect(snap.groups, isEmpty);
-    });
-  });
-
-  group('Strategy 往返', () {
-    test('toJson 提交完整组合，fromJson 解回同一形状', () {
-      const st = Strategy(
-        priorityChain: ['main', 'backup'],
-        overflow: OverflowConfig(
-          enabled: true,
-          thresholdTokens: 200000,
-          compactGroups: ['comp'],
-        ),
-      );
-      final round = Strategy.fromJson(st.toJson());
-      expect(round.priorityChain, ['main', 'backup']);
-      expect(round.overflow.enabled, isTrue);
-      expect(round.overflow.thresholdTokens, 200000);
-      expect(round.overflow.compactGroups, ['comp']);
-    });
-
-    test('缺省字段解为默认组合：空链 + 托管关闭', () {
-      final st = Strategy.fromJson(const {});
-      expect(st.priorityChain, isEmpty);
-      expect(st.overflow.enabled, isFalse);
-      expect(st.overflow.thresholdTokens, 0);
-      expect(st.overflow.compactGroups, isEmpty);
-    });
+    expect(state.enabled, isFalse);
+    expect(state.hasRecord, isFalse);
+    expect(state.coolingUntil, isNotNull);
+    expect(state.usage.cacheReadTokens, 13);
+    expect(state.usage.requestCount, 14);
   });
 }
