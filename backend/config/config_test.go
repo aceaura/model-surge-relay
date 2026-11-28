@@ -11,7 +11,7 @@ func required(t *testing.T) {
 	t.Setenv("MSR_GATEWAY_KEY", "gateway-secret")
 	t.Setenv("MSR_ADMIN_KEY", "admin-secret")
 	t.Setenv("MSR_PG_DSN", "postgres://relay:secret@localhost/relay")
-	for _, name := range []string{"MSR_LISTEN", "MSR_COOLDOWN_THRESHOLD", "MSR_COOLDOWN_DURATION", "MSR_RESPONSE_HEADER_TIMEOUT", "MSR_REDIS_ADDR", "MSR_REDIS_PASSWORD", "MSR_REDIS_DB", "MSR_CACHE_TTL"} {
+	for _, name := range []string{"MSR_ADMIN_LISTEN", "MSR_GATEWAY_LISTEN", "MSR_COOLDOWN_THRESHOLD", "MSR_COOLDOWN_DURATION", "MSR_RESPONSE_HEADER_TIMEOUT", "MSR_REDIS_ADDR", "MSR_REDIS_PASSWORD", "MSR_REDIS_DB", "MSR_CACHE_TTL"} {
 		t.Setenv(name, "")
 	}
 }
@@ -22,10 +22,11 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Listen != ":8080" || cfg.CooldownThreshold != 3 || cfg.CooldownDuration != time.Minute || cfg.ResponseHeaderTimeout != time.Minute || cfg.CacheTTL != 5*time.Minute || cfg.RedisAddr != "" || cfg.RedisDB != 0 {
+	if cfg.AdminListen != ":12346" || cfg.GatewayListen != ":12347" || cfg.CooldownThreshold != 3 || cfg.CooldownDuration != time.Minute || cfg.ResponseHeaderTimeout != time.Minute || cfg.CacheTTL != 5*time.Minute || cfg.RedisAddr != "" || cfg.RedisDB != 0 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
-	t.Setenv("MSR_LISTEN", ":9090")
+	t.Setenv("MSR_ADMIN_LISTEN", ":9090")
+	t.Setenv("MSR_GATEWAY_LISTEN", ":9091")
 	t.Setenv("MSR_COOLDOWN_THRESHOLD", "-1")
 	t.Setenv("MSR_COOLDOWN_DURATION", "2m")
 	t.Setenv("MSR_RESPONSE_HEADER_TIMEOUT", "5s")
@@ -37,8 +38,18 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Listen != ":9090" || cfg.CooldownThreshold != -1 || cfg.CooldownDuration != 2*time.Minute || cfg.ResponseHeaderTimeout != 5*time.Second || cfg.CacheTTL != 2*time.Minute || cfg.RedisAddr != "localhost:6379" || cfg.RedisPassword != "redis-secret" || cfg.RedisDB != 4 {
+	if cfg.AdminListen != ":9090" || cfg.GatewayListen != ":9091" || cfg.CooldownThreshold != -1 || cfg.CooldownDuration != 2*time.Minute || cfg.ResponseHeaderTimeout != 5*time.Second || cfg.CacheTTL != 2*time.Minute || cfg.RedisAddr != "localhost:6379" || cfg.RedisPassword != "redis-secret" || cfg.RedisDB != 4 {
 		t.Fatalf("overrides not applied: %+v", cfg)
+	}
+}
+
+func TestLoadRejectsSharedAdminAndGatewayListener(t *testing.T) {
+	required(t)
+	t.Setenv("MSR_ADMIN_LISTEN", ":9090")
+	t.Setenv("MSR_GATEWAY_LISTEN", ":9090")
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "MSR_ADMIN_LISTEN and MSR_GATEWAY_LISTEN must differ") {
+		t.Fatalf("shared listeners not rejected: %v", err)
 	}
 }
 

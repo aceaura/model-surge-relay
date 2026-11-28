@@ -57,21 +57,29 @@ func run(log *slog.Logger) error {
 	}
 	management := &adminapi.Server{Store: st, Runtime: states, AdminKey: cfg.AdminKey}
 	api := &httpapi.Server{Gateway: dataPlane.Handler(), Admin: management.Handler(), Store: st, Cache: configurationCache, ConfigurationReady: true}
-	server := &http.Server{Addr: cfg.Listen, Handler: api.Handler(), ReadHeaderTimeout: 10 * time.Second}
-	errCh := make(chan error, 1)
-	go func() {
-		log.Info("listening", "addr", cfg.Listen)
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- errors.New("http server failed")
-		}
-	}()
-	select {
-	case err := <-errCh:
-		return err
-	case <-ctx.Done():
-		log.Info("shutting down")
+	adminServer := &http.Server{Addr: cfg.AdminListen, Handler: api.AdminHandler(), ReadHeaderTimeout: 10 * time.Second}
+	gatewayServer := &http.Server{Addr: cfg.GatewayListen, Handler: api.GatewayHandler(), ReadHeaderTimeout: 10 * time.Second}
+	errCh := make(chan error, 2)
+	listen := func(plane string, server *http.Server) {
+		go func() {
+			log.Info("listening", "plane", plane, "addr", server.Addr)
+			if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- errors.New(plane + " http server failed")
+			}
+		}()
+	}
+	listen("admin", adminServer)
+	listen("gateway", gatewayServer)
+	shutdown := func() error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return server.Shutdown(shutdownCtx)
+		return errors.Join(adminServer.Shutdown(shutdownCtx), gatewayServer.Shutdown(shutdownCtx))
+	}
+	select {
+	case err := <-errCh:
+		return errors.Join(err, shutdown())
+	case <-ctx.Done():
+		log.Info("shutting down")
+		return shutdown()
 	}
 }

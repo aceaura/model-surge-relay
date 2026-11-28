@@ -36,14 +36,16 @@ services:
       MSR_REDIS_PASSWORD: ${MSR_REDIS_PASSWORD:-}
       MSR_REDIS_DB: ${MSR_REDIS_DB:-0}
       MSR_CACHE_TTL: ${MSR_CACHE_TTL:-5m}
-      MSR_LISTEN: ":8080"
+      MSR_ADMIN_LISTEN: ":12346"
+      MSR_GATEWAY_LISTEN: ":12347"
       MSR_COOLDOWN_THRESHOLD: ${MSR_COOLDOWN_THRESHOLD:-3}
       MSR_COOLDOWN_DURATION: ${MSR_COOLDOWN_DURATION:-1m}
       MSR_RESPONSE_HEADER_TIMEOUT: ${MSR_RESPONSE_HEADER_TIMEOUT:-60s}
     ports:
-      - "127.0.0.1:8081:8080"
+      - "127.0.0.1:12346:12346"
+      - "127.0.0.1:12347:12347"
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:8080/healthz || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:12346/healthz || exit 1"]
       interval: 10s
       timeout: 3s
       retries: 6

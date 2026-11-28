@@ -10,5 +10,5 @@ FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 msr
 COPY --from=build /out/server /usr/local/bin/server
 USER msr
-EXPOSE 8080
+EXPOSE 12346 12347
 ENTRYPOINT ["/usr/local/bin/server"]

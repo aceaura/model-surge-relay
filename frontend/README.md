@@ -26,7 +26,7 @@ flutter run -d windows
 
 ```json
 {
-  "flutter.msr.base_url": "http://127.0.0.1:8081",
+  "flutter.msr.base_url": "http://127.0.0.1:12346",
   "flutter.msr.admin_key": "替换为管理密钥"
 }
 ```

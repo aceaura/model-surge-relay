@@ -35,7 +35,7 @@ void main() {
 
     await tester.enterText(
       find.byKey(const Key('settings-base-url-field')),
-      'http://127.0.0.1:8080',
+      'http://127.0.0.1:12346',
     );
     await tester.enterText(
       find.byKey(const Key('settings-admin-key-field')),

@@ -11,7 +11,8 @@ import (
 )
 
 const (
-	defaultListen                = ":8080"
+	defaultAdminListen           = ":12346"
+	defaultGatewayListen         = ":12347"
 	defaultCooldownThreshold     = 3
 	defaultCooldownDuration      = time.Minute
 	defaultResponseHeaderTimeout = 60 * time.Second
@@ -19,7 +20,8 @@ const (
 )
 
 type Config struct {
-	Listen                string
+	AdminListen           string
+	GatewayListen         string
 	PGDSN                 string
 	GatewayKey            string
 	AdminKey              string
@@ -35,7 +37,8 @@ type Config struct {
 // Load aggregates every configuration error so deployment can be fixed in one pass.
 func Load() (Config, error) {
 	cfg := Config{
-		Listen:        valueOr("MSR_LISTEN", defaultListen),
+		AdminListen:   valueOr("MSR_ADMIN_LISTEN", defaultAdminListen),
+		GatewayListen: valueOr("MSR_GATEWAY_LISTEN", defaultGatewayListen),
 		PGDSN:         strings.TrimSpace(os.Getenv("MSR_PG_DSN")),
 		GatewayKey:    os.Getenv("MSR_GATEWAY_KEY"),
 		AdminKey:      os.Getenv("MSR_ADMIN_KEY"),
@@ -56,8 +59,14 @@ func Load() (Config, error) {
 	if cfg.GatewayKey != "" && cfg.GatewayKey == cfg.AdminKey {
 		errs = append(errs, "MSR_GATEWAY_KEY and MSR_ADMIN_KEY must differ")
 	}
-	if cfg.Listen == "" {
-		errs = append(errs, "MSR_LISTEN must not be empty")
+	if cfg.AdminListen == "" {
+		errs = append(errs, "MSR_ADMIN_LISTEN must not be empty")
+	}
+	if cfg.GatewayListen == "" {
+		errs = append(errs, "MSR_GATEWAY_LISTEN must not be empty")
+	}
+	if cfg.AdminListen == cfg.GatewayListen {
+		errs = append(errs, "MSR_ADMIN_LISTEN and MSR_GATEWAY_LISTEN must differ")
 	}
 
 	var err error

@@ -48,6 +48,33 @@ func (b *healthBackend) Set(context.Context, string, []byte, time.Duration) erro
 func (b *healthBackend) Del(context.Context, string) error                        { return nil }
 func (b *healthBackend) Ready(context.Context) bool                               { return b.ready }
 
+func TestSplitHandlersKeepManagementAndGatewayRoutesSeparate(t *testing.T) {
+	api := &Server{
+		Gateway: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }),
+		Admin:   http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }),
+	}
+	tests := []struct {
+		name    string
+		handler http.Handler
+		path    string
+		want    int
+	}{
+		{name: "admin route on admin listener", handler: api.AdminHandler(), path: "/admin/groups", want: http.StatusNoContent},
+		{name: "gateway route rejected by admin listener", handler: api.AdminHandler(), path: "/v1/models", want: http.StatusNotFound},
+		{name: "gateway route on gateway listener", handler: api.GatewayHandler(), path: "/v1/models", want: http.StatusNoContent},
+		{name: "admin route rejected by gateway listener", handler: api.GatewayHandler(), path: "/admin/groups", want: http.StatusNotFound},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			test.handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, test.path, nil))
+			if recorder.Code != test.want {
+				t.Fatalf("status = %d, want %d", recorder.Code, test.want)
+			}
+		})
+	}
+}
+
 func TestStructuredGatewayLogIsCompleteAndSecretFree(t *testing.T) {
 	var buffer bytes.Buffer
 	logger := SlogLogger{Log: slog.New(slog.NewJSONHandler(&buffer, nil))}

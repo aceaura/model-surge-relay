@@ -1,6 +1,6 @@
 # ModelSurge Relay API
 
-独立三协议模型网关的客户端与管理接口。Docker Compose 默认 Base URL 为 `http://127.0.0.1:8081`；Go 直跑默认监听 `:8080`。
+独立三协议模型网关的客户端与管理接口。Docker Compose 与 Go 直跑默认将管理面监听在 `:12346`（本机 Base URL 为 `http://127.0.0.1:12346`），公共协议面监听在 `:12347`（本机 Base URL 为 `http://127.0.0.1:12347`）。两个监听仅挂载各自接口与 `/healthz`，不能跨端口访问另一面的路由。
 
 > 当前架构为 **Downstream → Group → Upstream**。Downstream 名是公开模型名；Group 是内部编排层；Upstream 是独立端点。两类关系均为有序、可启停的 N:N 绑定。旧 `/admin/groups/{id}/members` 和 Group dry-run 不再挂载。
 

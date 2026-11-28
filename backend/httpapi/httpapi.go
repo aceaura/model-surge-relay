@@ -25,6 +25,22 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
+// AdminHandler exposes only the management plane and its health check.
+func (s *Server) AdminHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/admin/", s.Admin)
+	mux.HandleFunc("GET /healthz", s.health)
+	return mux
+}
+
+// GatewayHandler exposes only the client protocol plane and its health check.
+func (s *Server) GatewayHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/v1/", s.Gateway)
+	mux.HandleFunc("GET /healthz", s.health)
+	return mux
+}
+
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	database := s.Store.Ping(r.Context()) == nil
 	cacheReady := s.Cache.Ready(r.Context())

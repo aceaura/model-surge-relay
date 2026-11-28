@@ -28,9 +28,9 @@ export MSR_ADMIN_KEY='替换为独立管理密钥'
 docker compose up -d --build
 ```
 
-Compose 提供 PostgreSQL 16、Redis 7 和后端，网关绑定 `127.0.0.1:8081`。开发环境的 PG/Redis 分别映射到本机 `5433/6380`，生产部署不应公开这些端口。
+Compose 提供 PostgreSQL 16、Redis 7 和后端。管理面绑定 `127.0.0.1:12346`，公共协议面绑定 `127.0.0.1:12347`，两个监听仅挂载各自接口和 `GET /healthz`。开发环境的 PG/Redis 分别映射到本机 `5433/6380`，生产部署不应公开这些端口。
 
-启动 `frontend/` 下的 Flutter Windows 管理端，在「连接设置」填写 `http://127.0.0.1:8081` 和 `MSR_ADMIN_KEY`，然后依次：
+启动 `frontend/` 下的 Flutter Windows 管理端，在「连接设置」填写 `http://127.0.0.1:12346` 和 `MSR_ADMIN_KEY`，然后依次：
 
 1. 在「上游管理」创建独立上游。
 2. 在「组管理」创建内部组并绑定、排序上游。
@@ -51,7 +51,7 @@ Downstream 的名称就是公开 `model`。Relay 只把请求交给相同协议�
 客户端端点使用 `Authorization: Bearer $MSR_GATEWAY_KEY`：
 
 ```bash
-curl http://127.0.0.1:8081/v1/chat/completions \
+curl http://127.0.0.1:12347/v1/chat/completions \
   -H "Authorization: Bearer $MSR_GATEWAY_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"model":"my-downstream","messages":[{"role":"user","content":"hello"}],"stream":false}'
@@ -85,7 +85,8 @@ API Key 可空，以支持无认证上游。读取配置时永不返回 API Key 
 | `MSR_REDIS_PASSWORD` | 否 | 空 | Redis 密码 |
 | `MSR_REDIS_DB` | 否 | `0` | Redis 逻辑库 |
 | `MSR_CACHE_TTL` | 否 | `5m` | 配置缓存 TTL，必须为正 |
-| `MSR_LISTEN` | 否 | `:8080` | 服务监听地址 |
+| `MSR_ADMIN_LISTEN` | 否 | `:12346` | 管理面监听地址，仅挂载 `/admin/*` 和健康检查 |
+| `MSR_GATEWAY_LISTEN` | 否 | `:12347` | 公共协议面监听地址，仅挂载 `/v1/*` 和健康检查 |
 | `MSR_COOLDOWN_THRESHOLD` | 否 | `3` | 启发式冷却的连续失败阈值 |
 | `MSR_COOLDOWN_DURATION` | 否 | `1m` | 启发式冷却时长 |
 | `MSR_RESPONSE_HEADER_TIMEOUT` | 否 | `60s` | 上游响应头超时，不限制正常流式总时长 |
