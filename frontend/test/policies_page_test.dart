@@ -468,6 +468,24 @@ void main() {
           .value,
       isTrue,
     );
+    final catalogRow = tester.getRect(
+      find.byKey(const Key('policy-upstream-option-u1')),
+    );
+    expect(catalogRow.height, lessThanOrEqualTo(56));
+    expect(
+      tester
+          .getRect(find.byKey(const Key('policy-upstream-catalog-list')))
+          .height,
+      lessThan(150),
+    );
+    expect(
+      tester.getCenter(find.byKey(const Key('policy-upstream-native-u1'))).dy,
+      closeTo(catalogRow.center.dy, 1),
+    );
+    expect(
+      tester.getCenter(find.byKey(const Key('policy-upstream-url-u1'))).dy,
+      closeTo(catalogRow.center.dy, 1),
+    );
 
     await _tap(tester, find.byKey(const Key('policy-member-up-u2')));
     await _tap(tester, find.byKey(const Key('policy-member-toggle-u1')));

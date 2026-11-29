@@ -1049,10 +1049,12 @@ class _PolicyFormState extends State<PolicyForm> {
         side: BorderSide(color: context.tokens.border),
       ),
       clipBehavior: Clip.antiAlias,
-      child: SizedBox(
-        height: 240,
+      child: ConstrainedBox(
+        key: const Key('policy-upstream-catalog-list'),
+        constraints: const BoxConstraints(maxHeight: 240),
         child: ListView.separated(
-          padding: const EdgeInsets.symmetric(vertical: 4),
+          shrinkWrap: true,
+          padding: EdgeInsets.zero,
           itemCount: visible.length,
           separatorBuilder: (_, _) => Divider(
             height: 1,
@@ -1065,39 +1067,99 @@ class _PolicyFormState extends State<PolicyForm> {
             final selected = _bindings.any(
               (binding) => binding.upstreamId == upstream.id,
             );
-            return CheckboxListTile(
-              key: Key('policy-upstream-option-${upstream.id}'),
-              value: selected,
-              enabled: !_busy,
-              controlAffinity: ListTileControlAffinity.leading,
-              title: Text(
-                upstream.name,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              subtitle: Text(
-                '${protocolLabel(upstream.protocol)} · ${upstream.nativeModel}\n${upstream.baseUrl}',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 11.5),
-              ),
-              secondary: upstream.enabled
-                  ? null
-                  : Tooltip(
-                      message: '上游全局已禁用',
-                      child: Icon(
-                        Icons.pause_circle_outline,
-                        color: context.tokens.faint,
-                      ),
-                    ),
-              onChanged: (value) => _setSelected(upstream, value ?? false),
-            );
+            return _upstreamCatalogTile(upstream, selected);
           },
         ),
       ),
+    );
+  }
+
+  Widget _upstreamCatalogTile(Upstream upstream, bool selected) {
+    final t = context.tokens;
+    return CheckboxListTile(
+      key: Key('policy-upstream-option-${upstream.id}'),
+      value: selected,
+      enabled: !_busy,
+      selected: selected,
+      dense: true,
+      visualDensity: const VisualDensity(vertical: -4),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+      controlAffinity: ListTileControlAffinity.leading,
+      activeColor: t.primary,
+      selectedTileColor: t.primarySoft,
+      hoverColor: t.primarySoft,
+      checkboxShape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(4),
+      ),
+      title: SizedBox(
+        height: 40,
+        child: Row(
+          children: [
+            Expanded(
+              flex: 4,
+              child: Row(
+                children: [
+                  Icon(Icons.dns_outlined, size: 18, color: t.primary),
+                  const SizedBox(width: 7),
+                  Flexible(
+                    child: Text(
+                      upstream.name,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: t.ink,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  Flexible(
+                    child: Text(
+                      protocolLabel(upstream.protocol),
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 10.5, color: t.primaryInk),
+                    ),
+                  ),
+                  if (!upstream.enabled)
+                    Tooltip(
+                      message: '上游全局已禁用',
+                      child: Icon(
+                        Icons.pause_circle_outline,
+                        size: 16,
+                        color: t.faint,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              flex: 3,
+              child: Text(
+                upstream.nativeModel,
+                key: Key('policy-upstream-native-${upstream.id}'),
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11.5, color: t.faint),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              flex: 4,
+              child: Tooltip(
+                message: upstream.baseUrl,
+                child: Text(
+                  upstream.baseUrl,
+                  key: Key('policy-upstream-url-${upstream.id}'),
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: TextStyle(fontSize: 11.5, color: t.faint),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      onChanged: (value) => _setSelected(upstream, value ?? false),
     );
   }
 
