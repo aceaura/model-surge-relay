@@ -59,6 +59,100 @@ void main() {
     expect(write.containsKey('position'), isFalse);
   });
 
+  test('Upstream 推理档兼容旧 JSON 缺省、null 与非数值预算', () {
+    final upstream = Upstream.fromJson({
+      ...upstreamJson(id: 'u1'),
+      'efforts': null,
+      'effort_format': null,
+      'effort_in': null,
+      'effort_off': null,
+      'effort_budgets': null,
+      'effort_enabled': null,
+    });
+
+    expect(upstream.efforts, isEmpty);
+    expect(upstream.effortFormat, isEmpty);
+    expect(upstream.effortIn, isEmpty);
+    expect(upstream.effortOff, isEmpty);
+    expect(upstream.effortBudgets, isEmpty);
+    expect(upstream.effortEnabled, isFalse);
+
+    final malformed = Upstream.fromJson({
+      ...upstreamJson(id: 'u1'),
+      'efforts': [null, {'name': 'low', 'value': 'high'}],
+      'effort_budgets': {'low': 1024.0, 'bad': '4096'},
+    });
+    expect(malformed.efforts, [
+      const EffortEntry(name: 'low', value: 'high'),
+    ]);
+    expect(malformed.effortBudgets, {'low': 1024});
+  });
+
+  test('UpstreamDraft 推理档完整写入，新建默认与编辑拷贝保留字段', () {
+    final source = Upstream.fromJson({
+      ...upstreamJson(id: 'u1'),
+      'efforts': [
+        {'name': 'low', 'value': 'medium'},
+        {'name': 'none', 'value': 'none'},
+      ],
+      'effort_format': 'anthropic_effort',
+      'effort_in': 'openai_responses',
+      'effort_off': 'between_tools',
+      'effort_budgets': {'medium': 4000},
+      'effort_enabled': false,
+    });
+    final copied = UpstreamDraft.fromUpstream(source);
+    expect(copied.efforts, source.efforts);
+    expect(copied.effortFormat, 'anthropic_effort');
+    expect(copied.effortIn, 'openai_responses');
+    expect(copied.effortOff, 'between_tools');
+    expect(copied.effortBudgets, {'medium': 4000});
+    expect(copied.effortEnabled, isFalse);
+
+    final write = copied.copyWith(apiKey: 'secret').toWriteJson();
+    expect(write['efforts'], [
+      {'name': 'low', 'value': 'medium'},
+      {'name': 'none', 'value': 'none'},
+    ]);
+    expect(write['effort_format'], 'anthropic_effort');
+    expect(write['effort_in'], 'openai_responses');
+    expect(write['effort_off'], 'between_tools');
+    expect(write['effort_budgets'], {'medium': 4000});
+    expect(write['effort_enabled'], isFalse);
+
+    final replaced = copied.copyWith(
+      apiKey: 'secret',
+      efforts: const [EffortEntry(name: '2048', value: '4096')],
+      effortFormat: 'anthropic_budget',
+      effortIn: 'anthropic_budget',
+      effortOff: 'omit',
+      effortBudgets: const {'source': 2048},
+      effortEnabled: true,
+    );
+    expect(replaced.toWriteJson()['efforts'], [
+      {'name': '2048', 'value': '4096'},
+    ]);
+    expect(replaced.effortFormat, 'anthropic_budget');
+    expect(replaced.effortIn, 'anthropic_budget');
+    expect(replaced.effortOff, 'omit');
+    expect(replaced.effortBudgets, {'source': 2048});
+    expect(replaced.effortEnabled, isTrue);
+
+    final created = UpstreamDraft(
+      name: 'new',
+      protocol: 'openai_chat',
+      baseUrl: 'https://example.com',
+      nativeModel: 'gpt',
+      apiKey: 'secret',
+    ).toWriteJson();
+    expect(created['efforts'], isEmpty);
+    expect(created['effort_format'], 'openai_chat');
+    expect(created['effort_in'], 'openai_chat');
+    expect(created['effort_off'], isEmpty);
+    expect(created['effort_budgets'], isEmpty);
+    expect(created['effort_enabled'], isTrue);
+  });
+
   test('Logo 支持缺省、默认、内置与自定义 JSON，草稿拷贝保留标识', () {
     expect(Upstream.fromJson(upstreamJson(id: 'u1')).logo.kind, 'default');
     expect(Logo.fromJson(const {}).toWriteJson(), {'kind': 'default'});

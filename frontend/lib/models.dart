@@ -83,6 +83,48 @@ List<Map<String, dynamic>> _maps(Object? raw) {
   ];
 }
 
+List<EffortEntry> _efforts(Object? raw) {
+  if (raw is! List) return const [];
+  return [
+    for (final value in raw)
+      if (value is Map) EffortEntry.fromJson(_object(value)),
+  ];
+}
+
+Map<String, int> _intMap(Object? raw) {
+  if (raw is! Map) return const {};
+  return {
+    for (final entry in raw.entries)
+      if (entry.key is String && entry.value is num)
+        entry.key as String: (entry.value as num).toInt(),
+  };
+}
+
+/// 一行推理档映射：name=下游档位或预算阈值，value=上行档位、预算或 none。
+class EffortEntry {
+  const EffortEntry({required this.name, required this.value});
+
+  final String name;
+  final String value;
+
+  factory EffortEntry.fromJson(Map<String, dynamic> json) =>
+      EffortEntry(name: _str(json['name']), value: _str(json['value']));
+
+  Map<String, dynamic> toJson() => {'name': name, 'value': value};
+
+  EffortEntry copyWith({String? name, String? value}) => EffortEntry(
+    name: name ?? this.name,
+    value: value ?? this.value,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is EffortEntry && other.name == name && other.value == value;
+
+  @override
+  int get hashCode => Object.hash(name, value);
+}
+
 class CustomStrategy {
   const CustomStrategy({
     this.order = 'failover',
@@ -304,6 +346,12 @@ class Upstream {
     this.headers = const {},
     this.defaults = const {},
     this.overrides = const {},
+    this.efforts = const [],
+    this.effortFormat = '',
+    this.effortIn = '',
+    this.effortOff = '',
+    this.effortBudgets = const {},
+    this.effortEnabled = false,
     this.strip = const [],
     this.enabled = true,
     this.createdAt,
@@ -320,6 +368,12 @@ class Upstream {
   final Map<String, String> headers;
   final Map<String, dynamic> defaults;
   final Map<String, dynamic> overrides;
+  final List<EffortEntry> efforts;
+  final String effortFormat;
+  final String effortIn;
+  final String effortOff;
+  final Map<String, int> effortBudgets;
+  final bool effortEnabled;
   final List<String> strip;
   final bool enabled;
   final DateTime? createdAt;
@@ -338,10 +392,57 @@ class Upstream {
     headers: _headers(json['headers']),
     defaults: _object(json['defaults']),
     overrides: _object(json['overrides']),
+    efforts: _efforts(json['efforts']),
+    effortFormat: _str(json['effort_format']),
+    effortIn: _str(json['effort_in']),
+    effortOff: _str(json['effort_off']),
+    effortBudgets: _intMap(json['effort_budgets']),
+    effortEnabled: _bool(json['effort_enabled']),
     strip: _strings(json['strip']),
     enabled: _bool(json['enabled']),
     createdAt: _time(json['created_at']),
     updatedAt: _time(json['updated_at']),
+  );
+
+  Upstream copyWith({
+    String? name,
+    String? protocol,
+    String? baseUrl,
+    bool? apiKeyConfigured,
+    String? nativeModel,
+    Logo? logo,
+    Map<String, String>? headers,
+    Map<String, dynamic>? defaults,
+    Map<String, dynamic>? overrides,
+    List<EffortEntry>? efforts,
+    String? effortFormat,
+    String? effortIn,
+    String? effortOff,
+    Map<String, int>? effortBudgets,
+    bool? effortEnabled,
+    List<String>? strip,
+    bool? enabled,
+  }) => Upstream(
+    id: id,
+    name: name ?? this.name,
+    protocol: protocol ?? this.protocol,
+    baseUrl: baseUrl ?? this.baseUrl,
+    apiKeyConfigured: apiKeyConfigured ?? this.apiKeyConfigured,
+    nativeModel: nativeModel ?? this.nativeModel,
+    logo: logo ?? this.logo,
+    headers: headers ?? this.headers,
+    defaults: defaults ?? this.defaults,
+    overrides: overrides ?? this.overrides,
+    efforts: efforts ?? this.efforts,
+    effortFormat: effortFormat ?? this.effortFormat,
+    effortIn: effortIn ?? this.effortIn,
+    effortOff: effortOff ?? this.effortOff,
+    effortBudgets: effortBudgets ?? this.effortBudgets,
+    effortEnabled: effortEnabled ?? this.effortEnabled,
+    strip: strip ?? this.strip,
+    enabled: enabled ?? this.enabled,
+    createdAt: createdAt,
+    updatedAt: updatedAt,
   );
 }
 
@@ -359,6 +460,12 @@ class UpstreamDraft {
     this.headers = const {},
     this.defaults = const {},
     this.overrides = const {},
+    this.efforts = const [],
+    this.effortFormat = 'openai_chat',
+    this.effortIn = 'openai_chat',
+    this.effortOff = '',
+    this.effortBudgets = const {},
+    this.effortEnabled = true,
     this.strip = const [],
     this.enabled = true,
   });
@@ -373,6 +480,12 @@ class UpstreamDraft {
   final Map<String, String> headers;
   final Map<String, dynamic> defaults;
   final Map<String, dynamic> overrides;
+  final List<EffortEntry> efforts;
+  final String effortFormat;
+  final String effortIn;
+  final String effortOff;
+  final Map<String, int> effortBudgets;
+  final bool effortEnabled;
   final List<String> strip;
   final bool enabled;
 
@@ -387,6 +500,12 @@ class UpstreamDraft {
     headers: upstream.headers,
     defaults: upstream.defaults,
     overrides: upstream.overrides,
+    efforts: upstream.efforts,
+    effortFormat: upstream.effortFormat,
+    effortIn: upstream.effortIn,
+    effortOff: upstream.effortOff,
+    effortBudgets: upstream.effortBudgets,
+    effortEnabled: upstream.effortEnabled,
     strip: upstream.strip,
     enabled: upstream.enabled,
   );
@@ -401,6 +520,12 @@ class UpstreamDraft {
     Map<String, String>? headers,
     Map<String, dynamic>? defaults,
     Map<String, dynamic>? overrides,
+    List<EffortEntry>? efforts,
+    String? effortFormat,
+    String? effortIn,
+    String? effortOff,
+    Map<String, int>? effortBudgets,
+    bool? effortEnabled,
     List<String>? strip,
     bool? enabled,
   }) => UpstreamDraft(
@@ -414,6 +539,12 @@ class UpstreamDraft {
     headers: headers ?? this.headers,
     defaults: defaults ?? this.defaults,
     overrides: overrides ?? this.overrides,
+    efforts: efforts ?? this.efforts,
+    effortFormat: effortFormat ?? this.effortFormat,
+    effortIn: effortIn ?? this.effortIn,
+    effortOff: effortOff ?? this.effortOff,
+    effortBudgets: effortBudgets ?? this.effortBudgets,
+    effortEnabled: effortEnabled ?? this.effortEnabled,
     strip: strip ?? this.strip,
     enabled: enabled ?? this.enabled,
   );
@@ -434,6 +565,12 @@ class UpstreamDraft {
       'headers': headers,
       'defaults': defaults,
       'overrides': overrides,
+      'efforts': [for (final effort in efforts) effort.toJson()],
+      'effort_format': effortFormat,
+      'effort_in': effortIn,
+      'effort_off': effortOff,
+      'effort_budgets': effortBudgets,
+      'effort_enabled': effortEnabled,
       'strip': strip,
       'enabled': enabled,
     };

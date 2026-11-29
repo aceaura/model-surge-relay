@@ -243,6 +243,7 @@ func replacePolicyUpstreams(ctx context.Context, tx pgx.Tx, policyID string, inp
 func listPolicyUpstreams(ctx context.Context, db policyDB, policyID string) ([]domain.PolicyUpstreamBinding, error) {
 	rows, err := db.Query(ctx, `SELECT pu.enabled, pu.position, u.id, u.name, u.protocol,
 		u.base_url, u.api_key, u.native_model, u.logo, u.headers_json, u.defaults, u.overrides,
+		u.efforts, u.effort_format, u.effort_in, u.effort_off, u.effort_budgets, u.effort_enabled,
 		u.strip, u.enabled, u.created_at, u.updated_at
 		FROM policy_upstreams pu JOIN upstreams u ON u.id = pu.upstream_id
 		WHERE pu.policy_id = $1 ORDER BY pu.position, lower(u.name), u.id`, policyID)
@@ -254,16 +255,17 @@ func listPolicyUpstreams(ctx context.Context, db policyDB, policyID string) ([]d
 	for rows.Next() {
 		var binding domain.PolicyUpstreamBinding
 		var protocol string
-		var headers, defaults, overrides, strip, logo []byte
+		var headers, defaults, overrides, efforts, effortBudgets, strip, logo []byte
 		upstream := &binding.Upstream
 		if err := rows.Scan(&binding.Enabled, &binding.Position, &upstream.ID, &upstream.Name,
 			&protocol, &upstream.BaseURL, &upstream.APIKey, &upstream.NativeModel, &logo, &headers,
-			&defaults, &overrides, &strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
+			&defaults, &overrides, &efforts, &upstream.EffortFormat, &upstream.EffortIn, &upstream.EffortOff,
+			&effortBudgets, &upstream.EffortEnabled, &strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
 			return nil, err
 		}
 		binding.UpstreamID = upstream.ID
 		upstream.Protocol = domain.Protocol(protocol)
-		if err := decodeUpstreamJSON(upstream, logo, headers, defaults, overrides, strip); err != nil {
+		if err := decodeUpstreamJSON(upstream, logo, headers, defaults, overrides, efforts, effortBudgets, strip); err != nil {
 			return nil, err
 		}
 		upstream.CreatedAt = upstream.CreatedAt.UTC()

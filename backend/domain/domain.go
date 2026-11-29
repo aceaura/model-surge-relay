@@ -366,37 +366,49 @@ func validLogoMagic(mime string, decoded []byte) bool {
 // Upstream is an independently managed native endpoint. APIKey must never be
 // serialized by a read API; admin responses use UpstreamRead instead.
 type Upstream struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Protocol    Protocol          `json:"protocol"`
-	BaseURL     string            `json:"base_url"`
-	APIKey      string            `json:"-"`
-	NativeModel string            `json:"native_model"`
-	Logo        Logo              `json:"logo"`
-	Headers     map[string]string `json:"headers"`
-	Defaults    map[string]any    `json:"defaults"`
-	Overrides   map[string]any    `json:"overrides"`
-	Strip       []string          `json:"strip"`
-	Enabled     bool              `json:"enabled"`
-	CreatedAt   time.Time         `json:"created_at"`
-	UpdatedAt   time.Time         `json:"updated_at"`
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Protocol      Protocol          `json:"protocol"`
+	BaseURL       string            `json:"base_url"`
+	APIKey        string            `json:"-"`
+	NativeModel   string            `json:"native_model"`
+	Logo          Logo              `json:"logo"`
+	Headers       map[string]string `json:"headers"`
+	Defaults      map[string]any    `json:"defaults"`
+	Overrides     map[string]any    `json:"overrides"`
+	Efforts       []EffortEntry     `json:"efforts"`
+	EffortFormat  string            `json:"effort_format"`
+	EffortIn      string            `json:"effort_in"`
+	EffortOff     string            `json:"effort_off"`
+	EffortBudgets map[string]int    `json:"effort_budgets"`
+	EffortEnabled bool              `json:"effort_enabled"`
+	Strip         []string          `json:"strip"`
+	Enabled       bool              `json:"enabled"`
+	CreatedAt     time.Time         `json:"created_at"`
+	UpdatedAt     time.Time         `json:"updated_at"`
 }
 
 // UpstreamInput is a complete upstream write. APIKey is required for both
 // creation and replacement; enabled-only changes use a separate operation.
 type UpstreamInput struct {
-	ID          string            `json:"id,omitempty"`
-	Name        string            `json:"name"`
-	Protocol    Protocol          `json:"protocol"`
-	BaseURL     string            `json:"base_url"`
-	APIKey      *string           `json:"api_key,omitempty"`
-	NativeModel string            `json:"native_model"`
-	Logo        Logo              `json:"logo"`
-	Headers     map[string]string `json:"headers"`
-	Defaults    map[string]any    `json:"defaults"`
-	Overrides   map[string]any    `json:"overrides"`
-	Strip       []string          `json:"strip"`
-	Enabled     bool              `json:"enabled"`
+	ID            string            `json:"id,omitempty"`
+	Name          string            `json:"name"`
+	Protocol      Protocol          `json:"protocol"`
+	BaseURL       string            `json:"base_url"`
+	APIKey        *string           `json:"api_key,omitempty"`
+	NativeModel   string            `json:"native_model"`
+	Logo          Logo              `json:"logo"`
+	Headers       map[string]string `json:"headers"`
+	Defaults      map[string]any    `json:"defaults"`
+	Overrides     map[string]any    `json:"overrides"`
+	Efforts       []EffortEntry     `json:"efforts"`
+	EffortFormat  string            `json:"effort_format"`
+	EffortIn      string            `json:"effort_in"`
+	EffortOff     string            `json:"effort_off"`
+	EffortBudgets map[string]int    `json:"effort_budgets"`
+	EffortEnabled bool              `json:"effort_enabled"`
+	Strip         []string          `json:"strip"`
+	Enabled       bool              `json:"enabled"`
 }
 
 type UpstreamRead struct {
@@ -410,6 +422,12 @@ type UpstreamRead struct {
 	Headers          map[string]string `json:"headers"`
 	Defaults         map[string]any    `json:"defaults"`
 	Overrides        map[string]any    `json:"overrides"`
+	Efforts          []EffortEntry     `json:"efforts"`
+	EffortFormat     string            `json:"effort_format"`
+	EffortIn         string            `json:"effort_in"`
+	EffortOff        string            `json:"effort_off"`
+	EffortBudgets    map[string]int    `json:"effort_budgets"`
+	EffortEnabled    bool              `json:"effort_enabled"`
 	Strip            []string          `json:"strip"`
 	Enabled          bool              `json:"enabled"`
 	CreatedAt        time.Time         `json:"created_at"`
@@ -425,7 +443,9 @@ func (u Upstream) Read() UpstreamRead {
 		ID: u.ID, Name: u.Name, Protocol: u.Protocol, BaseURL: u.BaseURL,
 		APIKeyConfigured: u.APIKey != "", NativeModel: u.NativeModel, Logo: u.Logo.Normalized(), Headers: headers,
 		Defaults: cloneObject(u.Defaults), Overrides: cloneObject(u.Overrides),
-		Strip: append([]string{}, u.Strip...), Enabled: u.Enabled,
+		Efforts: append([]EffortEntry{}, u.Efforts...), EffortFormat: u.EffortFormat,
+		EffortIn: u.EffortIn, EffortOff: u.EffortOff, EffortBudgets: cloneBudgets(u.EffortBudgets),
+		EffortEnabled: u.EffortEnabled, Strip: append([]string{}, u.Strip...), Enabled: u.Enabled,
 		CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 	}
 }

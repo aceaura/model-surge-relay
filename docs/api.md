@@ -47,7 +47,7 @@ body 必须为对应协议的原生 JSON，`model` 为 Downstream 名。Relay �
 
 固定 `failover` 按成员 `position` 故障转移；固定 `round_robin` 通过 PostgreSQL 持久化游标轮换有效候选起点。`custom` 使用 `order` 选择顺序，以 `max_attempts` 限制整次客户端请求尝试数，并仅对 `retry_on` 中的 `transport`、401、403、408、429、5xx 条件切换。单请求内重试复用首次偏移。
 
-选中 Upstream 后，Relay 将 body 中的 `model` 改为 `native_model`，随后依次应用 `defaults`（根键缺失才填）、`overrides`（根键强制覆盖）与 `strip`（按点路径最后删除）。其余请求字段保持原样。
+选中 Upstream 后，Relay 将 body 中的 `model` 改为 `native_model`，随后依次应用 `defaults`（递归补缺）、推理档映射、`overrides`（递归强制压盖）与 `strip`（按点路径最后删除）。其余请求字段保持原样。
 
 ```json
 {"model":"fast","messages":[{"role":"user","content":"hello"}],"stream":true}
@@ -87,9 +87,15 @@ Upstream 读字段：
 | `logo` | object | 上游标识：`default`、`builtin` 或 `custom` |
 | `native_model` | string | 转发给上游的真实模型名 |
 | `headers` | object | 非认证自定义请求头 |
-| `defaults` | object | 默认参数，仅客户端根键缺失时填入 |
-| `overrides` | object | 覆盖参数，在 defaults 后强制压盖 |
-| `strip` | array<string> | 最后执行的点路径清除列表 |
+| `defaults` | object | 默认参数，与请求体递归合并；客户端已提供的对象键、数组或标量优先 |
+| `overrides` | object | 覆盖参数，在推理档映射后递归合并并强制压盖 |
+| `efforts` | array<object> | 有序推理档映射 `{name,value}`；`name` 是客户端档或预算阈值，`value` 是上行档、预算或 `none` |
+| `effort_format` | string | 上行格式：空为协议内置，或 `openai_chat/openai_responses/anthropic_effort/anthropic_budget/anthropic_adaptive/anthropic_off/gemini_level/gemini_budget` |
+| `effort_in` | string | 客户端推理档格式：空为自动，或 `openai_chat/openai_responses/anthropic_effort/anthropic_budget/anthropic_adaptive/anthropic_off` |
+| `effort_off` | string | `none` 在 Anthropic 族的写法：空为 `disabled`，或 `between_tools/omit` |
+| `effort_budgets` | object<string,int> | 档名到正整数预算的覆盖表；显式映射行中的数字预算优先 |
+| `effort_enabled` | bool | 是否读取、转换并重写推理档；旧数据迁移默认为 `false` |
+| `strip` | array<string> | 最后执行的点路径清除列表；实际删除后回收变空的中层对象 |
 | `enabled` | bool | 上游全局启停 |
 | `created_at` / `updated_at` | time | 时间戳 |
 
@@ -106,6 +112,15 @@ Upstream 读字段：
   "headers":{"x-tenant":"demo"},
   "defaults":{"temperature":0.6},
   "overrides":{"max_tokens":4096},
+  "efforts":[
+    {"name":"low","value":"low"},
+    {"name":"high","value":"high"}
+  ],
+  "effort_format":"openai_chat",
+  "effort_in":"openai_chat",
+  "effort_off":"",
+  "effort_budgets":{"low":1024,"high":10000},
+  "effort_enabled":true,
   "strip":["metadata.internal_trace"],
   "enabled":true
 }
@@ -114,6 +129,8 @@ Upstream 读字段：
 POST 返回 201 + UpstreamRead。GET 返回 `{"upstreams":[...]}`。`api_key` 是必填字段，必须手动提交非空、非空白字符串；缺省、空串或纯空白均返回 400 + `field=api_key`。读取响应永不返回密钥明文。
 
 Logo 使用统一对象 `{kind,vendor?,data?,mime?}`。`default` 不携带其他字段；`builtin.vendor` 支持 `anthropic/openai/gemini/kimi/kiro/deepseek/opencode/ark/bailian`；`custom` 使用原始 base64 `data` 和 `mime`，仅支持 PNG/JPEG/WebP 且解码后不超过 256 KiB。缺省 Logo 按 `{"kind":"default"}` 处理，旧数据启动迁移后同样使用默认标识。
+
+推理档与参数定稿顺序为 **defaults → effort → overrides → strip**。显式 `effort_in` 先读取客户端字段；未命中时可回退到网关扩展字段 `reasoning_level` 数字档。命中后按 `efforts` 矫正或映射，清除已知推理档残留键，再按 `effort_format` 写入。`reasoning_level` 无论是否启用转换都会消费即删，不会发给上游。`effort_enabled=false` 时不读取、不剥离、不重写其他推理档字段。显式格式下映射档名和预算值按对应词表校验；`anthropic_off` 是无档位格式，要求 `efforts=[]`。旧写请求省略这些字段时保存为空配置并关闭转换，存量行升级也保持关闭。
 
 ### 查询、修改或删除
 

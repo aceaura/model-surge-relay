@@ -133,6 +133,12 @@ func TestUpstreamCRUDKeyReplacementJSONAndPersistence(t *testing.T) {
 		"nested":      map[string]any{"items": []any{json.Number("1"), "two", true, nil}},
 	}
 	configured.Overrides = map[string]any{"top_p": json.Number("0.8")}
+	configured.Efforts = []domain.EffortEntry{{Name: "low", Value: "medium"}, {Name: "high", Value: "max"}}
+	configured.EffortFormat = "openai_responses"
+	configured.EffortIn = "openai_chat"
+	configured.EffortOff = "between_tools"
+	configured.EffortBudgets = map[string]int{"medium": 5000, "max": 30000}
+	configured.EffortEnabled = true
 	configured.Strip = []string{"metadata.remove", "obsolete"}
 	created := createTestUpstream(t, st, configured)
 	if created.ID == "" || created.APIKey != "upstream-secret" || created.BaseURL != "https://example.test/prefix" ||
@@ -140,7 +146,9 @@ func TestUpstreamCRUDKeyReplacementJSONAndPersistence(t *testing.T) {
 		t.Fatalf("created upstream = %+v", created)
 	}
 	if !reflect.DeepEqual(created.Headers, configured.Headers) || !reflect.DeepEqual(created.Defaults, configured.Defaults) ||
-		!reflect.DeepEqual(created.Overrides, configured.Overrides) || !reflect.DeepEqual(created.Strip, configured.Strip) {
+		!reflect.DeepEqual(created.Overrides, configured.Overrides) || !reflect.DeepEqual(created.Efforts, configured.Efforts) ||
+		created.EffortFormat != configured.EffortFormat || created.EffortIn != configured.EffortIn || created.EffortOff != configured.EffortOff ||
+		!reflect.DeepEqual(created.EffortBudgets, configured.EffortBudgets) || !created.EffortEnabled || !reflect.DeepEqual(created.Strip, configured.Strip) {
 		t.Fatalf("JSON round trip = %+v, want %+v", created, configured)
 	}
 
@@ -155,12 +163,20 @@ func TestUpstreamCRUDKeyReplacementJSONAndPersistence(t *testing.T) {
 
 	defaults := createTestUpstream(t, st, testUpstreamInput("a-defaults", domain.Anthropic))
 	if defaults.APIKey != "test-upstream-secret" || defaults.Logo != (domain.Logo{Kind: domain.LogoDefault}) || defaults.Headers == nil || defaults.Defaults == nil || defaults.Overrides == nil || defaults.Strip == nil ||
-		len(defaults.Headers) != 0 || len(defaults.Defaults) != 0 || len(defaults.Overrides) != 0 || len(defaults.Strip) != 0 {
+		defaults.Efforts == nil || defaults.EffortBudgets == nil || defaults.EffortEnabled || defaults.EffortFormat != "" || defaults.EffortIn != "" || defaults.EffortOff != "" ||
+		len(defaults.Headers) != 0 || len(defaults.Defaults) != 0 || len(defaults.Overrides) != 0 || len(defaults.Strip) != 0 || len(defaults.Efforts) != 0 || len(defaults.EffortBudgets) != 0 {
 		t.Fatalf("upstream defaults = %+v", defaults)
 	}
 	stored, err := st.GetUpstream(ctx, created.ID)
 	if err != nil || !reflect.DeepEqual(stored, created) {
 		t.Fatalf("GetUpstream = %+v, %v; want %+v", stored, err, created)
+	}
+	policy := createTestPolicy(t, st, "effort member policy", domain.PolicyUpstreamBindingInput{UpstreamID: created.ID, Enabled: true})
+	member := policy.Upstreams[0].Upstream
+	if !reflect.DeepEqual(member.Efforts, configured.Efforts) || member.EffortFormat != configured.EffortFormat ||
+		member.EffortIn != configured.EffortIn || member.EffortOff != configured.EffortOff ||
+		!reflect.DeepEqual(member.EffortBudgets, configured.EffortBudgets) || !member.EffortEnabled {
+		t.Fatalf("policy member lost effort configuration: %+v", member)
 	}
 	listed, err := st.ListUpstreams(ctx)
 	if err != nil || len(listed) != 2 || listed[0].ID != defaults.ID || listed[1].ID != created.ID {
@@ -175,12 +191,20 @@ func TestUpstreamCRUDKeyReplacementJSONAndPersistence(t *testing.T) {
 	updatedInput.Headers = map[string]string{"X-New": "value"}
 	updatedInput.Defaults = map[string]any{"replacement": true, "integer": json.Number("7")}
 	updatedInput.Overrides = map[string]any{"max_tokens": json.Number("1024")}
+	updatedInput.Efforts = []domain.EffortEntry{{Name: "high", Value: "high"}}
+	updatedInput.EffortFormat = "openai_chat"
+	updatedInput.EffortIn = "openai_responses"
+	updatedInput.EffortOff = "omit"
+	updatedInput.EffortBudgets = map[string]int{"high": 12000}
+	updatedInput.EffortEnabled = true
 	updatedInput.Strip = []string{"new.path"}
 	updatedInput.Enabled = false
 	updated, err := st.UpdateUpstream(ctx, created.ID, updatedInput)
 	if err != nil || updated.APIKey != "replacement-secret" || updated.Protocol != domain.OpenAIResponses ||
 		!reflect.DeepEqual(updated.Logo, updatedInput.Logo) || updated.Enabled || !updated.CreatedAt.Equal(created.CreatedAt) || !reflect.DeepEqual(updated.Defaults, updatedInput.Defaults) ||
-		!reflect.DeepEqual(updated.Overrides, updatedInput.Overrides) || !reflect.DeepEqual(updated.Strip, updatedInput.Strip) {
+		!reflect.DeepEqual(updated.Overrides, updatedInput.Overrides) || !reflect.DeepEqual(updated.Efforts, updatedInput.Efforts) ||
+		updated.EffortFormat != updatedInput.EffortFormat || updated.EffortIn != updatedInput.EffortIn || updated.EffortOff != updatedInput.EffortOff ||
+		!reflect.DeepEqual(updated.EffortBudgets, updatedInput.EffortBudgets) || !updated.EffortEnabled || !reflect.DeepEqual(updated.Strip, updatedInput.Strip) {
 		t.Fatalf("complete update must replace key and JSON: %+v, %v", updated, err)
 	}
 
@@ -244,16 +268,24 @@ func TestSetUpstreamEnabledPreservesSecretAndConfiguration(t *testing.T) {
 	st := testStore(t)
 	input := testUpstreamInput("toggle", domain.OpenAIChat)
 	input.Logo = domain.Logo{Kind: domain.LogoCustom, Data: base64.StdEncoding.EncodeToString([]byte{0xff, 0xd8, 0xff, 0x01}), MIME: "image/jpeg"}
+	input.Efforts = []domain.EffortEntry{{Name: "low", Value: "medium"}}
+	input.EffortFormat = "openai_chat"
+	input.EffortBudgets = map[string]int{"medium": 5000}
+	input.EffortEnabled = true
 	created := createTestUpstream(t, st, input)
 
 	disabled, err := st.SetUpstreamEnabled(ctx, created.ID, false)
 	if err != nil || disabled.Enabled || disabled.APIKey != created.APIKey || disabled.Name != created.Name ||
-		!reflect.DeepEqual(disabled.Logo, created.Logo) || !disabled.CreatedAt.Equal(created.CreatedAt) || disabled.UpdatedAt.Before(created.UpdatedAt) {
+		!reflect.DeepEqual(disabled.Logo, created.Logo) || !reflect.DeepEqual(disabled.Efforts, created.Efforts) ||
+		disabled.EffortFormat != created.EffortFormat || !reflect.DeepEqual(disabled.EffortBudgets, created.EffortBudgets) || !disabled.EffortEnabled ||
+		!disabled.CreatedAt.Equal(created.CreatedAt) || disabled.UpdatedAt.Before(created.UpdatedAt) {
 		t.Fatalf("disable upstream = %+v, %v", disabled, err)
 	}
 	enabled, err := st.SetUpstreamEnabled(ctx, created.ID, true)
 	if err != nil || !enabled.Enabled || enabled.APIKey != created.APIKey || enabled.Name != created.Name ||
-		!reflect.DeepEqual(enabled.Logo, created.Logo) || !enabled.CreatedAt.Equal(created.CreatedAt) || enabled.UpdatedAt.Before(disabled.UpdatedAt) {
+		!reflect.DeepEqual(enabled.Logo, created.Logo) || !reflect.DeepEqual(enabled.Efforts, created.Efforts) ||
+		enabled.EffortFormat != created.EffortFormat || !reflect.DeepEqual(enabled.EffortBudgets, created.EffortBudgets) || !enabled.EffortEnabled ||
+		!enabled.CreatedAt.Equal(created.CreatedAt) || enabled.UpdatedAt.Before(disabled.UpdatedAt) {
 		t.Fatalf("enable upstream = %+v, %v", enabled, err)
 	}
 	_, err = st.SetUpstreamEnabled(ctx, "missing-upstream", true)
@@ -313,6 +345,13 @@ func TestUpstreamValidationAndMissingIDs(t *testing.T) {
 		{"overrides JSON", "overrides", func(input *domain.UpstreamInput) { input.Overrides = map[string]any{"bad": make(chan int)} }},
 		{"strip empty segment", "strip", func(input *domain.UpstreamInput) { input.Strip = []string{"valid.path", "invalid..path"} }},
 		{"strip empty path", "strip", func(input *domain.UpstreamInput) { input.Strip = []string{""} }},
+		{"effort format", "effort_format", func(input *domain.UpstreamInput) { input.EffortFormat = "unknown" }},
+		{"effort input", "effort_in", func(input *domain.UpstreamInput) { input.EffortIn = "gemini_level" }},
+		{"effort mapping", "efforts", func(input *domain.UpstreamInput) {
+			input.EffortFormat = "openai_chat"
+			input.Efforts = []domain.EffortEntry{{Name: "low", Value: "ultra"}}
+		}},
+		{"effort budget override", "effort_budgets", func(input *domain.UpstreamInput) { input.EffortBudgets = map[string]int{"low": 0} }},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

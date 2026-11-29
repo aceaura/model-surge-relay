@@ -60,6 +60,23 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request["model"] != "native-"+string(protocol) || request["prompt"] != bodyMarker {
 				t.Errorf("upstream request = %v, %v", request, err)
 			}
+			if _, exists := request["reasoning_level"]; exists {
+				t.Errorf("reasoning_level leaked for %s: %v", protocol, request)
+			}
+			switch protocol {
+			case domain.OpenAIChat:
+				if request["reasoning_effort"] != "high" {
+					t.Errorf("chat effort = %v", request)
+				}
+			case domain.OpenAIResponses:
+				if request["reasoning"].(map[string]any)["effort"] != "high" {
+					t.Errorf("responses effort = %v", request)
+				}
+			case domain.Anthropic:
+				if request["output_config"].(map[string]any)["effort"] != "high" {
+					t.Errorf("anthropic effort = %v", request)
+				}
+			}
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, responses[protocol])
 		}))
@@ -89,7 +106,10 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 	var response *http.Response
 	for _, p := range domain.Protocols() {
 		logo := domain.Logo{Kind: domain.LogoBuiltin, Vendor: vendors[p]}
-		response = adminRequest(http.MethodPost, "/admin/upstreams", domain.UpstreamInput{Name: string(p), Protocol: p, BaseURL: upstreams[p].URL, APIKey: &secret, NativeModel: "native-" + string(p), Logo: logo, Headers: map[string]string{}, Enabled: true})
+		response = adminRequest(http.MethodPost, "/admin/upstreams", domain.UpstreamInput{
+			Name: string(p), Protocol: p, BaseURL: upstreams[p].URL, APIKey: &secret, NativeModel: "native-" + string(p), Logo: logo,
+			Headers: map[string]string{}, Efforts: []domain.EffortEntry{{Name: "high", Value: "high"}}, EffortEnabled: true, Enabled: true,
+		})
 		rawUpstream, _ := io.ReadAll(response.Body)
 		response.Body.Close()
 		if response.StatusCode != 201 || bytes.Contains(rawUpstream, []byte(secret)) || bytes.Contains(rawUpstream, []byte(`"api_key":`)) {
@@ -99,8 +119,8 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 		if err := json.Unmarshal(rawUpstream, &created); err != nil {
 			t.Fatal(err)
 		}
-		if created.Logo != logo {
-			t.Fatalf("upstream logo = %+v, want %+v", created.Logo, logo)
+		if created.Logo != logo || len(created.Efforts) != 1 || created.Efforts[0].Name != "high" || !created.EffortEnabled || created.EffortBudgets == nil {
+			t.Fatalf("upstream effort/logo = %+v", created)
 		}
 		logos[created.ID] = logo
 		bindings = append(bindings, domain.PolicyUpstreamBindingInput{UpstreamID: created.ID, Enabled: true})
@@ -123,7 +143,7 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 	response.Body.Close()
 
 	for _, p := range domain.Protocols() {
-		requestBody := `{"model":"public-e2e","prompt":"` + bodyMarker + `"}`
+		requestBody := `{"model":"public-e2e","prompt":"` + bodyMarker + `","reasoning_level":1}`
 		request, _ := http.NewRequest(http.MethodPost, server.URL+p.Path(), strings.NewReader(requestBody))
 		request.Header.Set("Authorization", "Bearer "+gatewayKey)
 		request.Header.Set("Content-Type", "application/json")
@@ -166,8 +186,8 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 	states = runtimepkg.New(st, 3, time.Minute)
 	for _, binding := range bindings {
 		upstream, err := st.GetUpstream(context.Background(), binding.UpstreamID)
-		if err != nil || upstream.Logo != logos[binding.UpstreamID] {
-			t.Fatalf("restart upstream logo = %+v, %v; want %+v", upstream.Logo, err, logos[binding.UpstreamID])
+		if err != nil || upstream.Logo != logos[binding.UpstreamID] || len(upstream.Efforts) != 1 || upstream.Efforts[0].Value != "high" || !upstream.EffortEnabled {
+			t.Fatalf("restart upstream effort/logo = %+v, %v", upstream, err)
 		}
 	}
 	persisted, err := states.List(context.Background())

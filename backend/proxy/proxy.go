@@ -89,7 +89,7 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 	if err != nil {
 		return Result{Err: errors.New("rewrite native model")}
 	}
-	body, err = ApplyParams(body, upstream.Defaults, upstream.Overrides, upstream.Strip)
+	body, err = ApplyUpstreamBody(body, upstream)
 	if err != nil {
 		return Result{Err: errors.New("apply upstream parameters")}
 	}

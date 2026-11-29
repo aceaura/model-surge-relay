@@ -12,7 +12,7 @@ Go 后端：Downstream → Policy → Upstream 单策略路由、原生代理、
 PostgreSQL 16（唯一权威存储） + Redis 7（可降级配置缓存）
 ```
 
-- **Upstream**：独立协议端点，保存名称、协议、Base URL、必填 API Key、真实模型名、Logo、headers、`defaults`、`overrides`、`strip` 和启停。Logo 支持内置厂商、自定义上传和默认 Relay 标识。
+- **Upstream**：独立协议端点，保存名称、协议、Base URL、必填 API Key、真实模型名、Logo、headers、`defaults`、`overrides`、推理档映射、`strip` 和启停。Logo 支持内置厂商、自定义上传和默认 Relay 标识；推理档支持 OpenAI、Anthropic 与 Gemini 输出方言的行式映射、预算转换及关思考策略。
 - **Policy**：可复用策略分组，保存名称、备注、调度模式和启停；通过有序绑定引用任意多个 Upstream，支持固定故障转移、轮询及结构化自定义策略。
 - **Downstream**：客户端使用的公开 `model`；每个下游只引用一个 Policy，客户端协议端点只沿该策略解析候选。
 - Policy ↔ Upstream 绑定独立保存 `enabled` 和 `position`，为 N:N；Downstream → Policy 为 N:1。解除策略成员绑定不会删除 Upstream。
@@ -65,7 +65,7 @@ curl http://127.0.0.1:12347/v1/chat/completions \
 
 路由先过滤策略、成员和 Upstream 的启停、协议与冷却状态，再按策略生成候选。`failover` 按成员 `position` 依次执行；`round_robin` 使用 PostgreSQL 持久化游标轮换起点；`custom` 可配置顺序、全局尝试上限及传输、401、403、408、429、5xx 切换条件。同一 Upstream 在一次请求中至多尝试一次，单请求重试不会重复推进轮询游标。
 
-Relay 改写上游地址、认证头和真实 `model`，再按 defaults（缺失才填）→ overrides（强制覆盖）→ strip（点路径最后删除）处理参数。`stream=true` 时逐块转发原生 SSE。`GET /v1/models` 返回已启用 Downstream，并根据其唯一策略的有效成员动态推导协议数组。
+Relay 改写上游地址、认证头和真实 `model`，再按 defaults（递归补缺）→ 推理档映射 → overrides（递归强制压盖）→ strip（点路径最后删除）处理参数。推理档可声明客户端输入格式、上游输出格式、有序档位/预算映射和关思考策略；`reasoning_level` 数字档作为扩展入口消费即删，不泄漏上游。存量上游迁移后默认关闭转换，新上游可在管理端显式开启。`stream=true` 时逐块转发原生 SSE。`GET /v1/models` 返回已启用 Downstream，并根据其唯一策略的有效成员动态推导协议数组。
 
 ## 故障切换与缓存
 

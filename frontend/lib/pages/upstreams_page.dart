@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../api_client.dart';
@@ -562,6 +563,22 @@ class _UpstreamFormState extends State<UpstreamForm> {
   late String _protocol = _source?.protocol ?? protocols.first;
   late Logo _logo = _source?.logo ?? const Logo();
   late final bool _enabled = _source?.enabled ?? true;
+
+  // 推理档与 Upstream 模型表单一致：格式切换只矫正显示行，不卸载草稿。
+  int _nextEffortRowId = 0;
+  late final List<_EffortRow> _effortRows = _initialEffort();
+  late final List<EffortEntry> _initialEfforts = [
+    for (final row in _effortRows)
+      EffortEntry(name: row.name, value: row.value),
+  ];
+  late String _effortFormat;
+  late String _effortIn;
+  late String _effortOff = _source?.effortOff ?? '';
+  late bool _effortEnabled = _source?.effortEnabled ?? true;
+  late final Map<String, int> _effortBudgets = Map<String, int>.from(
+    _source?.effortBudgets ?? const {},
+  );
+
   late final List<_StripRow> _stripRows = [
     for (final path in _source?.strip ?? const <String>[]) _StripRow(path),
   ];
@@ -578,9 +595,34 @@ class _UpstreamFormState extends State<UpstreamForm> {
       widget.editing?.name ??
       (widget.copyFrom == null ? '' : '${widget.copyFrom!.name}-copy');
 
+  _EffortRow _makeEffortRow([String name = '', String value = '']) =>
+      _EffortRow(_nextEffortRowId++, name, value);
+
+  List<_EffortRow> _initialEffort() {
+    final source = _source;
+    if (source == null) return <_EffortRow>[];
+    final budgetEntry = source.effortIn == 'anthropic_budget';
+    final seen = <String>{};
+    final rows = <_EffortRow>[];
+    for (final entry in source.efforts) {
+      var name = entry.name.trim();
+      final value = entry.value.trim();
+      if (value.isEmpty) continue;
+      if (int.tryParse(name) != null && !budgetEntry) {
+        name = value.toLowerCase() == 'none' ? 'none' : value;
+      }
+      if (name.isEmpty) name = value;
+      if (!seen.add(name)) continue;
+      rows.add(_makeEffortRow(name, value));
+    }
+    return rows;
+  }
+
   @override
   void initState() {
     super.initState();
+    _effortFormat = _upstreamInit(_source?.effortFormat ?? '');
+    _effortIn = _entryInit(_source?.effortIn ?? '');
     for (final controller in [
       _name,
       _baseUrl,
@@ -627,6 +669,17 @@ class _UpstreamFormState extends State<UpstreamForm> {
     return true;
   }
 
+  bool _sameEfforts() {
+    if (_initialEfforts.length != _effortRows.length) return false;
+    for (var index = 0; index < _effortRows.length; index++) {
+      if (_initialEfforts[index].name != _effortRows[index].name ||
+          _initialEfforts[index].value != _effortRows[index].value) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   bool _computeDirty() =>
       _name.text.trim() != _initialName ||
       _protocol != (_source?.protocol ?? protocols.first) ||
@@ -636,6 +689,12 @@ class _UpstreamFormState extends State<UpstreamForm> {
       _headers.text != prettyJson(_source?.headers) ||
       _defaults.text != prettyJson(_source?.defaults) ||
       _overrides.text != prettyJson(_source?.overrides) ||
+      !_sameEfforts() ||
+      _effortFormat != _upstreamInit(_source?.effortFormat ?? '') ||
+      _effortIn != _entryInit(_source?.effortIn ?? '') ||
+      _effortOff != (_source?.effortOff ?? '') ||
+      !mapEquals(_effortBudgets, _source?.effortBudgets ?? const {}) ||
+      _effortEnabled != (_source?.effortEnabled ?? true) ||
       !_sameStrip() ||
       _apiKey.text.isNotEmpty;
 
@@ -725,6 +784,12 @@ class _UpstreamFormState extends State<UpstreamForm> {
       headers: headers,
       defaults: defaults!,
       overrides: overrides!,
+      efforts: _efforts,
+      effortFormat: _effortFormat,
+      effortIn: _effortIn,
+      effortOff: _effortOff,
+      effortBudgets: _effortBudgets,
+      effortEnabled: _effortEnabled,
       strip: [
         for (final row in _stripRows)
           if (row.controller.text.trim().isNotEmpty) row.controller.text.trim(),
@@ -794,6 +859,8 @@ class _UpstreamFormState extends State<UpstreamForm> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _basicSection(),
+                const SizedBox(height: 26),
+                _effortSection(),
                 const SizedBox(height: 26),
                 _headersSection(),
                 const SizedBox(height: 26),
@@ -913,6 +980,428 @@ class _UpstreamFormState extends State<UpstreamForm> {
     ),
   );
 
+  // ── 推理档（行式映射对：下游档 → 上行值）──
+
+  /// 无档位类上游恒提交空映射；已填行仍留在表单态，切回载档格式即恢复。
+  List<EffortEntry> get _efforts {
+    if (_offCategory) return const [];
+    return [
+      for (final row in _effortRows)
+        if (row.name.trim().isNotEmpty && row.value.trim().isNotEmpty)
+          EffortEntry(name: row.name.trim(), value: row.value.trim()),
+    ];
+  }
+
+  String get _effortSubtitle {
+    if (_offCategory) {
+      return '无档位（思考恒关） · 下游 $_effortIn → 上游 $_effortFormat';
+    }
+    final count = _efforts.length;
+    final base = count == 0 ? '不支持' : '$count 行映射';
+    return '$base · 下游 $_effortIn → 上游 $_effortFormat';
+  }
+
+  static const _entryFormats = [
+    'openai_chat',
+    'openai_responses',
+    'anthropic_effort',
+    'anthropic_budget',
+    'anthropic_adaptive',
+    'anthropic_off',
+  ];
+  static const _upstreamFormats = [
+    'openai_chat',
+    'openai_responses',
+    'anthropic_effort',
+    'anthropic_budget',
+    'anthropic_adaptive',
+    'anthropic_off',
+    'gemini_level',
+    'gemini_budget',
+  ];
+
+  static String _normalizeFormat(String format) => switch (format) {
+    'chat_completions' => 'openai_chat',
+    'responses' => 'openai_responses',
+    'anthropic' => 'anthropic_effort',
+    'gemini' => 'gemini_level',
+    _ => format,
+  };
+
+  static String _entryInit(String format) {
+    final normalized = _normalizeFormat(format);
+    return _entryFormats.contains(normalized)
+        ? normalized
+        : _entryFormats.first;
+  }
+
+  static String _upstreamInit(String format) {
+    final normalized = _normalizeFormat(format);
+    return _upstreamFormats.contains(normalized)
+        ? normalized
+        : _upstreamFormats.first;
+  }
+
+  static const _effortOffs = ['', 'between_tools', 'omit'];
+  static String _offLabel(String value) => switch (value) {
+    'between_tools' => 'between_tools（Sonnet 5.5 顶替 disabled）',
+    'omit' => '不写（上游思考恒开，0 档仅靠不声明承担）',
+    _ => 'disabled（标准：thinking 改写为 disabled）',
+  };
+
+  static const _formatCategories = <String, String>{
+    'openai_chat': 'effort',
+    'openai_responses': 'effort',
+    'anthropic_effort': 'effort',
+    'anthropic_adaptive': 'effort',
+    'gemini_level': 'effort',
+    'anthropic_budget': 'budget',
+    'gemini_budget': 'budget',
+    'anthropic_off': 'off',
+  };
+
+  String get _upstreamFormat => _normalizeFormat(_effortFormat);
+  String get _upstreamCategory => _formatCategories[_upstreamFormat] ?? '';
+  String get _entryCategory =>
+      _formatCategories[_normalizeFormat(_effortIn)] ?? '';
+
+  static const _levelVocabs = <String, List<String>>{
+    'openai_chat': ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    'openai_responses': [
+      'none',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ],
+    'anthropic_effort': ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+    'anthropic_adaptive': ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+    'gemini_level': ['none', 'LOW', 'HIGH'],
+  };
+
+  static List<String> _levelsFor(String format) =>
+      _levelVocabs[_normalizeFormat(format)] ?? const [];
+
+  static List<String> _options(List<String> vocab, String current) {
+    if (current.isNotEmpty && !vocab.contains(current)) {
+      return [...vocab, current];
+    }
+    return vocab;
+  }
+
+  bool get _offCategory => _upstreamCategory == 'off';
+  bool get _offRelevant => const {
+    'anthropic_effort',
+    'anthropic_budget',
+    'anthropic_adaptive',
+  }.contains(_upstreamFormat);
+
+  void _coerceRows() {
+    final inputLevels = _levelsFor(_effortIn);
+    final outputLevels = _levelsFor(_effortFormat);
+    String pick(List<String> levels, String wanted) {
+      if (levels.contains(wanted)) return wanted;
+      return levels.length > 1
+          ? levels[1]
+          : (levels.isNotEmpty ? levels[0] : wanted);
+    }
+
+    for (final row in _effortRows) {
+      if (_entryCategory == 'budget') {
+        if (int.tryParse(row.name.trim()) == null) row.name = '1024';
+      } else if (inputLevels.isNotEmpty) {
+        row.name = pick(inputLevels, row.name);
+      }
+      if (_upstreamCategory == 'budget') {
+        final value = row.value.trim();
+        if (value.toLowerCase() != 'none' && int.tryParse(value) == null) {
+          row.value = '4096';
+        }
+      } else if (outputLevels.isNotEmpty) {
+        row.value = pick(outputLevels, row.value);
+      }
+    }
+  }
+
+  _EffortRow _newRow() {
+    String firstTier(List<String> levels) => levels.length > 1
+        ? levels[1]
+        : (levels.isNotEmpty ? levels[0] : '');
+    return _makeEffortRow(
+      _entryCategory == 'budget' ? '2048' : firstTier(_levelsFor(_effortIn)),
+      _upstreamCategory == 'budget'
+          ? '4096'
+          : firstTier(_levelsFor(_effortFormat)),
+    );
+  }
+
+  Widget _effortSection() {
+    final rows = _effortRows;
+    final inputBudget = _entryCategory == 'budget';
+    final outputBudget = _upstreamCategory == 'budget';
+    final inputVocab = _levelsFor(_effortIn);
+    final outputVocab = _levelsFor(_effortFormat);
+    final upstreamField = LabeledField(
+      key: const ValueKey('upstream-effort-format-field'),
+      label: '上游格式',
+      hint: '读出的规范档按此形态写回体里发上游（决定上行字段结构）',
+      child: StyledDropdownFormField(
+        key: const ValueKey('upstream-effort-format'),
+        value: _effortFormat,
+        decoration: const InputDecoration(border: OutlineInputBorder()),
+        options: _upstreamFormats,
+        onChanged: (value) {
+          setState(() {
+            _effortFormat = value ?? _upstreamFormats.first;
+            _coerceRows();
+          });
+          _changed();
+        },
+      ),
+    );
+    return CollapsibleSection(
+      key: const Key('upstream-effort-section'),
+      icon: Icons.psychology_outlined,
+      title: '推理档',
+      subtitle: _effortSubtitle,
+      initiallyExpanded: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          LabeledField(
+            key: const ValueKey('upstream-effort-enabled-field'),
+            label: '推理档转换',
+            hint: '关闭后转发面不读不写不剥离,对话页选档不落笔',
+            child: SizedBox(
+              height: 40,
+              child: Row(
+                children: [
+                  Transform.translate(
+                    offset: const Offset(-4, 0),
+                    child: Switch(
+                      key: const ValueKey('upstream-effort-enabled'),
+                      value: _effortEnabled,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      onChanged: (value) {
+                        setState(() => _effortEnabled = value);
+                        _changed();
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    _effortEnabled ? '已开启' : '已关闭',
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          FormRow2(
+            LabeledField(
+              key: const ValueKey('upstream-effort-in-field'),
+              label: '下游格式',
+              hint: '体里已有的档位字段形态：网关按它读出规范档并剥掉原键',
+              child: StyledDropdownFormField(
+                key: const ValueKey('upstream-effort-in'),
+                value: _effortIn,
+                decoration: const InputDecoration(border: OutlineInputBorder()),
+                options: _entryFormats,
+                onChanged: (value) {
+                  setState(() {
+                    _effortIn = value ?? _entryFormats.first;
+                    _coerceRows();
+                  });
+                  _changed();
+                },
+              ),
+            ),
+            upstreamField,
+          ),
+          const SizedBox(height: 18),
+          if (_offRelevant) ...[
+            LabeledField(
+              key: const ValueKey('upstream-effort-off-field'),
+              label: '关思考落定（none 档怎么写）',
+              hint: 'disabled 标准 / between_tools（Sonnet 5.5）/ 不写（上游思考恒开）',
+              child: StyledDropdownFormField(
+                key: const ValueKey('upstream-effort-off-policy'),
+                value: _effortOff,
+                decoration: const InputDecoration(border: OutlineInputBorder()),
+                options: _effortOffs,
+                labelOf: _offLabel,
+                onChanged: (value) {
+                  setState(() => _effortOff = value ?? '');
+                  _changed();
+                },
+              ),
+            ),
+            const SizedBox(height: 18),
+          ],
+          if (_offCategory)
+            Text(
+              '无档位：剥掉下游档位字段后按关思考形态（thinking disabled）发上游，命中任何档位都关思考',
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).hintColor,
+              ),
+            )
+          else
+            LabeledField(
+              key: const ValueKey('upstream-effort-mode-field'),
+              label: '映射表',
+              hint: inputBudget
+                  ? '下游送预算数时按「不超过左值的最大行」匹配，取右列上行；左值按从小到大排列。右列 none=关思考（按上方落定形态写出）'
+                  : '每行=下游档→上行值；none=无思考，两端都可选，写上游时按该格式的关思考形态适配（openai 族原样写 none，anthropic 族按关思考落定，gemini 不落字段）；词表内但未声明的档按就低矫正，词表外的未知值取声明行排除 none 后的中间行（4 行选第 2、3 行选第 2、5 行选第 3）',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const SizedBox(width: 28),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          inputBudget ? '下游预算上限（tokens）' : '下游档（$_effortIn）',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Theme.of(context).hintColor,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 24),
+                      Expanded(
+                        child: Text(
+                          outputBudget
+                              ? '上行预算（tokens 或 none）'
+                              : '上行档（$_effortFormat）',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Theme.of(context).hintColor,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 48),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  for (var index = 0; index < rows.length; index++)
+                    Padding(
+                      key: rows[index].rowKey,
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 28,
+                            child: Text(
+                              '${index + 1}',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: Theme.of(context).hintColor,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: inputBudget
+                                ? TextFormField(
+                                    key: rows[index].nameKey,
+                                    initialValue: rows[index].name,
+                                    keyboardType: TextInputType.number,
+                                    decoration: const InputDecoration(
+                                      hintText: '阈值（tokens）',
+                                    ),
+                                    onChanged: (value) {
+                                      setState(() => rows[index].name = value);
+                                      _changed();
+                                    },
+                                  )
+                                : StyledDropdownFormField(
+                                    key: rows[index].nameKey,
+                                    value: rows[index].name.isEmpty
+                                        ? _options(inputVocab, '').firstOrNull
+                                        : rows[index].name,
+                                    options: _options(
+                                      inputVocab,
+                                      rows[index].name,
+                                    ),
+                                    onChanged: (value) {
+                                      setState(
+                                        () => rows[index].name = value ?? '',
+                                      );
+                                      _changed();
+                                    },
+                                  ),
+                          ),
+                          const SizedBox(width: 4),
+                          const Text('→'),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: outputBudget
+                                ? TextFormField(
+                                    key: rows[index].valueKey,
+                                    initialValue: rows[index].value,
+                                    decoration: const InputDecoration(
+                                      hintText: '数字或 none',
+                                    ),
+                                    onChanged: (value) {
+                                      setState(() => rows[index].value = value);
+                                      _changed();
+                                    },
+                                  )
+                                : StyledDropdownFormField(
+                                    key: rows[index].valueKey,
+                                    value: rows[index].value.isEmpty
+                                        ? _options(outputVocab, '').firstOrNull
+                                        : rows[index].value,
+                                    options: _options(
+                                      outputVocab,
+                                      rows[index].value,
+                                    ),
+                                    onChanged: (value) {
+                                      setState(
+                                        () => rows[index].value = value ?? '',
+                                      );
+                                      _changed();
+                                    },
+                                  ),
+                          ),
+                          IconButton(
+                            key: rows[index].deleteKey,
+                            tooltip: '删除',
+                            icon: const Icon(Icons.remove_circle_outline),
+                            onPressed: () {
+                              setState(() => _effortRows.removeAt(index));
+                              _changed();
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      key: const ValueKey('upstream-effort-add'),
+                      onPressed: () {
+                        setState(() => _effortRows.add(_newRow()));
+                        _changed();
+                      },
+                      icon: const Icon(Icons.add, size: 16),
+                      label: const Text('添加映射'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _headersSection() => CollapsibleSection(
     key: const Key('upstream-headers-section'),
     icon: Icons.http_outlined,
@@ -954,15 +1443,15 @@ class _UpstreamFormState extends State<UpstreamForm> {
     key: const Key('upstream-params-section'),
     icon: Icons.data_object_outlined,
     title: '附加参数',
-    subtitle: '默认参数补缺根键 · 覆盖参数随后强制压盖',
+    subtitle: '默认参数 · 覆盖参数（JSON）',
     initiallyExpanded: _hasParams,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         JsonField(
           key: const Key('upstream-defaults-field'),
-          label: '默认参数 defaults JSON（可空）',
-          helper: '根键缺失才填，例如 {"temperature":0.2}',
+          label: '默认参数',
+          helper: '调用方未提供该键时生效',
           controller: _defaults,
           onValidityChanged: (valid) {
             _defaultsValid = valid;
@@ -972,8 +1461,8 @@ class _UpstreamFormState extends State<UpstreamForm> {
         const SizedBox(height: 22),
         JsonField(
           key: const Key('upstream-overrides-field'),
-          label: '覆盖参数 overrides JSON（可空）',
-          helper: '强制压盖，例如 {"stream":true}',
+          label: '覆盖参数',
+          helper: '强制值，优先级最高',
           controller: _overrides,
           onValidityChanged: (valid) {
             _overridesValid = valid;
@@ -989,14 +1478,15 @@ class _UpstreamFormState extends State<UpstreamForm> {
     icon: Icons.cleaning_services_outlined,
     title: '清除配置',
     subtitle: _stripRows.isEmpty
-        ? '按点路径清除上行 JSON 字段 · 最后施加'
-        : '${_stripRows.length} 条路径 · 最后施加',
+        ? '按点路径清除上行 JSON 字段'
+        : '${_stripRows.length} 条路径',
     initiallyExpanded: _source?.strip.isNotEmpty ?? false,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          '请求体定稿后按点路径整键删除，优先级高于默认与覆盖参数；空行忽略。',
+          '每行一条点路径(如 metadata.user_id)。请求体定稿后按路径整键删除,'
+          '最后施加、优先级高于默认/覆盖参数;空行忽略。',
           style: Theme.of(context).textTheme.bodySmall,
         ),
         if (_stripRows.isNotEmpty) const SizedBox(height: 14),
@@ -1049,6 +1539,20 @@ class _UpstreamFormState extends State<UpstreamForm> {
       ],
     ),
   );
+}
+
+/// 纯字符串映射行；稳定行 Key 避免增删或格式切换时复用其他行的编辑态。
+class _EffortRow {
+  _EffortRow(this.id, [this.name = '', this.value = '']);
+
+  final int id;
+  String name;
+  String value;
+
+  Key get rowKey => ValueKey('upstream-effort-row-$id');
+  Key get nameKey => ValueKey('upstream-effort-name-$id');
+  Key get valueKey => ValueKey('upstream-effort-value-$id');
+  Key get deleteKey => ValueKey('upstream-effort-del-$id');
 }
 
 class _StripRow {

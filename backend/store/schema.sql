@@ -31,15 +31,27 @@ CREATE TABLE IF NOT EXISTS upstreams (
     native_model TEXT NOT NULL,
     logo         JSONB NOT NULL DEFAULT '{"kind":"default"}'::jsonb,
     headers_json JSONB NOT NULL DEFAULT '{}'::jsonb,
-    defaults     JSONB NOT NULL DEFAULT '{}'::jsonb,
-    overrides    JSONB NOT NULL DEFAULT '{}'::jsonb,
-    strip        JSONB NOT NULL DEFAULT '[]'::jsonb,
+    defaults       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    overrides      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    efforts        JSONB NOT NULL DEFAULT '[]'::jsonb,
+    effort_format  TEXT NOT NULL DEFAULT '',
+    effort_in      TEXT NOT NULL DEFAULT '',
+    effort_off     TEXT NOT NULL DEFAULT '',
+    effort_budgets JSONB NOT NULL DEFAULT '{}'::jsonb,
+    effort_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    strip          JSONB NOT NULL DEFAULT '[]'::jsonb,
     enabled      BOOLEAN NOT NULL,
     created_at   TIMESTAMPTZ NOT NULL,
     updated_at   TIMESTAMPTZ NOT NULL
 );
 
 ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS logo JSONB NOT NULL DEFAULT '{"kind":"default"}'::jsonb;
+ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS efforts JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS effort_format TEXT NOT NULL DEFAULT '';
+ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS effort_in TEXT NOT NULL DEFAULT '';
+ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS effort_off TEXT NOT NULL DEFAULT '';
+ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS effort_budgets JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS effort_enabled BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS upstream_runtime (
     upstream_id          TEXT PRIMARY KEY REFERENCES upstreams(id) ON DELETE CASCADE,

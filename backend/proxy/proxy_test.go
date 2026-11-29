@@ -65,6 +65,34 @@ func TestExecuteRewritesOnlyModelAndForwardsNativeResponse(t *testing.T) {
 	}
 }
 
+func TestExecuteUsesCompleteEffortPipeline(t *testing.T) {
+	upstreamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body["model"] != "native" || body["reasoning_effort"] != "medium" {
+			t.Errorf("complete upstream body = %v", body)
+		}
+		if _, exists := body["reasoning_level"]; exists {
+			t.Errorf("reasoning_level leaked in real forwarding: %v", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer upstreamServer.Close()
+	upstream := testUpstream(upstreamServer.URL)
+	upstream.EffortEnabled = true
+	upstream.EffortFormat = "openai_chat"
+	upstream.Efforts = []domain.EffortEntry{{Name: "low", Value: "medium"}}
+	result := (Attempt{Client: upstreamServer.Client(), Adapter: protocol.For(domain.OpenAIChat)}).Execute(
+		context.Background(), httptest.NewRecorder(), inbound(`{"model":"public","reasoning_level":1}`), upstream,
+		[]byte(`{"model":"public","reasoning_level":1}`), false)
+	if result.Err != nil || !result.Complete {
+		t.Fatalf("execute result = %+v", result)
+	}
+}
+
 func TestPolicySelectedStatusDoesNotCommit(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "30")

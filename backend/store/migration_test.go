@@ -231,6 +231,13 @@ func TestMigrationPreservesSingleGroupIdentityOrderAndRuntime(t *testing.T) {
 		policy.Upstreams[1].Upstream.Logo != (domain.Logo{Kind: domain.LogoDefault}) {
 		t.Fatalf("migrated member order = %+v", policy.Upstreams)
 	}
+	for _, binding := range policy.Upstreams {
+		upstream := binding.Upstream
+		if upstream.Efforts == nil || len(upstream.Efforts) != 0 || upstream.EffortBudgets == nil || len(upstream.EffortBudgets) != 0 ||
+			upstream.EffortFormat != "" || upstream.EffortIn != "" || upstream.EffortOff != "" || upstream.EffortEnabled {
+			t.Fatalf("legacy migration enabled or dropped effort defaults: %+v", upstream)
+		}
+	}
 	downstream, err := st.GetDownstream(ctx, "downstream-id")
 	if err != nil || downstream.ID != "downstream-id" || downstream.PolicyID != "group-id" || downstream.Enabled ||
 		downstream.Note != "downstream note" || !downstream.CreatedAt.Equal(createdAt) {

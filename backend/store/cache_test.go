@@ -137,6 +137,12 @@ func TestV3RouteCacheHitRetainsSecretAndNeverReadsV2Groups(t *testing.T) {
 	input.Headers = map[string]string{"X-Team": "relay"}
 	input.Defaults = map[string]any{"integer": json.Number("9007199254740993"), "nested": map[string]any{"default": true}}
 	input.Overrides = map[string]any{"top_p": json.Number("0.8")}
+	input.Efforts = []domain.EffortEntry{{Name: "low", Value: "medium"}}
+	input.EffortFormat = "openai_responses"
+	input.EffortIn = "openai_chat"
+	input.EffortOff = "between_tools"
+	input.EffortBudgets = map[string]int{"medium": 5000}
+	input.EffortEnabled = true
 	input.Strip = []string{"metadata.remove", "obsolete"}
 	upstream := createTestUpstream(t, st1, input)
 	policy := createTestPolicy(t, st1, "cached policy", domain.PolicyUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true})
@@ -151,6 +157,8 @@ func TestV3RouteCacheHitRetainsSecretAndNeverReadsV2Groups(t *testing.T) {
 	got := route.Policy.Upstreams[0].Upstream
 	if got.APIKey != "route-cache-secret" || got.Headers["X-Team"] != "relay" || !reflect.DeepEqual(got.Logo, input.Logo) ||
 		!reflect.DeepEqual(got.Defaults, input.Defaults) || !reflect.DeepEqual(got.Overrides, input.Overrides) ||
+		!reflect.DeepEqual(got.Efforts, input.Efforts) || got.EffortFormat != input.EffortFormat || got.EffortIn != input.EffortIn ||
+		got.EffortOff != input.EffortOff || !reflect.DeepEqual(got.EffortBudgets, input.EffortBudgets) || !got.EffortEnabled ||
 		!reflect.DeepEqual(got.Strip, input.Strip) {
 		t.Fatalf("private v3 route lost secret or parameters: %+v", got)
 	}
@@ -158,6 +166,8 @@ func TestV3RouteCacheHitRetainsSecretAndNeverReadsV2Groups(t *testing.T) {
 	if !ok || !bytes.Contains(raw, []byte("route-cache-secret")) || !bytes.Contains(raw, []byte(`"api_key"`)) ||
 		!bytes.Contains(raw, []byte(`"logo":{"kind":"custom","data":"`+input.Logo.Data+`","mime":"image/webp"}`)) ||
 		!bytes.Contains(raw, []byte("9007199254740993")) || !bytes.Contains(raw, []byte(`"policy"`)) ||
+		!bytes.Contains(raw, []byte(`"efforts":[{"name":"low","value":"medium"}]`)) || !bytes.Contains(raw, []byte(`"effort_enabled":true`)) ||
+		!bytes.Contains(raw, []byte(`"effort_budgets":{"medium":5000}`)) ||
 		bytes.Contains(raw, []byte(`"groups"`)) || bytes.Contains(raw, []byte(`"group_id"`)) {
 		t.Fatalf("single private v3 route snapshot = %s, present=%v", raw, ok)
 	}
@@ -181,7 +191,10 @@ func TestV3RouteCacheHitRetainsSecretAndNeverReadsV2Groups(t *testing.T) {
 		t.Fatalf("v3 cache hit counters: gets=%d sets=%d, want initial/recheck/hit gets=3 sets=1", gets, sets)
 	}
 	if cached.Policy.Upstreams[0].Upstream.APIKey != "route-cache-secret" ||
-		!reflect.DeepEqual(cached.Policy.Upstreams[0].Upstream.Defaults, input.Defaults) {
+		!reflect.DeepEqual(cached.Policy.Upstreams[0].Upstream.Defaults, input.Defaults) ||
+		!reflect.DeepEqual(cached.Policy.Upstreams[0].Upstream.Efforts, input.Efforts) ||
+		!reflect.DeepEqual(cached.Policy.Upstreams[0].Upstream.EffortBudgets, input.EffortBudgets) ||
+		cached.Policy.Upstreams[0].Upstream.EffortFormat != input.EffortFormat || !cached.Policy.Upstreams[0].Upstream.EffortEnabled {
 		t.Fatalf("v3 cache hit lost secret or JSON numbers: %+v", cached)
 	}
 }
@@ -422,6 +435,10 @@ func TestRealRedisV3RouteSnapshotRetainsPrivateConfig(t *testing.T) {
 	input.Logo = domain.Logo{Kind: domain.LogoBuiltin, Vendor: "deepseek"}
 	input.Defaults = map[string]any{"integer": json.Number("9007199254740993")}
 	input.Overrides = map[string]any{"enabled": true}
+	input.Efforts = []domain.EffortEntry{{Name: "high", Value: "max"}}
+	input.EffortFormat = "openai_chat"
+	input.EffortBudgets = map[string]int{"max": 30000}
+	input.EffortEnabled = true
 	input.Strip = []string{"private.path"}
 	upstream := createTestUpstream(t, st, input)
 	policy := createTestPolicy(t, st, "redis policy", domain.PolicyUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true})
@@ -432,7 +449,9 @@ func TestRealRedisV3RouteSnapshotRetainsPrivateConfig(t *testing.T) {
 	}
 	second, err := st.Route(ctx, downstream.Name)
 	if err != nil || !reflect.DeepEqual(second, first) || second.Policy.Upstreams[0].Upstream.APIKey != "redis-private-secret" ||
-		second.Policy.Upstreams[0].Upstream.Logo != input.Logo || !reflect.DeepEqual(second.Policy.Upstreams[0].Upstream.Defaults, input.Defaults) {
+		second.Policy.Upstreams[0].Upstream.Logo != input.Logo || !reflect.DeepEqual(second.Policy.Upstreams[0].Upstream.Defaults, input.Defaults) ||
+		!reflect.DeepEqual(second.Policy.Upstreams[0].Upstream.Efforts, input.Efforts) ||
+		!reflect.DeepEqual(second.Policy.Upstreams[0].Upstream.EffortBudgets, input.EffortBudgets) || !second.Policy.Upstreams[0].Upstream.EffortEnabled {
 		t.Fatalf("real Redis v3 route hit = %+v, %v", second, err)
 	}
 	raw, err := backend.Get(ctx, store.RoutesCacheKey)

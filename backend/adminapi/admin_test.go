@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -200,20 +201,31 @@ func TestUpstreamContractKeyReplacementParamsAndNoSecret(t *testing.T) {
 	first.Logo = domain.Logo{Kind: domain.LogoCustom, Data: base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nadmin")), MIME: "image/png"}
 	first.Defaults = map[string]any{"temperature": json.Number("0.2")}
 	first.Overrides = map[string]any{"top_p": json.Number("0.8")}
+	first.Efforts = []domain.EffortEntry{{Name: "low", Value: "medium"}}
+	first.EffortFormat = "openai_responses"
+	first.EffortIn = "openai_chat"
+	first.EffortOff = "between_tools"
+	first.EffortBudgets = map[string]int{"medium": 5000}
+	first.EffortEnabled = true
 	first.Strip = []string{"metadata.remove"}
 	created := f.request(t, http.MethodPost, "/admin/upstreams", first)
 	if created.Code != 201 || strings.Contains(created.Body.String(), secret) || strings.Contains(created.Body.String(), `"api_key":`) || strings.Contains(created.Body.String(), `"group_id"`) {
 		t.Fatalf("create upstream = %d %s", created.Code, created.Body.String())
 	}
 	read := decodeBody[domain.UpstreamRead](t, created)
-	if !read.APIKeyConfigured || read.Logo != first.Logo || read.Defaults["temperature"] != 0.2 || read.Overrides["top_p"] != 0.8 || len(read.Strip) != 1 {
+	if !read.APIKeyConfigured || read.Logo != first.Logo || read.Defaults["temperature"] != 0.2 || read.Overrides["top_p"] != 0.8 || len(read.Strip) != 1 ||
+		!reflect.DeepEqual(read.Efforts, first.Efforts) || read.EffortFormat != first.EffortFormat || read.EffortIn != first.EffortIn ||
+		read.EffortOff != first.EffortOff || !reflect.DeepEqual(read.EffortBudgets, first.EffortBudgets) || !read.EffortEnabled {
 		t.Fatalf("upstream read = %+v", read)
 	}
 	first.APIKey = stringKey("replacement-secret")
 	first.Logo = domain.Logo{Kind: domain.LogoBuiltin, Vendor: "kimi"}
 	updated := f.request(t, http.MethodPut, "/admin/upstreams/"+read.ID, first)
 	updatedRead := decodeBody[domain.UpstreamRead](t, updated)
-	if updated.Code != 200 || updatedRead.Logo != first.Logo || strings.Contains(updated.Body.String(), secret) || strings.Contains(updated.Body.String(), "replacement-secret") {
+	if updated.Code != 200 || updatedRead.Logo != first.Logo || !reflect.DeepEqual(updatedRead.Efforts, first.Efforts) ||
+		updatedRead.EffortFormat != first.EffortFormat || updatedRead.EffortIn != first.EffortIn || updatedRead.EffortOff != first.EffortOff ||
+		!reflect.DeepEqual(updatedRead.EffortBudgets, first.EffortBudgets) || !updatedRead.EffortEnabled ||
+		strings.Contains(updated.Body.String(), secret) || strings.Contains(updated.Body.String(), "replacement-secret") {
 		t.Fatalf("update = %d %s", updated.Code, updated.Body.String())
 	}
 	stored, err := f.store.GetUpstream(context.Background(), read.ID)
@@ -289,6 +301,8 @@ func TestUpstreamLogoLegacyDefaultAndValidationErrors(t *testing.T) {
 	created := f.request(t, http.MethodPost, "/admin/upstreams", legacy)
 	read := decodeBody[domain.UpstreamRead](t, created)
 	if created.Code != http.StatusCreated || read.Logo != (domain.Logo{Kind: domain.LogoDefault}) ||
+		read.Efforts == nil || len(read.Efforts) != 0 || read.EffortBudgets == nil || len(read.EffortBudgets) != 0 || read.EffortEnabled ||
+		!strings.Contains(created.Body.String(), `"efforts":[]`) || !strings.Contains(created.Body.String(), `"effort_budgets":{}`) ||
 		strings.Contains(created.Body.String(), "legacy-logo-secret") || strings.Contains(created.Body.String(), `"api_key":`) {
 		t.Fatalf("legacy logo create = %d %+v", created.Code, read)
 	}
@@ -327,6 +341,10 @@ func TestSetUpstreamEnabledContractNeedsNoAPIKey(t *testing.T) {
 	f := newFixture(t)
 	input := upstreamDraft("toggle", domain.OpenAIChat)
 	input.Logo = domain.Logo{Kind: domain.LogoBuiltin, Vendor: "bailian"}
+	input.Efforts = []domain.EffortEntry{{Name: "low", Value: "medium"}}
+	input.EffortFormat = "openai_chat"
+	input.EffortBudgets = map[string]int{"medium": 5000}
+	input.EffortEnabled = true
 	created, err := f.store.CreateUpstream(context.Background(), input)
 	if err != nil {
 		t.Fatal(err)
@@ -335,11 +353,15 @@ func TestSetUpstreamEnabledContractNeedsNoAPIKey(t *testing.T) {
 		response := f.request(t, http.MethodPatch, "/admin/upstreams/"+created.ID+"/enabled", map[string]any{"enabled": enabled})
 		read := decodeBody[domain.UpstreamRead](t, response)
 		if response.Code != http.StatusOK || read.Enabled != enabled || !read.APIKeyConfigured || read.Logo != input.Logo ||
+			!reflect.DeepEqual(read.Efforts, input.Efforts) || read.EffortFormat != input.EffortFormat ||
+			!reflect.DeepEqual(read.EffortBudgets, input.EffortBudgets) || !read.EffortEnabled ||
 			strings.Contains(response.Body.String(), "test-upstream-secret") || strings.Contains(response.Body.String(), `"api_key":`) {
 			t.Fatalf("set enabled=%v = %d %s", enabled, response.Code, response.Body.String())
 		}
 		stored, err := f.store.GetUpstream(context.Background(), created.ID)
-		if err != nil || stored.Enabled != enabled || stored.APIKey != "test-upstream-secret" || stored.Logo != input.Logo {
+		if err != nil || stored.Enabled != enabled || stored.APIKey != "test-upstream-secret" || stored.Logo != input.Logo ||
+			!reflect.DeepEqual(stored.Efforts, input.Efforts) || stored.EffortFormat != input.EffortFormat ||
+			!reflect.DeepEqual(stored.EffortBudgets, input.EffortBudgets) || !stored.EffortEnabled {
 			t.Fatalf("stored toggle = %+v, %v", stored, err)
 		}
 	}

@@ -10,6 +10,7 @@ import 'package:msr_admin/pages/upstreams_page.dart';
 import 'package:msr_admin/ui/collapsible_section.dart';
 import 'package:msr_admin/ui/draft_guard.dart';
 import 'package:msr_admin/ui/logo_picker.dart';
+import 'package:msr_admin/ui/styled_dropdown.dart';
 import 'package:msr_admin/ui/upstream_avatar.dart';
 
 import 'test_support.dart';
@@ -30,6 +31,12 @@ Map<String, dynamic> _upstreamJson({
   Map<String, dynamic> overrides = const {},
   List<String> strip = const [],
   Map<String, dynamic>? logo,
+  List<Map<String, dynamic>>? efforts,
+  String? effortFormat,
+  String? effortIn,
+  String? effortOff,
+  Map<String, int>? effortBudgets,
+  bool? effortEnabled,
 }) => {
   'id': id,
   'name': name ?? id,
@@ -43,6 +50,12 @@ Map<String, dynamic> _upstreamJson({
   'strip': strip,
   'enabled': enabled,
   'logo': ?logo,
+  'efforts': ?efforts,
+  'effort_format': ?effortFormat,
+  'effort_in': ?effortIn,
+  'effort_off': ?effortOff,
+  'effort_budgets': ?effortBudgets,
+  'effort_enabled': ?effortEnabled,
   'created_at': '2026-11-28T08:00:00Z',
   'updated_at': '2026-11-28T09:00:00Z',
 };
@@ -74,6 +87,15 @@ class _Server {
       overrides: Map<String, dynamic>.from(write['overrides'] as Map),
       strip: List<String>.from(write['strip'] as List),
       logo: Map<String, dynamic>.from(write['logo'] as Map),
+      efforts: [
+        for (final effort in write['efforts'] as List)
+          Map<String, dynamic>.from(effort as Map),
+      ],
+      effortFormat: write['effort_format'] as String,
+      effortIn: write['effort_in'] as String,
+      effortOff: write['effort_off'] as String,
+      effortBudgets: Map<String, int>.from(write['effort_budgets'] as Map),
+      effortEnabled: write['effort_enabled'] as bool,
     );
   }
 
@@ -225,6 +247,30 @@ Future<void> _expandSection(WidgetTester tester, String title) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> _tapKey(WidgetTester tester, Key key) async {
+  final finder = find.byKey(key);
+  await tester.ensureVisible(finder);
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _select(
+  WidgetTester tester,
+  Key key,
+  String option, {
+  String? label,
+}) async {
+  await _tapKey(tester, key);
+  final item = find.text(label ?? option).last;
+  await tester.ensureVisible(item);
+  await tester.tap(item);
+  await tester.pumpAndSettle();
+}
+
+String? _dropdownValue(WidgetTester tester, Key key) => tester
+    .widget<StyledDropdownFormField>(find.byKey(key))
+    .initialValue;
+
 void main() {
   testWidgets('空列表无需 Group 即可新建，独立 POST 携带全部参数契约', (tester) async {
     final server = _Server(upstreams: const []);
@@ -239,6 +285,20 @@ void main() {
     expect(find.byKey(const Key('upstream-group-field')), findsNothing);
     expect(find.text('API Key'), findsOneWidget);
     expect(find.text('API Key（必填）'), findsNothing);
+    expect(
+      tester.widget<Switch>(find.byKey(const Key('upstream-effort-enabled'))).value,
+      isTrue,
+    );
+    expect(
+      _dropdownValue(tester, const Key('upstream-effort-format')),
+      'openai_chat',
+    );
+    expect(
+      _dropdownValue(tester, const Key('upstream-effort-in')),
+      'openai_chat',
+    );
+    expect(find.byKey(const Key('upstream-effort-off-policy')), findsNothing);
+    expect(find.byKey(const Key('upstream-effort-row-0')), findsNothing);
     await _fillRequired(tester, 'New endpoint', apiKey: null);
 
     await tester.tap(find.text('创建'));
@@ -296,6 +356,12 @@ void main() {
     expect(created['headers'], {'X-Region': 'eu'});
     expect(created['defaults'], {'temperature': 0.2});
     expect(created['overrides'], {'stream': true});
+    expect(created['efforts'], isEmpty);
+    expect(created['effort_format'], 'openai_chat');
+    expect(created['effort_in'], 'openai_chat');
+    expect(created['effort_off'], isEmpty);
+    expect(created['effort_budgets'], isEmpty);
+    expect(created['effort_enabled'], isTrue);
     expect(created['strip'], ['metadata.user_id']);
     expect(find.text('New endpoint'), findsOneWidget);
   });
@@ -369,8 +435,9 @@ void main() {
 
     expect(find.byKey(const Key('upstream-form-avatar')), findsOneWidget);
     expect(find.byType(LogoPicker), findsOneWidget);
-    expect(find.byType(CollapsibleSection), findsNWidgets(4));
+    expect(find.byType(CollapsibleSection), findsNWidgets(5));
     expect(find.text('基本信息'), findsOneWidget);
+    expect(find.text('推理档'), findsOneWidget);
     expect(find.text('自定义 headers'), findsOneWidget);
     expect(find.text('附加参数'), findsOneWidget);
     expect(find.text('清除配置'), findsOneWidget);
@@ -412,6 +479,14 @@ void main() {
           overrides: const {'stream': false},
           strip: const ['metadata.user_id'],
           logo: const {'kind': 'builtin', 'vendor': 'openai'},
+          efforts: const [
+            {'name': 'low', 'value': 'medium'},
+          ],
+          effortFormat: 'anthropic_effort',
+          effortIn: 'openai_responses',
+          effortOff: 'omit',
+          effortBudgets: const {'medium': 4000},
+          effortEnabled: false,
         ),
         _upstreamJson(id: 'm2', name: 'Beta'),
       ],
@@ -427,6 +502,27 @@ void main() {
           )
           .logo,
       const Logo(kind: 'builtin', vendor: 'openai'),
+    );
+    expect(
+      _dropdownValue(tester, const Key('upstream-effort-format')),
+      'anthropic_effort',
+    );
+    expect(
+      _dropdownValue(tester, const Key('upstream-effort-in')),
+      'openai_responses',
+    );
+    expect(_dropdownValue(tester, const Key('upstream-effort-off-policy')), 'omit');
+    expect(
+      _dropdownValue(tester, const Key('upstream-effort-name-0')),
+      'low',
+    );
+    expect(
+      _dropdownValue(tester, const Key('upstream-effort-value-0')),
+      'medium',
+    );
+    expect(
+      tester.widget<Switch>(find.byKey(const Key('upstream-effort-enabled'))).value,
+      isFalse,
     );
     final keyInput = find.descendant(
       of: find.byKey(const Key('upstream-api-key-field')),
@@ -475,6 +571,14 @@ void main() {
     expect(saved['logo'], {'kind': 'builtin', 'vendor': 'openai'});
     expect(saved['defaults'], {'temperature': 0.8});
     expect(saved['overrides'], {'stream': false});
+    expect(saved['efforts'], [
+      {'name': 'low', 'value': 'medium'},
+    ]);
+    expect(saved['effort_format'], 'anthropic_effort');
+    expect(saved['effort_in'], 'openai_responses');
+    expect(saved['effort_off'], 'omit');
+    expect(saved['effort_budgets'], {'medium': 4000});
+    expect(saved['effort_enabled'], isFalse);
     expect(saved['strip'], ['metadata.user_id']);
     expect(server.upstreams[1]['name'], 'Beta');
     expect(find.text('Alpha changed'), findsOneWidget);
@@ -495,6 +599,8 @@ void main() {
       find.byKey(const Key('upstream-api-key-field')),
       'retry-secret',
     );
+    await _tapKey(tester, const Key('upstream-effort-add'));
+    await _select(tester, const Key('upstream-effort-value-0'), 'high');
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
 
@@ -524,6 +630,11 @@ void main() {
           .text,
       'retry-secret',
     );
+    expect(find.byKey(const Key('upstream-effort-row-0')), findsOneWidget);
+    expect(
+      _dropdownValue(tester, const Key('upstream-effort-value-0')),
+      'high',
+    );
 
     server.failWrites = false;
     await tester.tap(find.text('保存'));
@@ -532,6 +643,12 @@ void main() {
     expect(server.writes.every((request) => request.method == 'PUT'), isTrue);
     expect(server.writeBody(0)['api_key'], 'retry-secret');
     expect(server.writeBody(1)['api_key'], 'retry-secret');
+    expect(server.writeBody(0)['efforts'], [
+      {'name': 'minimal', 'value': 'high'},
+    ]);
+    expect(server.writeBody(1)['efforts'], [
+      {'name': 'minimal', 'value': 'high'},
+    ]);
     expect(find.byKey(const Key('upstream-name-field')), findsNothing);
     expect(find.text('Unsaved alpha'), findsOneWidget);
   });
@@ -548,6 +665,14 @@ void main() {
             'data': _pngBase64,
             'mime': 'image/png',
           },
+          efforts: const [
+            {'name': '2048', 'value': '4096'},
+          ],
+          effortFormat: 'anthropic_budget',
+          effortIn: 'anthropic_budget',
+          effortOff: 'between_tools',
+          effortBudgets: const {'legacy': 2048},
+          effortEnabled: false,
         ),
       ],
     );
@@ -562,6 +687,30 @@ void main() {
           )
           .logo,
       const Logo(kind: 'custom', data: _pngBase64, mime: 'image/png'),
+    );
+    expect(
+      tester
+          .widget<TextField>(
+            find.descendant(
+              of: find.byKey(const Key('upstream-effort-name-0')),
+              matching: find.byType(TextField),
+            ),
+          )
+          .controller!
+          .text,
+      '2048',
+    );
+    expect(
+      tester
+          .widget<TextField>(
+            find.descendant(
+              of: find.byKey(const Key('upstream-effort-value-0')),
+              matching: find.byType(TextField),
+            ),
+          )
+          .controller!
+          .text,
+      '4096',
     );
     expect(find.byKey(const Key('upstream-clear-key')), findsNothing);
     expect(find.byKey(const Key('upstream-group-field')), findsNothing);
@@ -612,6 +761,199 @@ void main() {
     });
     expect(copied['native_model'], 'native-m1');
     expect(copied['headers'], {'X-Region': 'cn'});
+    expect(copied['efforts'], [
+      {'name': '2048', 'value': '4096'},
+    ]);
+    expect(copied['effort_format'], 'anthropic_budget');
+    expect(copied['effort_in'], 'anthropic_budget');
+    expect(copied['effort_off'], 'between_tools');
+    expect(copied['effort_budgets'], {'legacy': 2048});
+    expect(copied['effort_enabled'], isFalse);
+  });
+
+  testWidgets('推理档支持添加删除映射并随创建请求完整提交', (tester) async {
+    final server = _Server(upstreams: const []);
+    await _pump(tester, server);
+    await _openCreate(tester);
+    await _fillRequired(tester, 'Effort endpoint');
+
+    await _tapKey(tester, const Key('upstream-effort-add'));
+    expect(find.byKey(const Key('upstream-effort-row-0')), findsOneWidget);
+    expect(_dropdownValue(tester, const Key('upstream-effort-name-0')), 'minimal');
+    expect(
+      _dropdownValue(tester, const Key('upstream-effort-value-0')),
+      'minimal',
+    );
+    await _select(tester, const Key('upstream-effort-name-0'), 'low');
+    await _select(tester, const Key('upstream-effort-value-0'), 'high');
+
+    await _tapKey(tester, const Key('upstream-effort-add'));
+    expect(find.byKey(const Key('upstream-effort-row-1')), findsOneWidget);
+    await _tapKey(tester, const Key('upstream-effort-del-1'));
+    expect(find.byKey(const Key('upstream-effort-row-1')), findsNothing);
+    expect(find.byKey(const Key('upstream-effort-row-0')), findsOneWidget);
+
+    await tester.tap(find.text('创建'));
+    await tester.pumpAndSettle();
+    final created = server.writeBody();
+    expect(created['efforts'], [
+      {'name': 'low', 'value': 'high'},
+    ]);
+    expect(created['effort_format'], 'openai_chat');
+    expect(created['effort_in'], 'openai_chat');
+    expect(created['effort_off'], isEmpty);
+    expect(created['effort_budgets'], isEmpty);
+    expect(created['effort_enabled'], isTrue);
+  });
+
+  testWidgets('推理档格式切换矫正映射并动态显示关思考与预算输入', (tester) async {
+    final server = _Server(upstreams: const []);
+    await _pump(tester, server);
+    await _openCreate(tester);
+    await _tapKey(tester, const Key('upstream-effort-add'));
+
+    await _select(
+      tester,
+      const Key('upstream-effort-format'),
+      'anthropic_effort',
+    );
+    expect(find.byKey(const Key('upstream-effort-off-policy')), findsOneWidget);
+    expect(
+      _dropdownValue(tester, const Key('upstream-effort-value-0')),
+      'low',
+    );
+    await _select(
+      tester,
+      const Key('upstream-effort-off-policy'),
+      'between_tools',
+      label: 'between_tools（Sonnet 5.5 顶替 disabled）',
+    );
+    expect(
+      _dropdownValue(tester, const Key('upstream-effort-off-policy')),
+      'between_tools',
+    );
+
+    await _select(
+      tester,
+      const Key('upstream-effort-format'),
+      'anthropic_off',
+    );
+    expect(find.byKey(const Key('upstream-effort-off-policy')), findsNothing);
+    expect(find.byKey(const Key('upstream-effort-mode-field')), findsNothing);
+    expect(find.byKey(const Key('upstream-effort-row-0')), findsNothing);
+    expect(find.textContaining('无档位：剥掉下游档位字段后'), findsOneWidget);
+
+    await _select(tester, const Key('upstream-effort-format'), 'openai_chat');
+    expect(find.byKey(const Key('upstream-effort-row-0')), findsOneWidget);
+    await _select(tester, const Key('upstream-effort-in'), 'anthropic_budget');
+    await _select(
+      tester,
+      const Key('upstream-effort-format'),
+      'anthropic_budget',
+    );
+    expect(find.byKey(const Key('upstream-effort-off-policy')), findsOneWidget);
+    expect(find.text('下游预算上限（tokens）'), findsOneWidget);
+    expect(find.text('上行预算（tokens 或 none）'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextField>(
+            find.descendant(
+              of: find.byKey(const Key('upstream-effort-name-0')),
+              matching: find.byType(TextField),
+            ),
+          )
+          .controller!
+          .text,
+      '1024',
+    );
+    expect(
+      tester
+          .widget<TextField>(
+            find.descendant(
+              of: find.byKey(const Key('upstream-effort-value-0')),
+              matching: find.byType(TextField),
+            ),
+          )
+          .controller!
+          .text,
+      '4096',
+    );
+    await _enter(tester, find.byKey(const Key('upstream-effort-name-0')), '8192');
+    await _enter(tester, find.byKey(const Key('upstream-effort-value-0')), 'none');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('推理档开关、格式、映射与关思考落定都参与脏草稿检查', (tester) async {
+    final registry = DraftGuardRegistry();
+    final server = _Server(upstreams: const []);
+    await _pump(tester, server, registry: registry);
+    await _openCreate(tester);
+    bool dirty() => tester
+        .state<UpstreamsPageState>(find.byType(UpstreamsPage))
+        .hasDirtyDraft;
+
+    expect(dirty(), isFalse);
+    await _tapKey(tester, const Key('upstream-effort-enabled'));
+    expect(dirty(), isTrue);
+    await _tapKey(tester, const Key('upstream-effort-enabled'));
+    expect(dirty(), isFalse);
+
+    await _tapKey(tester, const Key('upstream-effort-add'));
+    expect(dirty(), isTrue);
+    await _tapKey(tester, const Key('upstream-effort-del-0'));
+    expect(dirty(), isFalse);
+
+    await _select(
+      tester,
+      const Key('upstream-effort-format'),
+      'anthropic_effort',
+    );
+    expect(dirty(), isTrue);
+    await _select(
+      tester,
+      const Key('upstream-effort-off-policy'),
+      'omit',
+      label: '不写（上游思考恒开，0 档仅靠不声明承担）',
+    );
+    expect(dirty(), isTrue);
+    await _select(
+      tester,
+      const Key('upstream-effort-off-policy'),
+      '',
+      label: 'disabled（标准：thinking 改写为 disabled）',
+    );
+    await _select(tester, const Key('upstream-effort-format'), 'openai_chat');
+    expect(dirty(), isFalse);
+
+    final leave = registry.confirmLeave('upstreams', '切换页面');
+    expect(await leave, isTrue);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('upstream-effort-section')), findsNothing);
+  });
+
+  testWidgets('推理档与参数区在 900×600 窗口可滚动访问且无溢出', (tester) async {
+    final server = _Server(upstreams: const []);
+    await _pump(tester, server);
+    tester.view.physicalSize = const Size(900, 600);
+    await tester.pumpAndSettle();
+    await _openCreate(tester);
+
+    await _tapKey(tester, const Key('upstream-effort-add'));
+    await _select(
+      tester,
+      const Key('upstream-effort-format'),
+      'anthropic_budget',
+    );
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-effort-value-0')),
+      '12000',
+    );
+    await _expandSection(tester, '附加参数');
+    await _expandSection(tester, '清除配置');
+    await tester.ensureVisible(find.text('创建'));
+    expect(find.text('创建'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('API Key 默认遮蔽并可通过眼睛按钮切换显示', (tester) async {
