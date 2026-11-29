@@ -94,7 +94,7 @@ func decodeBody[T any](t *testing.T, recorder *httptest.ResponseRecorder) T {
 }
 
 func upstreamDraft(name string, protocol domain.Protocol) domain.UpstreamInput {
-	return domain.UpstreamInput{Name: name, Protocol: protocol, BaseURL: "https://upstream.invalid/prefix", NativeModel: "native-" + name, Headers: map[string]string{}, Enabled: true}
+	return domain.UpstreamInput{Name: name, Protocol: protocol, BaseURL: "https://upstream.invalid/prefix", APIKey: stringKey("test-upstream-secret"), NativeModel: "native-" + name, Headers: map[string]string{}, Enabled: true}
 }
 
 func stringKey(value string) *string { return &value }
@@ -191,7 +191,7 @@ func TestPolicyAndDownstreamCRUDContractsAndAuthentication(t *testing.T) {
 	}
 }
 
-func TestUpstreamContractKeyRetentionClearParamsAndNoSecret(t *testing.T) {
+func TestUpstreamContractKeyReplacementParamsAndNoSecret(t *testing.T) {
 	f := newFixture(t)
 	secret := "upstream-super-secret"
 	first := upstreamDraft("first", domain.OpenAIChat)
@@ -207,22 +207,14 @@ func TestUpstreamContractKeyRetentionClearParamsAndNoSecret(t *testing.T) {
 	if !read.APIKeyConfigured || read.Defaults["temperature"] != 0.2 || read.Overrides["top_p"] != 0.8 || len(read.Strip) != 1 {
 		t.Fatalf("upstream read = %+v", read)
 	}
-	first.APIKey = nil
+	first.APIKey = stringKey("replacement-secret")
 	updated := f.request(t, http.MethodPut, "/admin/upstreams/"+read.ID, first)
-	if updated.Code != 200 || strings.Contains(updated.Body.String(), secret) {
+	if updated.Code != 200 || strings.Contains(updated.Body.String(), secret) || strings.Contains(updated.Body.String(), "replacement-secret") {
 		t.Fatalf("update = %d %s", updated.Code, updated.Body.String())
 	}
-	stored, _ := f.store.GetUpstream(context.Background(), read.ID)
-	if stored.APIKey != secret {
-		t.Fatal("omitted key was not retained")
-	}
-	first.APIKey = stringKey("")
-	if got := f.request(t, http.MethodPut, "/admin/upstreams/"+read.ID, first); got.Code != 200 {
-		t.Fatalf("clear = %d %s", got.Code, got.Body.String())
-	}
-	stored, _ = f.store.GetUpstream(context.Background(), read.ID)
-	if stored.APIKey != "" {
-		t.Fatal("explicit empty key did not clear")
+	stored, err := f.store.GetUpstream(context.Background(), read.ID)
+	if err != nil || stored.APIKey != "replacement-secret" {
+		t.Fatalf("complete update did not replace key: %q, %v", stored.APIKey, err)
 	}
 	bad := upstreamDraft("bad", domain.OpenAIChat)
 	bad.Headers = map[string]string{"X-API-KEY": "override"}
@@ -236,6 +228,85 @@ func TestUpstreamContractKeyRetentionClearParamsAndNoSecret(t *testing.T) {
 	}
 	if got := f.request(t, http.MethodDelete, "/admin/upstreams/"+read.ID, nil); got.Code != 204 {
 		t.Fatalf("delete = %d %s", got.Code, got.Body.String())
+	}
+}
+
+func TestUpstreamAPIKeyRequiredForCreateAndCompleteUpdate(t *testing.T) {
+	f := newFixture(t)
+	created, err := f.store.CreateUpstream(context.Background(), upstreamDraft("existing", domain.OpenAIChat))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name   string
+		value  string
+		mutate func(*domain.UpstreamInput)
+	}{
+		{"missing nil", "", func(input *domain.UpstreamInput) { input.APIKey = nil }},
+		{"explicit empty", "", func(input *domain.UpstreamInput) { input.APIKey = stringKey("") }},
+		{"whitespace", " \t\r\n ", func(input *domain.UpstreamInput) { input.APIKey = stringKey(" \t\r\n ") }},
+	}
+	for _, operation := range []string{"create", "update"} {
+		for _, test := range tests {
+			t.Run(operation+"/"+test.name, func(t *testing.T) {
+				input := upstreamDraft("required-key", domain.OpenAIChat)
+				test.mutate(&input)
+				method, path := http.MethodPost, "/admin/upstreams"
+				if operation == "update" {
+					method, path = http.MethodPut, "/admin/upstreams/"+created.ID
+				}
+				response := f.request(t, method, path, input)
+				body := decodeBody[struct {
+					Error struct {
+						Code    string `json:"code"`
+						Message string `json:"message"`
+						Field   string `json:"field"`
+					} `json:"error"`
+				}](t, response)
+				if response.Code != http.StatusBadRequest || body.Error.Code != "invalid_request" || body.Error.Field != "api_key" ||
+					body.Error.Message != "api_key is required" || (test.value != "" && strings.Contains(response.Body.String(), test.value)) {
+					t.Fatalf("required API key response = %d %s", response.Code, response.Body.String())
+				}
+			})
+		}
+	}
+	stored, err := f.store.GetUpstream(context.Background(), created.ID)
+	if err != nil || stored.APIKey != "test-upstream-secret" {
+		t.Fatalf("rejected complete update changed key: %q, %v", stored.APIKey, err)
+	}
+}
+
+func TestSetUpstreamEnabledContractNeedsNoAPIKey(t *testing.T) {
+	f := newFixture(t)
+	created, err := f.store.CreateUpstream(context.Background(), upstreamDraft("toggle", domain.OpenAIChat))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{false, true} {
+		response := f.request(t, http.MethodPatch, "/admin/upstreams/"+created.ID+"/enabled", map[string]any{"enabled": enabled})
+		read := decodeBody[domain.UpstreamRead](t, response)
+		if response.Code != http.StatusOK || read.Enabled != enabled || !read.APIKeyConfigured ||
+			strings.Contains(response.Body.String(), "test-upstream-secret") || strings.Contains(response.Body.String(), `"api_key":`) {
+			t.Fatalf("set enabled=%v = %d %s", enabled, response.Code, response.Body.String())
+		}
+		stored, err := f.store.GetUpstream(context.Background(), created.ID)
+		if err != nil || stored.Enabled != enabled || stored.APIKey != "test-upstream-secret" {
+			t.Fatalf("stored toggle = %+v, %v", stored, err)
+		}
+	}
+	response := f.request(t, http.MethodPatch, "/admin/upstreams/"+created.ID+"/enabled", map[string]any{
+		"enabled": false, "api_key": "client-supplied-secret",
+	})
+	if response.Code != http.StatusBadRequest || strings.Contains(response.Body.String(), "client-supplied-secret") {
+		t.Fatalf("enabled endpoint accepted extra API key = %d %s", response.Code, response.Body.String())
+	}
+	stored, err := f.store.GetUpstream(context.Background(), created.ID)
+	if err != nil || !stored.Enabled || stored.APIKey != "test-upstream-secret" {
+		t.Fatalf("rejected enabled request changed upstream: %+v, %v", stored, err)
+	}
+	response = f.request(t, http.MethodPatch, "/admin/upstreams/missing/enabled", map[string]any{"enabled": false})
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("missing enabled upstream = %d %s", response.Code, response.Body.String())
 	}
 }
 

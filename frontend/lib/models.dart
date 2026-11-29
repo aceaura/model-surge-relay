@@ -272,8 +272,8 @@ class Upstream {
   );
 }
 
-/// 独立上游写草稿。apiKeyTouched=false 且已有 id 时缺省 api_key，服务端保留
-/// 原密钥；显式空串配合 touched=true 表示清除。绑定关系不在此草稿中。
+/// 独立上游写草稿。每次写入都必须重新提供非空 API Key；fromUpstream 的
+/// 空串仅表示表单尚未填写，序列化时会拒绝空白密钥。绑定关系不在此草稿中。
 class UpstreamDraft {
   UpstreamDraft({
     this.id = '',
@@ -281,13 +281,12 @@ class UpstreamDraft {
     required this.protocol,
     required this.baseUrl,
     required this.nativeModel,
+    required this.apiKey,
     this.headers = const {},
     this.defaults = const {},
     this.overrides = const {},
     this.strip = const [],
     this.enabled = true,
-    this.apiKey,
-    this.apiKeyTouched = false,
   });
 
   final String id;
@@ -295,13 +294,12 @@ class UpstreamDraft {
   final String protocol;
   final String baseUrl;
   final String nativeModel;
+  final String apiKey;
   final Map<String, String> headers;
   final Map<String, dynamic> defaults;
   final Map<String, dynamic> overrides;
   final List<String> strip;
   final bool enabled;
-  final String? apiKey;
-  final bool apiKeyTouched;
 
   factory UpstreamDraft.fromUpstream(Upstream upstream) => UpstreamDraft(
     id: upstream.id,
@@ -309,6 +307,7 @@ class UpstreamDraft {
     protocol: upstream.protocol,
     baseUrl: upstream.baseUrl,
     nativeModel: upstream.nativeModel,
+    apiKey: '',
     headers: upstream.headers,
     defaults: upstream.defaults,
     overrides: upstream.overrides,
@@ -321,42 +320,45 @@ class UpstreamDraft {
     String? protocol,
     String? baseUrl,
     String? nativeModel,
+    String? apiKey,
     Map<String, String>? headers,
     Map<String, dynamic>? defaults,
     Map<String, dynamic>? overrides,
     List<String>? strip,
     bool? enabled,
-    String? apiKey,
-    bool? apiKeyTouched,
   }) => UpstreamDraft(
     id: id,
     name: name ?? this.name,
     protocol: protocol ?? this.protocol,
     baseUrl: baseUrl ?? this.baseUrl,
     nativeModel: nativeModel ?? this.nativeModel,
+    apiKey: apiKey ?? this.apiKey,
     headers: headers ?? this.headers,
     defaults: defaults ?? this.defaults,
     overrides: overrides ?? this.overrides,
     strip: strip ?? this.strip,
     enabled: enabled ?? this.enabled,
-    apiKey: apiKey ?? this.apiKey,
-    apiKeyTouched: apiKeyTouched ?? this.apiKeyTouched,
   );
 
-  Map<String, dynamic> toWriteJson() => {
-    if (id.isNotEmpty) 'id': id,
-    'name': name,
-    'protocol': protocol,
-    'base_url': baseUrl,
-    if (apiKeyTouched || (id.isEmpty && apiKey != null))
-      'api_key': apiKey ?? '',
-    'native_model': nativeModel,
-    'headers': headers,
-    'defaults': defaults,
-    'overrides': overrides,
-    'strip': strip,
-    'enabled': enabled,
-  };
+  Map<String, dynamic> toWriteJson() {
+    final key = apiKey.trim();
+    if (key.isEmpty) {
+      throw ArgumentError.value(apiKey, 'apiKey', 'API Key 不能为空');
+    }
+    return {
+      if (id.isNotEmpty) 'id': id,
+      'name': name,
+      'protocol': protocol,
+      'base_url': baseUrl,
+      'api_key': key,
+      'native_model': nativeModel,
+      'headers': headers,
+      'defaults': defaults,
+      'overrides': overrides,
+      'strip': strip,
+      'enabled': enabled,
+    };
+  }
 }
 
 class PolicyUpstreamBinding {

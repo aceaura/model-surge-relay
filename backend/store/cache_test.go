@@ -207,7 +207,7 @@ func TestPolicyAndDownstreamWritesInvalidateV3AcrossStores(t *testing.T) {
 	updatedInput.Overrides = map[string]any{"top_p": json.Number("0.4")}
 	updatedInput.Strip = []string{"new.strip"}
 	updatedInput.Enabled = false
-	updatedInput.APIKey = nil
+	updatedInput.APIKey = stringPointer("replacement-secret")
 	if _, err := st1.UpdateUpstream(ctx, first.ID, updatedInput); err != nil {
 		t.Fatal(err)
 	}
@@ -217,9 +217,20 @@ func TestPolicyAndDownstreamWritesInvalidateV3AcrossStores(t *testing.T) {
 		t.Fatalf("route after upstream update = %+v, %v", route, err)
 	}
 	updated := route.Policy.Upstreams[0].Upstream
-	if updated.APIKey != "retained-secret" || updated.BaseURL != "https://updated.example" || updated.Enabled ||
+	if updated.APIKey != "replacement-secret" || updated.BaseURL != "https://updated.example" || updated.Enabled ||
 		!reflect.DeepEqual(updated.Defaults, updatedInput.Defaults) || !reflect.DeepEqual(updated.Overrides, updatedInput.Overrides) {
 		t.Fatalf("second Store saw stale upstream: %+v", updated)
+	}
+
+	toggled, err := st1.SetUpstreamEnabled(ctx, first.ID, true)
+	if err != nil || !toggled.Enabled || toggled.APIKey != "replacement-secret" {
+		t.Fatalf("enabled-only update = %+v, %v", toggled, err)
+	}
+	requireRouteCacheMiss(t, backend)
+	route, err = st2.Route(ctx, downstream.Name)
+	if err != nil || len(route.Policy.Upstreams) != 1 || !route.Policy.Upstreams[0].Upstream.Enabled ||
+		route.Policy.Upstreams[0].Upstream.APIKey != "replacement-secret" {
+		t.Fatalf("route after enabled-only update = %+v, %v", route, err)
 	}
 
 	newOrder := []domain.PolicyUpstreamBindingInput{{UpstreamID: second.ID, Enabled: false}, {UpstreamID: first.ID, Enabled: true}}

@@ -186,10 +186,9 @@ class UpstreamsPageState extends State<UpstreamsPage> {
     if (_mutating.contains(upstream.id)) return;
     setState(() => _mutating.add(upstream.id));
     try {
-      final saved = await widget.client.updateUpstream(
-        UpstreamDraft.fromUpstream(
-          upstream,
-        ).copyWith(enabled: !upstream.enabled),
+      final saved = await widget.client.setUpstreamEnabled(
+        upstream.id,
+        !upstream.enabled,
       );
       if (!mounted) return;
       setState(() {
@@ -482,8 +481,8 @@ class UpstreamsPageState extends State<UpstreamsPage> {
   );
 }
 
-/// 上游页的内联创建/编辑表单。拷贝创建只继承非密钥配置；已有上游的
-/// API Key 默认保留，输入新值表示替换，显式开关表示清除。
+/// 上游页的内联创建/编辑表单。拷贝创建只继承非密钥配置；创建、编辑和
+/// 拷贝都必须重新手动输入 API Key，已有密钥不会回显。
 class UpstreamForm extends StatefulWidget {
   const UpstreamForm({
     super.key,
@@ -541,8 +540,6 @@ class _UpstreamFormState extends State<UpstreamForm> {
   ];
 
   bool _revealKey = false;
-  bool _keyTouched = false;
-  bool _clearKey = false;
   bool _headersValid = true;
   bool _defaultsValid = true;
   bool _overridesValid = true;
@@ -612,8 +609,7 @@ class _UpstreamFormState extends State<UpstreamForm> {
       _defaults.text != prettyJson(_source?.defaults) ||
       _overrides.text != prettyJson(_source?.overrides) ||
       !_sameStrip() ||
-      _keyTouched ||
-      _clearKey;
+      _apiKey.text.isNotEmpty;
 
   void _changed() {
     final dirty = _computeDirty();
@@ -690,13 +686,13 @@ class _UpstreamFormState extends State<UpstreamForm> {
     }
     _headersSemanticError = null;
 
-    final keepSecret = !_keyTouched && !_clearKey;
     final draft = UpstreamDraft(
       id: widget.editing?.id ?? '',
       name: _name.text.trim(),
       protocol: _protocol,
       baseUrl: _baseUrl.text.trim(),
       nativeModel: _nativeModel.text.trim(),
+      apiKey: _apiKey.text.trim(),
       headers: headers,
       defaults: defaults!,
       overrides: overrides!,
@@ -705,8 +701,6 @@ class _UpstreamFormState extends State<UpstreamForm> {
           if (row.controller.text.trim().isNotEmpty) row.controller.text.trim(),
       ],
       enabled: _enabled,
-      apiKey: keepSecret ? null : (_clearKey ? '' : _apiKey.text),
-      apiKeyTouched: !keepSecret,
     );
 
     _setBusy(true);
@@ -850,19 +844,13 @@ class _UpstreamFormState extends State<UpstreamForm> {
         ),
         const SizedBox(height: 20),
         LabeledField(
-          label: 'API Key（可空）',
-          hint: _isEdit
-              ? '留空且不改动时保留原密钥；输入即替换；清除请用下方开关'
-              : '无认证上游可留空；拷贝创建不会带入来源密钥',
+          label: 'API Key（必填）',
+          hint: '已有密钥不会回显；创建、编辑或拷贝时都必须重新输入',
           child: TextFormField(
             key: const Key('upstream-api-key-field'),
             controller: _apiKey,
-            enabled: !_clearKey,
             obscureText: !_revealKey,
-            onChanged: (_) {
-              _keyTouched = true;
-              _changed();
-            },
+            validator: _required,
             decoration: InputDecoration(
               border: const OutlineInputBorder(),
               suffixIcon: IconButton(
@@ -875,21 +863,6 @@ class _UpstreamFormState extends State<UpstreamForm> {
             ),
           ),
         ),
-        if (_isEdit)
-          SwitchListTile(
-            key: const Key('upstream-clear-key'),
-            value: _clearKey,
-            onChanged: (value) {
-              _clearKey = value;
-              _keyTouched = true;
-              if (value) _apiKey.clear();
-              _changed();
-              setState(() {});
-            },
-            title: const Text('清除已配置 API Key'),
-            subtitle: const Text('保存后改为无认证上游；关闭开关不会恢复原密钥'),
-            contentPadding: EdgeInsets.zero,
-          ),
       ],
     ),
   );

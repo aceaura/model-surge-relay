@@ -12,7 +12,7 @@ Go 后端：Downstream → Policy → Upstream 单策略路由、原生代理、
 PostgreSQL 16（唯一权威存储） + Redis 7（可降级配置缓存）
 ```
 
-- **Upstream**：独立协议端点，保存名称、协议、Base URL、可选 API Key、真实模型名、headers、`defaults`、`overrides`、`strip` 和启停。
+- **Upstream**：独立协议端点，保存名称、协议、Base URL、必填 API Key、真实模型名、headers、`defaults`、`overrides`、`strip` 和启停。
 - **Policy**：可复用策略分组，保存名称、备注、调度模式和启停；通过有序绑定引用任意多个 Upstream，支持固定故障转移、轮询及结构化自定义策略。
 - **Downstream**：客户端使用的公开 `model`；每个下游只引用一个 Policy，客户端协议端点只沿该策略解析候选。
 - Policy ↔ Upstream 绑定独立保存 `enabled` 和 `position`，为 N:N；Downstream → Policy 为 N:1。解除策略成员绑定不会删除 Upstream。
@@ -78,7 +78,7 @@ Relay 改写上游地址、认证头和真实 `model`，再按 defaults（缺失
 
 Redis 路由快照包含上游 API Key，因此 Redis 与 PG 同属秘密存储边界：不得向公网开放、不得记录缓存 value。任何策略、成员、下游或 Upstream 配置在 PG 提交后统一失效 `msr:v3:routes`，后续读取回填，避免间接变更留下旧缓存；旧两级 N:N 快照不会被新版路由读取。
 
-API Key 可空，以支持无认证上游。读取配置时永不返回 API Key 明文；已有密钥缺省保留，显式空串表示清除。
+API Key 在创建、编辑和拷贝上游时均为必填项，必须手动输入且不能为空白；已有密钥不回显，编辑时需要重新输入。读取配置永不返回 API Key 明文。列表启停使用独立接口，不需要提交密钥。
 
 ## 配置项
 

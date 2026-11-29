@@ -183,14 +183,14 @@ func TestMigrationPreservesSingleGroupIdentityOrderAndRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, upstream := range []struct {
-		id, name, protocol string
-		position           int
-		enabled            bool
-	}{{"upstream-late", "late", "openai_chat", 9, true}, {"upstream-early", "early", "anthropic", 2, false}} {
+		id, name, protocol, apiKey string
+		position                   int
+		enabled                    bool
+	}{{"upstream-late", "late", "openai_chat", "legacy-secret", 9, true}, {"upstream-early", "early", "anthropic", "", 2, false}} {
 		if _, err := admin.Exec(ctx, `INSERT INTO upstreams
 			(id, name, protocol, base_url, api_key, native_model, enabled, created_at, updated_at)
-			VALUES ($1, $2, $3, 'https://legacy.example', 'legacy-secret', 'native', TRUE, $4, $5)`,
-			upstream.id, upstream.name, upstream.protocol, createdAt, updatedAt); err != nil {
+			VALUES ($1, $2, $3, 'https://legacy.example', $4, 'native', TRUE, $5, $6)`,
+			upstream.id, upstream.name, upstream.protocol, upstream.apiKey, createdAt, updatedAt); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := admin.Exec(ctx, `INSERT INTO group_upstreams (group_id, upstream_id, enabled, position)
@@ -224,7 +224,8 @@ func TestMigrationPreservesSingleGroupIdentityOrderAndRuntime(t *testing.T) {
 		t.Fatalf("migrated policy = %+v, %v", policy, err)
 	}
 	if len(policy.Upstreams) != 2 || policy.Upstreams[0].UpstreamID != "upstream-early" || policy.Upstreams[0].Position != 2 ||
-		policy.Upstreams[0].Enabled || policy.Upstreams[1].UpstreamID != "upstream-late" || policy.Upstreams[1].Position != 9 ||
+		policy.Upstreams[0].Enabled || policy.Upstreams[0].Upstream.APIKey != "" || policy.Upstreams[0].Upstream.Read().APIKeyConfigured ||
+		policy.Upstreams[1].UpstreamID != "upstream-late" || policy.Upstreams[1].Position != 9 ||
 		!policy.Upstreams[1].Enabled || policy.Upstreams[1].Upstream.APIKey != "legacy-secret" {
 		t.Fatalf("migrated member order = %+v", policy.Upstreams)
 	}

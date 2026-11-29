@@ -128,10 +128,6 @@ func (s *Store) CreateUpstream(ctx context.Context, input domain.UpstreamInput) 
 	if err != nil {
 		return domain.Upstream{}, err
 	}
-	key := ""
-	if input.APIKey != nil {
-		key = *input.APIKey
-	}
 	now := pgTime(time.Now())
 	headers, _ := json.Marshal(nonNilHeaders(input.Headers))
 	defaults, _ := json.Marshal(nonNilObject(input.Defaults))
@@ -140,7 +136,7 @@ func (s *Store) CreateUpstream(ctx context.Context, input domain.UpstreamInput) 
 	upstream, err := scanUpstream(s.pool.QueryRow(ctx, `INSERT INTO upstreams
 		(id, name, protocol, base_url, api_key, native_model, headers_json, defaults, overrides, strip, enabled, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12, $13)
-		RETURNING `+upstreamColumns, id, strings.TrimSpace(input.Name), input.Protocol, cleanBaseURL(input.BaseURL), key,
+		RETURNING `+upstreamColumns, id, strings.TrimSpace(input.Name), input.Protocol, cleanBaseURL(input.BaseURL), *input.APIKey,
 		strings.TrimSpace(input.NativeModel), string(headers), string(defaults), string(overrides), string(strip), input.Enabled, now, now))
 	if err != nil {
 		return domain.Upstream{}, err
@@ -171,36 +167,35 @@ func (s *Store) UpdateUpstream(ctx context.Context, id string, input domain.Upst
 	if err := validateUpstream(input); err != nil {
 		return domain.Upstream{}, err
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return domain.Upstream{}, err
-	}
-	defer tx.Rollback(ctx)
-	previous, err := scanUpstream(tx.QueryRow(ctx, `SELECT `+upstreamColumns+` FROM upstreams WHERE id = $1 FOR UPDATE`, id))
+	now := pgTime(time.Now())
+	headers, _ := json.Marshal(nonNilHeaders(input.Headers))
+	defaults, _ := json.Marshal(nonNilObject(input.Defaults))
+	overrides, _ := json.Marshal(nonNilObject(input.Overrides))
+	strip, _ := json.Marshal(nonNilStrip(input.Strip))
+	upstream, err := scanUpstream(s.pool.QueryRow(ctx, `UPDATE upstreams SET name = $1, protocol = $2, base_url = $3,
+		api_key = $4, native_model = $5, headers_json = $6::jsonb, defaults = $7::jsonb,
+		overrides = $8::jsonb, strip = $9::jsonb, enabled = $10, updated_at = $11 WHERE id = $12
+		RETURNING `+upstreamColumns, strings.TrimSpace(input.Name), input.Protocol, cleanBaseURL(input.BaseURL), *input.APIKey,
+		strings.TrimSpace(input.NativeModel), string(headers), string(defaults), string(overrides), string(strip), input.Enabled, now, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Upstream{}, apperr.New(apperr.NotFound, "upstream not found")
 	}
 	if err != nil {
 		return domain.Upstream{}, err
 	}
-	key := previous.APIKey
-	if input.APIKey != nil {
-		key = *input.APIKey
+	s.invalidateRoutes(ctx)
+	return upstream, nil
+}
+
+// SetUpstreamEnabled changes only the administrative enable switch. It never
+// validates or rewrites the stored credential, including legacy empty values.
+func (s *Store) SetUpstreamEnabled(ctx context.Context, id string, enabled bool) (domain.Upstream, error) {
+	upstream, err := scanUpstream(s.pool.QueryRow(ctx, `UPDATE upstreams SET enabled = $1, updated_at = $2
+		WHERE id = $3 RETURNING `+upstreamColumns, enabled, pgTime(time.Now()), id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Upstream{}, apperr.New(apperr.NotFound, "upstream not found")
 	}
-	now := pgTime(time.Now())
-	headers, _ := json.Marshal(nonNilHeaders(input.Headers))
-	defaults, _ := json.Marshal(nonNilObject(input.Defaults))
-	overrides, _ := json.Marshal(nonNilObject(input.Overrides))
-	strip, _ := json.Marshal(nonNilStrip(input.Strip))
-	upstream, err := scanUpstream(tx.QueryRow(ctx, `UPDATE upstreams SET name = $1, protocol = $2, base_url = $3,
-		api_key = $4, native_model = $5, headers_json = $6::jsonb, defaults = $7::jsonb,
-		overrides = $8::jsonb, strip = $9::jsonb, enabled = $10, updated_at = $11 WHERE id = $12
-		RETURNING `+upstreamColumns, strings.TrimSpace(input.Name), input.Protocol, cleanBaseURL(input.BaseURL), key,
-		strings.TrimSpace(input.NativeModel), string(headers), string(defaults), string(overrides), string(strip), input.Enabled, now, id))
 	if err != nil {
-		return domain.Upstream{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return domain.Upstream{}, err
 	}
 	s.invalidateRoutes(ctx)
@@ -282,6 +277,9 @@ func decodeJSONObject(raw []byte, target *map[string]any) error {
 func validateUpstream(input domain.UpstreamInput) error {
 	if err := requiredName(input.Name); err != nil {
 		return err
+	}
+	if input.APIKey == nil || strings.TrimSpace(*input.APIKey) == "" {
+		return apperr.Field(apperr.InvalidRequest, "api_key", "api_key is required")
 	}
 	if !input.Protocol.Valid() {
 		return apperr.Field(apperr.InvalidRequest, "protocol", "protocol must be openai_chat, openai_responses or anthropic")

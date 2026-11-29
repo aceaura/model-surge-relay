@@ -53,14 +53,8 @@ class _Server {
 
   ApiClient client() => fakeClient(handle);
 
-  Map<String, dynamic> _saved(
-    String id,
-    Map<String, dynamic> write, {
-    Map<String, dynamic>? previous,
-  }) {
-    final apiKeyConfigured = write.containsKey('api_key')
-        ? (write['api_key'] as String).isNotEmpty
-        : previous?['api_key_configured'] == true;
+  Map<String, dynamic> _saved(String id, Map<String, dynamic> write) {
+    final apiKeyConfigured = (write['api_key'] as String).isNotEmpty;
     return _upstreamJson(
       id: id,
       name: write['name'] as String,
@@ -89,6 +83,25 @@ class _Server {
       upstreams = [...upstreams, saved];
       return http.Response(jsonEncode(saved), 201);
     }
+    if (request.method == 'PATCH' &&
+        request.url.pathSegments.length == 4 &&
+        request.url.pathSegments[0] == 'admin' &&
+        request.url.pathSegments[1] == 'upstreams' &&
+        request.url.pathSegments[3] == 'enabled') {
+      if (failWrites) return _rejected();
+      final id = request.url.pathSegments[2];
+      final write = jsonDecode(request.body) as Map<String, dynamic>;
+      final previous = upstreams
+          .where((upstream) => upstream['id'] == id)
+          .firstOrNull;
+      if (previous == null) return http.Response('{}', 404);
+      final saved = {...previous, 'enabled': write['enabled']};
+      upstreams = [
+        for (final upstream in upstreams)
+          if (upstream['id'] == id) saved else upstream,
+      ];
+      return http.Response(jsonEncode(saved), 200);
+    }
     if (request.method == 'PUT' &&
         request.url.pathSegments.length == 3 &&
         request.url.pathSegments[0] == 'admin' &&
@@ -101,7 +114,7 @@ class _Server {
           .where((upstream) => upstream['id'] == id)
           .firstOrNull;
       if (previous == null) return http.Response('{}', 404);
-      final saved = _saved(id, write, previous: previous);
+      final saved = _saved(id, write);
       upstreams = [
         for (final upstream in upstreams)
           if (upstream['id'] == id) saved else upstream,
@@ -135,7 +148,9 @@ class _Server {
   );
 
   List<http.Request> get writes => requests
-      .where((request) => request.method == 'POST' || request.method == 'PUT')
+      .where(
+        (request) => const {'POST', 'PUT', 'PATCH'}.contains(request.method),
+      )
       .toList();
 
   Map<String, dynamic> writeBody([int index = -1]) =>
@@ -172,7 +187,11 @@ Future<void> _openCreate(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-Future<void> _fillRequired(WidgetTester tester, String name) async {
+Future<void> _fillRequired(
+  WidgetTester tester,
+  String name, {
+  String? apiKey = 'test-secret',
+}) async {
   await _enter(tester, find.byKey(const Key('upstream-name-field')), name);
   await _enter(
     tester,
@@ -184,6 +203,13 @@ Future<void> _fillRequired(WidgetTester tester, String name) async {
     find.byKey(const Key('upstream-native-model-field')),
     'gpt-new',
   );
+  if (apiKey != null) {
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-api-key-field')),
+      apiKey,
+    );
+  }
 }
 
 Future<void> _expandSection(WidgetTester tester, String title) async {
@@ -204,7 +230,27 @@ void main() {
 
     await _openCreate(tester);
     expect(find.byKey(const Key('upstream-group-field')), findsNothing);
-    await _fillRequired(tester, 'New endpoint');
+    expect(find.text('API Key（必填）'), findsOneWidget);
+    await _fillRequired(tester, 'New endpoint', apiKey: null);
+
+    await tester.tap(find.text('创建'));
+    await tester.pumpAndSettle();
+    expect(server.writes, isEmpty);
+    expect(find.text('此项不能为空'), findsOneWidget);
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-api-key-field')),
+      '  \t  ',
+    );
+    await tester.tap(find.text('创建'));
+    await tester.pumpAndSettle();
+    expect(server.writes, isEmpty);
+
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-api-key-field')),
+      '  create-secret  ',
+    );
     await _expandSection(tester, '自定义 headers');
     await _expandSection(tester, '附加参数');
     await _expandSection(tester, '清除配置');
@@ -237,7 +283,7 @@ void main() {
     expect(created['name'], 'New endpoint');
     expect(created.containsKey('id'), isFalse);
     expect(created.containsKey('group_id'), isFalse);
-    expect(created.containsKey('api_key'), isFalse);
+    expect(created['api_key'], 'create-secret');
     expect(created['headers'], {'X-Region': 'eu'});
     expect(created['defaults'], {'temperature': 0.2});
     expect(created['overrides'], {'stream': true});
@@ -285,7 +331,7 @@ void main() {
     );
   });
 
-  testWidgets('编辑只 PUT 当前上游，完整保留参数且默认保留密钥', (tester) async {
+  testWidgets('编辑不回显密钥，空白拦截后 PUT 当前上游与完整参数', (tester) async {
     final server = _Server(
       upstreams: [
         _upstreamJson(
@@ -302,6 +348,30 @@ void main() {
     await tester.tap(find.byTooltip('编辑上游').first);
     await tester.pumpAndSettle();
 
+    final keyInput = find.descendant(
+      of: find.byKey(const Key('upstream-api-key-field')),
+      matching: find.byType(TextField),
+    );
+    expect(tester.widget<TextField>(keyInput).controller!.text, isEmpty);
+    expect(find.byKey(const Key('upstream-clear-key')), findsNothing);
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(server.writes, isEmpty);
+    expect(find.text('此项不能为空'), findsOneWidget);
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-api-key-field')),
+      '   ',
+    );
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(server.writes, isEmpty);
+
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-api-key-field')),
+      '  replacement-secret  ',
+    );
     await _enter(
       tester,
       find.byKey(const Key('upstream-name-field')),
@@ -321,7 +391,7 @@ void main() {
     final saved = server.writeBody();
     expect(saved['id'], 'm1');
     expect(saved.containsKey('group_id'), isFalse);
-    expect(saved.containsKey('api_key'), isFalse);
+    expect(saved['api_key'], 'replacement-secret');
     expect(saved['defaults'], {'temperature': 0.8});
     expect(saved['overrides'], {'stream': false});
     expect(saved['strip'], ['metadata.user_id']);
@@ -338,6 +408,11 @@ void main() {
       tester,
       find.byKey(const Key('upstream-name-field')),
       'Unsaved alpha',
+    );
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-api-key-field')),
+      'retry-secret',
     );
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
@@ -356,17 +431,31 @@ void main() {
           .text,
       'Unsaved alpha',
     );
+    expect(
+      tester
+          .widget<TextField>(
+            find.descendant(
+              of: find.byKey(const Key('upstream-api-key-field')),
+              matching: find.byType(TextField),
+            ),
+          )
+          .controller!
+          .text,
+      'retry-secret',
+    );
 
     server.failWrites = false;
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
     expect(server.writes, hasLength(2));
     expect(server.writes.every((request) => request.method == 'PUT'), isTrue);
+    expect(server.writeBody(0)['api_key'], 'retry-secret');
+    expect(server.writeBody(1)['api_key'], 'retry-secret');
     expect(find.byKey(const Key('upstream-name-field')), findsNothing);
     expect(find.text('Unsaved alpha'), findsOneWidget);
   });
 
-  testWidgets('拷贝创建不携带来源 id、绑定或旧 API Key', (tester) async {
+  testWidgets('拷贝从空密钥开始，必填且不携带来源 id 或绑定', (tester) async {
     final server = _Server(
       upstreams: [
         _upstreamJson(id: 'm1', name: 'Alpha', apiKeyConfigured: true),
@@ -392,6 +481,24 @@ void main() {
     );
     await tester.tap(find.text('创建'));
     await tester.pumpAndSettle();
+    expect(server.writes, isEmpty);
+    expect(find.text('此项不能为空'), findsOneWidget);
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-api-key-field')),
+      ' \t ',
+    );
+    await tester.tap(find.text('创建'));
+    await tester.pumpAndSettle();
+    expect(server.writes, isEmpty);
+
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-api-key-field')),
+      'copy-secret',
+    );
+    await tester.tap(find.text('创建'));
+    await tester.pumpAndSettle();
 
     expect(server.writes.single.method, 'POST');
     expect(server.writes.single.url.path, '/admin/upstreams');
@@ -399,44 +506,32 @@ void main() {
     expect(copied['name'], 'Alpha-copy');
     expect(copied.containsKey('id'), isFalse);
     expect(copied.containsKey('group_id'), isFalse);
-    expect(copied.containsKey('api_key'), isFalse);
+    expect(copied['api_key'], 'copy-secret');
     expect(copied['native_model'], 'native-m1');
     expect(copied['headers'], {'X-Region': 'cn'});
   });
 
-  testWidgets('密钥三态依次为保留、替换和显式清除', (tester) async {
+  testWidgets('API Key 默认遮蔽并可通过眼睛按钮切换显示', (tester) async {
     final server = _Server();
     await _pump(tester, server);
-
     await tester.tap(find.byTooltip('编辑上游'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('保存'));
-    await tester.pumpAndSettle();
-    expect(server.writeBody().containsKey('api_key'), isFalse);
-
-    await tester.tap(find.byTooltip('编辑上游'));
-    await tester.pumpAndSettle();
-    await _enter(
-      tester,
-      find.byKey(const Key('upstream-api-key-field')),
-      'replacement-secret',
+    final input = find.descendant(
+      of: find.byKey(const Key('upstream-api-key-field')),
+      matching: find.byType(TextField),
     );
-    await tester.tap(find.text('保存'));
-    await tester.pumpAndSettle();
-    expect(server.writeBody()['api_key'], 'replacement-secret');
 
-    await tester.tap(find.byTooltip('编辑上游'));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byKey(const Key('upstream-clear-key')));
-    await tester.tap(find.byKey(const Key('upstream-clear-key')));
+    expect(tester.widget<TextField>(input).obscureText, isTrue);
+    await tester.tap(find.byTooltip('显示 API Key'));
     await tester.pump();
-    await tester.tap(find.text('保存'));
-    await tester.pumpAndSettle();
-    expect(server.writeBody()['api_key'], '');
-    expect(server.upstreams.single['api_key_configured'], isFalse);
+    expect(tester.widget<TextField>(input).obscureText, isFalse);
+    await tester.tap(find.byTooltip('隐藏 API Key'));
+    await tester.pump();
+    expect(tester.widget<TextField>(input).obscureText, isTrue);
+    expect(server.writes, isEmpty);
   });
 
-  testWidgets('启停使用独立 PUT，删除提示绑定与运行态并使用独立 DELETE', (tester) async {
+  testWidgets('启停使用独立 PATCH 且不携带密钥，删除仍使用 DELETE', (tester) async {
     RuntimeSeed? opened;
     final server = _Server(
       upstreams: [
@@ -451,12 +546,20 @@ void main() {
 
     await tester.tap(find.byKey(const Key('upstream-toggle-m1')));
     await tester.pumpAndSettle();
-    expect(server.writes.single.method, 'PUT');
-    expect(server.writes.single.url.path, '/admin/upstreams/m1');
-    expect(server.writeBody()['id'], 'm1');
-    expect(server.writeBody()['enabled'], isFalse);
+    expect(server.writes.single.method, 'PATCH');
+    expect(server.writes.single.url.path, '/admin/upstreams/m1/enabled');
+    expect(server.writeBody(), {'enabled': false});
     expect(server.writeBody().containsKey('api_key'), isFalse);
+    expect(server.upstreams[0]['enabled'], isFalse);
     expect(server.upstreams[1]['name'], 'Beta');
+
+    await tester.tap(find.byKey(const Key('upstream-toggle-m1')));
+    await tester.pumpAndSettle();
+    expect(server.writes, hasLength(2));
+    expect(server.writes.last.method, 'PATCH');
+    expect(server.writes.last.url.path, '/admin/upstreams/m1/enabled');
+    expect(server.writeBody(), {'enabled': true});
+    expect(server.upstreams[0]['enabled'], isTrue);
 
     await tester.tap(find.byTooltip('删除上游').first);
     await tester.pumpAndSettle();
@@ -467,7 +570,7 @@ void main() {
         .where((request) => request.method == 'DELETE')
         .toList();
     expect(deletes.single.url.path, '/admin/upstreams/m1');
-    expect(server.writes, hasLength(1));
+    expect(server.writes, hasLength(2));
     expect(
       server.requests.where((request) => request.url.path.contains('/groups')),
       isEmpty,
@@ -659,12 +762,21 @@ void main() {
       find.byKey(const Key('upstream-name-field')),
       'before-save',
     );
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-api-key-field')),
+      'busy-secret',
+    );
     server.writeGate = Completer<void>();
     await tester.tap(find.text('保存'));
     await tester.pump();
     await tester.enterText(
       find.byKey(const Key('upstream-name-field')),
       'late-edit-must-not-stick',
+    );
+    await tester.enterText(
+      find.byKey(const Key('upstream-api-key-field')),
+      'late-key-must-not-stick',
     );
     expect(
       tester
@@ -678,9 +790,22 @@ void main() {
           .text,
       'before-save',
     );
+    expect(
+      tester
+          .widget<TextField>(
+            find.descendant(
+              of: find.byKey(const Key('upstream-api-key-field')),
+              matching: find.byType(TextField),
+            ),
+          )
+          .controller!
+          .text,
+      'busy-secret',
+    );
     server.writeGate!.complete();
     await tester.pumpAndSettle();
     expect(server.writeBody()['name'], 'before-save');
+    expect(server.writeBody()['api_key'], 'busy-secret');
     expect(find.text('before-save'), findsOneWidget);
     expect(find.text('late-edit-must-not-stick'), findsNothing);
   });

@@ -285,8 +285,8 @@ type Upstream struct {
 	UpdatedAt   time.Time         `json:"updated_at"`
 }
 
-// UpstreamInput is an upstream write. A nil APIKey retains an existing key; a
-// pointer to "" explicitly clears it.
+// UpstreamInput is a complete upstream write. APIKey is required for both
+// creation and replacement; enabled-only changes use a separate operation.
 type UpstreamInput struct {
 	ID          string            `json:"id,omitempty"`
 	Name        string            `json:"name"`

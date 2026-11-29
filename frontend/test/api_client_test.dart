@@ -40,15 +40,33 @@ void main() {
     await client.updateUpstream(
       UpstreamDraft.fromUpstream(
         Upstream.fromJson(upstreamJson(id: 'u1')),
-      ).copyWith(enabled: false),
+      ).copyWith(apiKey: 'updated-secret', enabled: false),
     );
     await client.deleteUpstream('u1');
     expect(requests[1].url.path, '/admin/upstreams');
     expect(jsonDecode(requests[1].body)['api_key'], 'secret');
     expect(jsonDecode(requests[1].body).containsKey('policy_id'), isFalse);
     expect(requests[2].url.toString(), contains('/admin/upstreams/u%201'));
-    expect(jsonDecode(requests[3].body).containsKey('api_key'), isFalse);
+    expect(jsonDecode(requests[3].body)['api_key'], 'updated-secret');
     expect(requests[4].method, 'DELETE');
+  });
+
+  test('Upstream 启停走独立 PATCH 且只提交 enabled', () async {
+    final requests = <http.Request>[];
+    final client = fakeClient((request) async {
+      requests.add(request);
+      return http.Response(jsonEncode(upstreamJson(id: 'u1')), 200);
+    });
+
+    final saved = await client.setUpstreamEnabled('u 1', false);
+
+    expect(saved.id, 'u1');
+    expect(requests.single.method, 'PATCH');
+    expect(
+      requests.single.url.toString(),
+      contains('/admin/upstreams/u%201/enabled'),
+    );
+    expect(jsonDecode(requests.single.body), {'enabled': false});
   });
 
   test('Policy CRUD 使用聚合端点并一次提交 custom 与有序成员', () async {

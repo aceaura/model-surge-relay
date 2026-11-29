@@ -22,9 +22,10 @@ type fixture struct {
 
 func createUpstream(t *testing.T, st *store.Store, name string, enabled bool) domain.Upstream {
 	t.Helper()
+	key := "runtime-secret"
 	upstream, err := st.CreateUpstream(context.Background(), domain.UpstreamInput{
 		Name: name, Protocol: domain.OpenAIChat, BaseURL: "https://example.test", NativeModel: "native",
-		Headers: map[string]string{}, Enabled: enabled,
+		APIKey: &key, Headers: map[string]string{}, Enabled: enabled,
 	})
 	if err != nil {
 		t.Fatal(err)

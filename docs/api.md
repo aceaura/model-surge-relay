@@ -109,7 +109,7 @@ Upstream 读字段：
 }
 ```
 
-POST 返回 201 + UpstreamRead。GET 返回 `{"upstreams":[...]}`。
+POST 返回 201 + UpstreamRead。GET 返回 `{"upstreams":[...]}`。`api_key` 是必填字段，必须手动提交非空、非空白字符串；缺省、空串或纯空白均返回 400 + `field=api_key`。读取响应永不返回密钥明文。
 
 ### 查询、修改或删除
 
@@ -119,7 +119,18 @@ PUT /admin/upstreams/{id}
 DELETE /admin/upstreams/{id}
 ```
 
-PUT 接收完整 Upstream 写 DTO。已有 Upstream 的 `api_key` 缺省表示保留，显式空串表示清除；新建可空密钥以支持无认证上游。DELETE 返回 204，并级联删除所有策略成员绑定和该上游运行态，不删除 Policy 或 Downstream 本体。
+PUT 接收完整 Upstream 写 DTO，必须手动提交非空 `api_key`；不支持缺省保留或显式空串清除。DELETE 返回 204，并级联删除所有策略成员绑定和该上游运行态，不删除 Policy 或 Downstream 本体。
+
+### 独立启停
+
+```http
+PATCH /admin/upstreams/{id}/enabled
+Content-Type: application/json
+
+{"enabled":false}
+```
+
+列表启停使用独立 PATCH，只接收 `enabled`，返回更新后的 UpstreamRead；不需要、也不接受用空 `api_key` 绕过完整更新校验。
 
 Base URL 去尾部 `/` 后，若已以 `/v1` 结尾则直接追加资源名，否则先补 `/v1`。自定义 headers 不能覆盖 `Authorization`、`x-api-key` 等由 Relay 管理的认证字段。
 

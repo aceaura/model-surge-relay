@@ -40,7 +40,7 @@ void main() {
     );
   });
 
-  test('Upstream 读 DTO 不持有 api_key，也无 policy_id/position', () {
+  test('Upstream 读 DTO 不回显 api_key，编辑草稿从空密钥开始', () {
     final upstream = Upstream.fromJson({
       ...upstreamJson(id: 'u1'),
       'api_key': 'must-not-be-retained',
@@ -50,33 +50,35 @@ void main() {
     expect(upstream.apiKeyConfigured, isTrue);
     expect(upstream.defaults, isEmpty);
     expect(upstream.toString(), isNot(contains('must-not-be-retained')));
-    final write = UpstreamDraft.fromUpstream(upstream).toWriteJson();
-    expect(write.containsKey('api_key'), isFalse);
+    final draft = UpstreamDraft.fromUpstream(upstream);
+    expect(draft.apiKey, isEmpty);
+    expect(draft.toWriteJson, throwsArgumentError);
+    final write = draft.copyWith(apiKey: 'replacement-secret').toWriteJson();
+    expect(write['api_key'], 'replacement-secret');
     expect(write.containsKey('policy_id'), isFalse);
     expect(write.containsKey('position'), isFalse);
   });
 
-  test('UpstreamDraft api_key 三态与完整参数写契约', () {
+  test('UpstreamDraft 始终提交非空 api_key 与完整参数', () {
     final existing = UpstreamDraft.fromUpstream(
       Upstream.fromJson(upstreamJson(id: 'u1')),
     );
-    expect(existing.toWriteJson().containsKey('api_key'), isFalse);
-    final cleared = UpstreamDraft(
+    expect(existing.copyWith(apiKey: '   ').toWriteJson, throwsArgumentError);
+    final write = UpstreamDraft(
       id: 'u1',
       name: 'primary',
       protocol: 'openai_chat',
       baseUrl: 'https://example.com',
       nativeModel: 'gpt',
-      apiKey: '',
-      apiKeyTouched: true,
+      apiKey: '  write-secret  ',
       defaults: const {'temperature': 0.2},
       overrides: const {'max_tokens': 4096},
       strip: const ['metadata.user_id'],
     ).toWriteJson();
-    expect(cleared['api_key'], '');
-    expect(cleared['defaults'], {'temperature': 0.2});
-    expect(cleared['overrides'], {'max_tokens': 4096});
-    expect(cleared['strip'], ['metadata.user_id']);
+    expect(write['api_key'], 'write-secret');
+    expect(write['defaults'], {'temperature': 0.2});
+    expect(write['overrides'], {'max_tokens': 4096});
+    expect(write['strip'], ['metadata.user_id']);
   });
 
   test('custom 支持缺省、null 与完整值，固定模式提交时缺省', () {

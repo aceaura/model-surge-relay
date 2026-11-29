@@ -28,6 +28,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/upstreams", s.createUpstream)
 	mux.HandleFunc("GET /admin/upstreams/{id}", s.getUpstream)
 	mux.HandleFunc("PUT /admin/upstreams/{id}", s.updateUpstream)
+	mux.HandleFunc("PATCH /admin/upstreams/{id}/enabled", s.setUpstreamEnabled)
 	mux.HandleFunc("DELETE /admin/upstreams/{id}", s.deleteUpstream)
 
 	mux.HandleFunc("GET /admin/policies", s.listPolicies)
@@ -107,6 +108,21 @@ func (s *Server) updateUpstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	upstream, err := s.Store.UpdateUpstream(r.Context(), r.PathValue("id"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, upstream.Read())
+}
+
+func (s *Server) setUpstreamEnabled(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	upstream, err := s.Store.SetUpstreamEnabled(r.Context(), r.PathValue("id"), body.Enabled)
 	if err != nil {
 		writeError(w, err)
 		return

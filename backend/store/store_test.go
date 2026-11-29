@@ -20,7 +20,7 @@ import (
 
 func testUpstreamInput(name string, protocol domain.Protocol) domain.UpstreamInput {
 	return domain.UpstreamInput{
-		Name: name, Protocol: protocol, BaseURL: "https://example.test/prefix/",
+		Name: name, Protocol: protocol, BaseURL: "https://example.test/prefix/", APIKey: stringPointer("test-upstream-secret"),
 		NativeModel: "native-" + name, Headers: map[string]string{}, Enabled: true,
 	}
 }
@@ -116,7 +116,7 @@ func requirePolicyUpstreamOrder(t *testing.T, got []domain.PolicyUpstreamBinding
 	}
 }
 
-func TestUpstreamCRUDKeyTriStateJSONAndPersistence(t *testing.T) {
+func TestUpstreamCRUDKeyReplacementJSONAndPersistence(t *testing.T) {
 	ctx := context.Background()
 	st := testStore(t)
 
@@ -150,47 +150,34 @@ func TestUpstreamCRUDKeyTriStateJSONAndPersistence(t *testing.T) {
 		t.Fatalf("safe upstream read DTO = %s", readJSON)
 	}
 
-	empty := createTestUpstream(t, st, testUpstreamInput("a-empty", domain.Anthropic))
-	if empty.APIKey != "" || empty.Headers == nil || empty.Defaults == nil || empty.Overrides == nil || empty.Strip == nil ||
-		len(empty.Headers) != 0 || len(empty.Defaults) != 0 || len(empty.Overrides) != 0 || len(empty.Strip) != 0 {
-		t.Fatalf("empty upstream defaults = %+v", empty)
+	defaults := createTestUpstream(t, st, testUpstreamInput("a-defaults", domain.Anthropic))
+	if defaults.APIKey != "test-upstream-secret" || defaults.Headers == nil || defaults.Defaults == nil || defaults.Overrides == nil || defaults.Strip == nil ||
+		len(defaults.Headers) != 0 || len(defaults.Defaults) != 0 || len(defaults.Overrides) != 0 || len(defaults.Strip) != 0 {
+		t.Fatalf("upstream defaults = %+v", defaults)
 	}
 	stored, err := st.GetUpstream(ctx, created.ID)
 	if err != nil || !reflect.DeepEqual(stored, created) {
 		t.Fatalf("GetUpstream = %+v, %v; want %+v", stored, err, created)
 	}
 	listed, err := st.ListUpstreams(ctx)
-	if err != nil || len(listed) != 2 || listed[0].ID != empty.ID || listed[1].ID != created.ID {
+	if err != nil || len(listed) != 2 || listed[0].ID != defaults.ID || listed[1].ID != created.ID {
 		t.Fatalf("ListUpstreams = %+v, %v", listed, err)
 	}
 
 	updatedInput := testUpstreamInput("configured-renamed", domain.OpenAIResponses)
 	updatedInput.BaseURL = "https://new.example.test/root/"
+	updatedInput.APIKey = stringPointer("replacement-secret")
 	updatedInput.NativeModel = "native-renamed"
 	updatedInput.Headers = map[string]string{"X-New": "value"}
 	updatedInput.Defaults = map[string]any{"replacement": true, "integer": json.Number("7")}
 	updatedInput.Overrides = map[string]any{"max_tokens": json.Number("1024")}
 	updatedInput.Strip = []string{"new.path"}
 	updatedInput.Enabled = false
-	updatedInput.APIKey = nil
 	updated, err := st.UpdateUpstream(ctx, created.ID, updatedInput)
-	if err != nil || updated.APIKey != "upstream-secret" || updated.Protocol != domain.OpenAIResponses ||
+	if err != nil || updated.APIKey != "replacement-secret" || updated.Protocol != domain.OpenAIResponses ||
 		updated.Enabled || !updated.CreatedAt.Equal(created.CreatedAt) || !reflect.DeepEqual(updated.Defaults, updatedInput.Defaults) ||
 		!reflect.DeepEqual(updated.Overrides, updatedInput.Overrides) || !reflect.DeepEqual(updated.Strip, updatedInput.Strip) {
-		t.Fatalf("nil API key must retain secret and JSON must replace: %+v, %v", updated, err)
-	}
-
-	clearedInput := updatedInput
-	clearedInput.APIKey = stringPointer("")
-	cleared, err := st.UpdateUpstream(ctx, created.ID, clearedInput)
-	if err != nil || cleared.APIKey != "" || cleared.Read().APIKeyConfigured {
-		t.Fatalf("explicit API key clear = %+v, %v", cleared, err)
-	}
-	resetInput := clearedInput
-	resetInput.APIKey = stringPointer("new-secret")
-	reset, err := st.UpdateUpstream(ctx, created.ID, resetInput)
-	if err != nil || reset.APIKey != "new-secret" {
-		t.Fatalf("explicit API key replacement = %+v, %v", reset, err)
+		t.Fatalf("complete update must replace key and JSON: %+v, %v", updated, err)
 	}
 
 	if err := st.Close(); err != nil {
@@ -198,14 +185,100 @@ func TestUpstreamCRUDKeyTriStateJSONAndPersistence(t *testing.T) {
 	}
 	st = testenv.Open(t)
 	persisted, err := st.GetUpstream(ctx, created.ID)
-	if err != nil || !reflect.DeepEqual(persisted, reset) {
-		t.Fatalf("reopened upstream = %+v, %v; want %+v", persisted, err, reset)
+	if err != nil || !reflect.DeepEqual(persisted, updated) {
+		t.Fatalf("reopened upstream = %+v, %v; want %+v", persisted, err, updated)
 	}
-	if err := st.DeleteUpstream(ctx, empty.ID); err != nil {
+	if err := st.DeleteUpstream(ctx, defaults.ID); err != nil {
 		t.Fatal(err)
 	}
-	_, err = st.GetUpstream(ctx, empty.ID)
+	_, err = st.GetUpstream(ctx, defaults.ID)
 	requireStoreError(t, err, apperr.NotFound, "")
+}
+
+func TestUpstreamAPIKeyRequiredForCreateAndCompleteUpdate(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	original := createTestUpstream(t, st, testUpstreamInput("original", domain.OpenAIChat))
+	tests := []struct {
+		name   string
+		value  string
+		mutate func(*domain.UpstreamInput)
+	}{
+		{"nil", "", func(input *domain.UpstreamInput) { input.APIKey = nil }},
+		{"empty", "", func(input *domain.UpstreamInput) { input.APIKey = stringPointer("") }},
+		{"whitespace", " \t\r\n ", func(input *domain.UpstreamInput) { input.APIKey = stringPointer(" \t\r\n ") }},
+	}
+	for _, operation := range []string{"create", "update"} {
+		for _, test := range tests {
+			t.Run(operation+"/"+test.name, func(t *testing.T) {
+				input := testUpstreamInput("required-key", domain.OpenAIChat)
+				test.mutate(&input)
+				var err error
+				if operation == "create" {
+					_, err = st.CreateUpstream(ctx, input)
+				} else {
+					_, err = st.UpdateUpstream(ctx, original.ID, input)
+				}
+				requireStoreError(t, err, apperr.InvalidRequest, "api_key")
+				if got := apperr.From(err); got.Message != "api_key is required" || (test.value != "" && strings.Contains(got.Message, test.value)) {
+					t.Fatalf("API key error leaks input or has wrong message: %+v", got)
+				}
+			})
+		}
+	}
+	stored, err := st.GetUpstream(ctx, original.ID)
+	if err != nil || !reflect.DeepEqual(stored, original) {
+		t.Fatalf("rejected complete update changed upstream: %+v, %v", stored, err)
+	}
+	if count := countStoreRows(t, st, `SELECT count(*) FROM upstreams`); count != 1 {
+		t.Fatalf("rejected creates persisted rows: %d", count)
+	}
+}
+
+func TestSetUpstreamEnabledPreservesSecretAndConfiguration(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	created := createTestUpstream(t, st, testUpstreamInput("toggle", domain.OpenAIChat))
+
+	disabled, err := st.SetUpstreamEnabled(ctx, created.ID, false)
+	if err != nil || disabled.Enabled || disabled.APIKey != created.APIKey || disabled.Name != created.Name ||
+		!disabled.CreatedAt.Equal(created.CreatedAt) || disabled.UpdatedAt.Before(created.UpdatedAt) {
+		t.Fatalf("disable upstream = %+v, %v", disabled, err)
+	}
+	enabled, err := st.SetUpstreamEnabled(ctx, created.ID, true)
+	if err != nil || !enabled.Enabled || enabled.APIKey != created.APIKey || enabled.Name != created.Name ||
+		!enabled.CreatedAt.Equal(created.CreatedAt) || enabled.UpdatedAt.Before(disabled.UpdatedAt) {
+		t.Fatalf("enable upstream = %+v, %v", enabled, err)
+	}
+	_, err = st.SetUpstreamEnabled(ctx, "missing-upstream", true)
+	requireStoreError(t, err, apperr.NotFound, "")
+}
+
+func TestLegacyEmptyAPIKeyRemainsReadableAndToggleable(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err := st.Pool().Exec(ctx, `INSERT INTO upstreams
+		(id, name, protocol, base_url, api_key, native_model, enabled, created_at, updated_at)
+		VALUES ('legacy-empty', 'legacy empty', 'openai_chat', 'https://legacy.example', '', 'native', TRUE, $1, $1)`, now); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := st.GetUpstream(ctx, "legacy-empty")
+	if err != nil || legacy.APIKey != "" || legacy.Read().APIKeyConfigured {
+		t.Fatalf("read legacy empty API key = %+v, %v", legacy, err)
+	}
+	listed, err := st.ListUpstreams(ctx)
+	if err != nil || len(listed) != 1 || listed[0].Read().APIKeyConfigured {
+		t.Fatalf("list legacy empty API key = %+v, %v", listed, err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st = testenv.Open(t)
+	legacy, err = st.SetUpstreamEnabled(ctx, "legacy-empty", false)
+	if err != nil || legacy.Enabled || legacy.APIKey != "" || legacy.Read().APIKeyConfigured {
+		t.Fatalf("toggle legacy empty API key after migration = %+v, %v", legacy, err)
+	}
 }
 
 func TestUpstreamValidationAndMissingIDs(t *testing.T) {

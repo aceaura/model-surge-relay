@@ -141,6 +141,15 @@ class ApiClient {
     return Upstream.fromJson(body);
   }
 
+  Future<Upstream> setUpstreamEnabled(String id, bool enabled) async {
+    final body = await _send(
+      'PATCH',
+      '/admin/upstreams/${_segment(id)}/enabled',
+      body: {'enabled': enabled},
+    );
+    return Upstream.fromJson(body);
+  }
+
   Future<void> deleteUpstream(String id) =>
       _send('DELETE', '/admin/upstreams/${_segment(id)}');
 

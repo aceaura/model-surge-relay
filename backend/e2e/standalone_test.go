@@ -220,10 +220,11 @@ func gatewayJSON(t *testing.T, client *http.Client, baseURL, model string) (int,
 func configurePolicyRoute(t *testing.T, client *http.Client, baseURL string, mode domain.StrategyMode, custom *domain.CustomStrategy, upstreamURLs ...string) string {
 	t.Helper()
 	bindings := make([]domain.PolicyUpstreamBindingInput, 0, len(upstreamURLs))
+	apiKey := "e2e-upstream-secret"
 	for index, upstreamURL := range upstreamURLs {
 		name := string(rune('a' + index))
 		status, body := adminJSON(t, client, baseURL, http.MethodPost, "/admin/upstreams", domain.UpstreamInput{
-			Name: name, Protocol: domain.OpenAIChat, BaseURL: upstreamURL,
+			Name: name, Protocol: domain.OpenAIChat, BaseURL: upstreamURL, APIKey: &apiKey,
 			NativeModel: "native-" + name, Headers: map[string]string{}, Enabled: true,
 		})
 		if status != http.StatusCreated {
