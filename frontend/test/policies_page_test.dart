@@ -463,22 +463,19 @@ void main() {
     );
     expect(
       tester
-          .widget<CheckboxListTile>(
-            find.byKey(const Key('policy-upstream-option-u1')),
-          )
+          .widget<Checkbox>(find.byKey(const Key('policy-upstream-option-u1')))
           .value,
       isTrue,
     );
     final catalogRow = tester.getRect(
-      find.byKey(const Key('policy-upstream-option-u1')),
+      find.byKey(const Key('policy-upstream-card-u1')),
     );
-    expect(catalogRow.height, lessThanOrEqualTo(64));
-    expect(
-      tester
-          .getRect(find.byKey(const Key('policy-upstream-catalog-list')))
-          .height,
-      lessThan(170),
+    final catalogGrid = tester.getRect(
+      find.byKey(const Key('policy-upstream-catalog-list')),
     );
+    expect(catalogRow.height, 104);
+    expect(catalogRow.width, closeTo((catalogGrid.width - 32) / 3, 1));
+    expect(catalogGrid.height, lessThan(150));
     expect(
       tester.getRect(find.byKey(const Key('policy-upstream-native-u1'))).top,
       greaterThan(
@@ -486,8 +483,12 @@ void main() {
       ),
     );
     expect(
-      tester.getCenter(find.byKey(const Key('policy-upstream-url-u1'))).dy,
-      closeTo(catalogRow.center.dy, 1),
+      tester.getRect(find.byKey(const Key('policy-upstream-url-u1'))).top,
+      greaterThan(
+        tester
+            .getRect(find.byKey(const Key('policy-upstream-native-u1')))
+            .bottom,
+      ),
     );
     expect(find.byKey(const Key('upstream-avatar-default')), findsNWidgets(2));
 
@@ -512,7 +513,7 @@ void main() {
     expect(find.text('Ordered pool'), findsOneWidget);
   });
 
-  testWidgets('方案 B 目录使用上游内置真实 Logo', (tester) async {
+  testWidgets('三列目录使用上游内置真实 Logo', (tester) async {
     final upstreams = [
       {
         ...upstreamJson(id: 'u1', name: 'OpenAI'),
@@ -521,6 +522,10 @@ void main() {
       {
         ...upstreamJson(id: 'u2', name: 'Claude', protocol: 'anthropic'),
         'logo': const {'kind': 'builtin', 'vendor': 'anthropic'},
+      },
+      {
+        ...upstreamJson(id: 'u3', name: 'Gemini'),
+        'logo': const {'kind': 'builtin', 'vendor': 'gemini'},
       },
     ];
     final server = _Server(policies: const [], upstreams: upstreams);
@@ -534,6 +539,23 @@ void main() {
       find.byKey(const Key('upstream-avatar-builtin-anthropic')),
       findsOneWidget,
     );
+    expect(
+      find.byKey(const Key('upstream-avatar-builtin-gemini')),
+      findsOneWidget,
+    );
+    final first = tester.getRect(
+      find.byKey(const Key('policy-upstream-card-u1')),
+    );
+    final second = tester.getRect(
+      find.byKey(const Key('policy-upstream-card-u2')),
+    );
+    final third = tester.getRect(
+      find.byKey(const Key('policy-upstream-card-u3')),
+    );
+    expect(first.center.dy, closeTo(second.center.dy, 0.1));
+    expect(second.center.dy, closeTo(third.center.dy, 0.1));
+    expect(first.width, closeTo(second.width, 0.1));
+    expect(second.width, closeTo(third.width, 0.1));
   });
 
   testWidgets('故障转移和轮询可拖动成员并按新顺序保存', (tester) async {

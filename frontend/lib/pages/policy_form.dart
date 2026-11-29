@@ -1053,16 +1053,16 @@ class _PolicyFormState extends State<PolicyForm> {
       child: ConstrainedBox(
         key: const Key('policy-upstream-catalog-list'),
         constraints: const BoxConstraints(maxHeight: 240),
-        child: ListView.separated(
+        child: GridView.builder(
           shrinkWrap: true,
-          padding: EdgeInsets.zero,
-          itemCount: visible.length,
-          separatorBuilder: (_, _) => Divider(
-            height: 1,
-            indent: 12,
-            endIndent: 12,
-            color: context.tokens.border,
+          padding: const EdgeInsets.all(8),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 3,
+            crossAxisSpacing: 8,
+            mainAxisSpacing: 8,
+            mainAxisExtent: 104,
           ),
+          itemCount: visible.length,
           itemBuilder: (context, index) {
             final upstream = visible[index];
             final selected = _bindings.any(
@@ -1077,103 +1077,99 @@ class _PolicyFormState extends State<PolicyForm> {
 
   Widget _upstreamCatalogTile(Upstream upstream, bool selected) {
     final t = context.tokens;
-    return CheckboxListTile(
-      key: Key('policy-upstream-option-${upstream.id}'),
-      value: selected,
-      enabled: !_busy,
-      selected: selected,
-      dense: true,
-      visualDensity: const VisualDensity(vertical: -4),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-      controlAffinity: ListTileControlAffinity.leading,
-      activeColor: t.primary,
-      selectedTileColor: t.primarySoft,
-      hoverColor: t.primarySoft,
-      checkboxShape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(4),
+    return Material(
+      color: selected ? t.primarySoft : t.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(9),
+        side: BorderSide(color: selected ? t.primary : t.border),
       ),
-      title: SizedBox(
-        height: 44,
-        child: Row(
-          children: [
-            Expanded(
-              flex: 6,
-              child: Row(
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: Key('policy-upstream-card-${upstream.id}'),
+        onTap: _busy ? null : () => _setSelected(upstream, !selected),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
                 children: [
-                  UpstreamAvatar(logo: upstream.logo, size: 28),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Flexible(
-                              child: Text(
-                                upstream.name,
-                                key: Key('policy-upstream-name-${upstream.id}'),
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: t.ink,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 7),
-                            Flexible(
-                              child: Text(
-                                protocolLabel(upstream.protocol),
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  color: t.primaryInk,
-                                ),
-                              ),
-                            ),
-                            if (!upstream.enabled)
-                              Tooltip(
-                                message: '上游全局已禁用',
-                                child: Icon(
-                                  Icons.pause_circle_outline,
-                                  size: 16,
-                                  color: t.faint,
-                                ),
-                              ),
-                          ],
+                  SizedBox(
+                    width: 18,
+                    height: 24,
+                    child: IgnorePointer(
+                      child: Checkbox(
+                        key: Key('policy-upstream-option-${upstream.id}'),
+                        value: selected,
+                        onChanged: _busy
+                            ? null
+                            : (value) => _setSelected(upstream, value ?? false),
+                        activeColor: t.primary,
+                        visualDensity: const VisualDensity(
+                          horizontal: -4,
+                          vertical: -4,
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          upstream.nativeModel,
-                          key: Key('policy-upstream-native-${upstream.id}'),
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 11.5, color: t.faint),
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(4),
                         ),
-                      ],
+                      ),
                     ),
                   ),
+                  const SizedBox(width: 4),
+                  UpstreamAvatar(logo: upstream.logo, size: 24),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      upstream.name,
+                      key: Key('policy-upstream-name-${upstream.id}'),
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: t.ink,
+                      ),
+                    ),
+                  ),
+                  if (!upstream.enabled)
+                    Tooltip(
+                      message: '上游全局已禁用',
+                      child: Icon(
+                        Icons.pause_circle_outline,
+                        size: 15,
+                        color: t.faint,
+                      ),
+                    ),
                 ],
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              flex: 4,
-              child: Tooltip(
+              const SizedBox(height: 5),
+              Text(
+                protocolLabel(upstream.protocol),
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 10.5, color: t.primaryInk),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                upstream.nativeModel,
+                key: Key('policy-upstream-native-${upstream.id}'),
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11.5, color: t.faint),
+              ),
+              const SizedBox(height: 2),
+              Tooltip(
                 message: upstream.baseUrl,
                 child: Text(
                   upstream.baseUrl,
                   key: Key('policy-upstream-url-${upstream.id}'),
                   overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.right,
-                  style: TextStyle(fontSize: 11.5, color: t.faint),
+                  style: TextStyle(fontSize: 10.5, color: t.faint),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
-      onChanged: (value) => _setSelected(upstream, value ?? false),
     );
   }
 
