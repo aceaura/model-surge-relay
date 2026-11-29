@@ -10,6 +10,7 @@ import '../ui/draft_guard.dart';
 import '../ui/feedback.dart';
 import '../ui/form_page.dart';
 import '../ui/styled_dropdown.dart';
+import '../ui/upstream_avatar.dart';
 import 'policy_rule_editor.dart';
 
 int _costOutputEstimate(int? value) =>
@@ -1092,54 +1093,67 @@ class _PolicyFormState extends State<PolicyForm> {
         borderRadius: BorderRadius.circular(4),
       ),
       title: SizedBox(
-        height: 40,
+        height: 44,
         child: Row(
           children: [
             Expanded(
-              flex: 4,
+              flex: 6,
               child: Row(
                 children: [
-                  Icon(Icons.dns_outlined, size: 18, color: t.primary),
-                  const SizedBox(width: 7),
-                  Flexible(
-                    child: Text(
-                      upstream.name,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: t.ink,
-                      ),
+                  UpstreamAvatar(logo: upstream.logo, size: 28),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                upstream.name,
+                                key: Key('policy-upstream-name-${upstream.id}'),
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: t.ink,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 7),
+                            Flexible(
+                              child: Text(
+                                protocolLabel(upstream.protocol),
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  color: t.primaryInk,
+                                ),
+                              ),
+                            ),
+                            if (!upstream.enabled)
+                              Tooltip(
+                                message: '上游全局已禁用',
+                                child: Icon(
+                                  Icons.pause_circle_outline,
+                                  size: 16,
+                                  color: t.faint,
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          upstream.nativeModel,
+                          key: Key('policy-upstream-native-${upstream.id}'),
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11.5, color: t.faint),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 7),
-                  Flexible(
-                    child: Text(
-                      protocolLabel(upstream.protocol),
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 10.5, color: t.primaryInk),
-                    ),
-                  ),
-                  if (!upstream.enabled)
-                    Tooltip(
-                      message: '上游全局已禁用',
-                      child: Icon(
-                        Icons.pause_circle_outline,
-                        size: 16,
-                        color: t.faint,
-                      ),
-                    ),
                 ],
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              flex: 3,
-              child: Text(
-                upstream.nativeModel,
-                key: Key('policy-upstream-native-${upstream.id}'),
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11.5, color: t.faint),
               ),
             ),
             const SizedBox(width: 12),

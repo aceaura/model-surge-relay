@@ -314,7 +314,7 @@ Future<void> _openCreate(WidgetTester tester) async {
 }
 
 Future<void> _selectOption(WidgetTester tester, String id) async {
-  await _tap(tester, find.byKey(Key('policy-upstream-option-$id')));
+  await _tap(tester, find.byKey(Key('policy-upstream-name-$id')));
 }
 
 Future<void> _selectDropdown(WidgetTester tester, Key key, String label) async {
@@ -471,21 +471,24 @@ void main() {
     final catalogRow = tester.getRect(
       find.byKey(const Key('policy-upstream-option-u1')),
     );
-    expect(catalogRow.height, lessThanOrEqualTo(56));
+    expect(catalogRow.height, lessThanOrEqualTo(64));
     expect(
       tester
           .getRect(find.byKey(const Key('policy-upstream-catalog-list')))
           .height,
-      lessThan(150),
+      lessThan(170),
     );
     expect(
-      tester.getCenter(find.byKey(const Key('policy-upstream-native-u1'))).dy,
-      closeTo(catalogRow.center.dy, 1),
+      tester.getRect(find.byKey(const Key('policy-upstream-native-u1'))).top,
+      greaterThan(
+        tester.getRect(find.byKey(const Key('policy-upstream-name-u1'))).bottom,
+      ),
     );
     expect(
       tester.getCenter(find.byKey(const Key('policy-upstream-url-u1'))).dy,
       closeTo(catalogRow.center.dy, 1),
     );
+    expect(find.byKey(const Key('upstream-avatar-default')), findsNWidgets(2));
 
     await _tap(tester, find.byKey(const Key('policy-member-up-u2')));
     await _tap(tester, find.byKey(const Key('policy-member-toggle-u1')));
@@ -506,6 +509,30 @@ void main() {
       ],
     });
     expect(find.text('Ordered pool'), findsOneWidget);
+  });
+
+  testWidgets('方案 B 目录使用上游内置真实 Logo', (tester) async {
+    final upstreams = [
+      {
+        ...upstreamJson(id: 'u1', name: 'OpenAI'),
+        'logo': const {'kind': 'builtin', 'vendor': 'openai'},
+      },
+      {
+        ...upstreamJson(id: 'u2', name: 'Claude', protocol: 'anthropic'),
+        'logo': const {'kind': 'builtin', 'vendor': 'anthropic'},
+      },
+    ];
+    final server = _Server(policies: const [], upstreams: upstreams);
+    await _pump(tester, server);
+    await _openCreate(tester);
+    expect(
+      find.byKey(const Key('upstream-avatar-builtin-openai')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('upstream-avatar-builtin-anthropic')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('故障转移和轮询可拖动成员并按新顺序保存', (tester) async {
