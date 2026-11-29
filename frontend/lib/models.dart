@@ -78,7 +78,7 @@ String policyModeDescription(String mode) => switch (mode) {
 
 String exclusionReasonLabel(String reason) => switch (reason) {
   'disabled' => '上游已禁用',
-  'policy_disabled' => '策略已禁用',
+  'policy_disabled' => '分组已禁用',
   'binding_disabled' => '绑定已禁用',
   'protocol_mismatch' => '协议不匹配',
   'cooling' => '上游冷却中',
@@ -461,7 +461,7 @@ class Policy {
   );
 }
 
-/// 策略聚合写草稿；数组顺序就是服务端持久化的成员顺序。
+/// 分组聚合写草稿；数组顺序就是服务端持久化的成员顺序。
 class PolicyDraft {
   const PolicyDraft({
     this.id = '',

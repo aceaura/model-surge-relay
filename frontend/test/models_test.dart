@@ -11,7 +11,7 @@ void main() {
     expect(policyModeDescription('unknown'), isEmpty);
   });
 
-  test('Policy 与 Downstream 解析策略摘要和单策略引用', () {
+  test('Policy 与 Downstream 解析分组摘要和单分组引用', () {
     final policy = Policy.fromJson(
       policyJson(upstreamCount: 2, downstreamCount: 3),
     );
@@ -306,7 +306,7 @@ void main() {
     expect(write['config'], {'max_attempts': 0, 'retry_on': retryConditions});
   });
 
-  test('Selection 解析 dry-run 策略元数据、候选顺序与排除原因', () {
+  test('Selection 解析 dry-run 分组元数据、候选顺序与排除原因', () {
     final selection = Selection.fromJson({
       'policy_id': 'p1',
       'policy_name': 'pool',
@@ -345,7 +345,7 @@ void main() {
     expect(selection.candidates.single.policyName, 'pool');
     expect(selection.candidates.single.position, 2);
     expect(selection.excluded.single.policyName, 'pool');
-    expect(exclusionReasonLabel(selection.excluded.single.reason), '策略已禁用');
+    expect(exclusionReasonLabel(selection.excluded.single.reason), '分组已禁用');
   });
 
   test('sticky_failover dry-run 解析活动上游并兼容旧 JSON 缺省', () {
@@ -604,7 +604,7 @@ void main() {
     expect(state.policyNames, isEmpty);
   });
 
-  test('RuntimeState 保存多策略归属与完整用量', () {
+  test('RuntimeState 保存多分组归属与完整用量', () {
     final state = RuntimeState.fromJson({
       'upstream_id': 'u1',
       'upstream_name': 'primary',

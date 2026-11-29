@@ -248,8 +248,8 @@ class _RuntimePageState extends State<RuntimePage> {
       }
     }
     String policyLabel(String id) {
-      if (id == 'all') return '全部策略';
-      return policies[id] ?? '已移除策略 ($id)';
+      if (id == 'all') return '全部分组';
+      return policies[id] ?? '已移除分组 ($id)';
     }
 
     String upstreamLabel(String id) {
@@ -274,7 +274,7 @@ class _RuntimePageState extends State<RuntimePage> {
             labelOf: policyLabel,
             fitContent: true,
             decoration: const InputDecoration(
-              labelText: '策略',
+              labelText: '分组',
               border: OutlineInputBorder(),
             ),
             onChanged: (value) => setState(() {
@@ -343,7 +343,7 @@ class _RuntimePageState extends State<RuntimePage> {
       columnSpacing: 22,
       horizontalMargin: 16,
       columns: const [
-        DataColumn(label: Text('策略 / Upstream')),
+        DataColumn(label: Text('分组 / Upstream')),
         DataColumn(label: Text('状态')),
         DataColumn(label: Text('冷却截止')),
         DataColumn(label: Text('连续失败'), numeric: true),

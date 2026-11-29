@@ -147,7 +147,7 @@ class _AdminShellState extends State<AdminShell> {
         : context.tokens.bg;
     final items = [
       _NavItem('upstreams', Icons.dns_outlined, '上游'),
-      _NavItem('policies', Icons.alt_route, '策略'),
+      _NavItem('policies', Icons.alt_route, '分组'),
       _NavItem('downstreams', Icons.public_outlined, '下游'),
       _NavItem('runtime', Icons.monitor_heart_outlined, '运行态'),
       _NavItem('settings', Icons.settings_outlined, '连接设置'),

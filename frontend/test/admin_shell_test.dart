@@ -33,15 +33,15 @@ void main() {
     expect(find.text('管理'), findsWidgets);
     expect(find.text('系统'), findsOneWidget);
     expect(find.text('上游'), findsWidgets);
-    expect(find.text('策略'), findsOneWidget);
+    expect(find.text('分组'), findsOneWidget);
     expect(find.text('下游'), findsOneWidget);
     expect(find.text('运行态'), findsOneWidget);
     expect(find.text('连接设置'), findsOneWidget);
     expect(find.text('已配置 0 个上游'), findsOneWidget);
 
-    await tester.tap(find.text('策略'));
+    await tester.tap(find.text('分组'));
     await tester.pumpAndSettle();
-    expect(find.text('策略'), findsWidgets);
+    expect(find.text('分组'), findsWidgets);
 
     await tester.tap(find.text('下游'));
     await tester.pumpAndSettle();

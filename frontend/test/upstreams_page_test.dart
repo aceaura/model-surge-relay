@@ -1177,7 +1177,7 @@ void main() {
 
     await tester.tap(find.byTooltip('删除上游').first);
     await tester.pumpAndSettle();
-    expect(find.textContaining('所有策略绑定和运行态'), findsOneWidget);
+    expect(find.textContaining('所有分组绑定和运行态'), findsOneWidget);
     await tester.tap(find.text('确认删除'));
     await tester.pumpAndSettle();
     final deletes = server.requests

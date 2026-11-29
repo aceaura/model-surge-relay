@@ -67,7 +67,7 @@ void main() {
               onPressed: () async {
                 confirmed = await confirm(
                   context,
-                  title: '删除策略？',
+                  title: '删除分组？',
                   message: '不可撤销',
                   confirmLabel: '确认删除',
                 );

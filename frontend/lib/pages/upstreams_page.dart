@@ -16,7 +16,7 @@ import '../ui/styled_dropdown.dart';
 import '../ui/summary_band.dart';
 import '../ui/upstream_avatar.dart';
 
-/// 独立上游模型中心。策略只保存 Upstream 引用，本页所有变更都直接作用于
+/// 独立上游模型中心。分组只保存 Upstream 引用，本页所有变更都直接作用于
 /// 单个 Upstream；视觉与交互高保真对齐 ModelSurge Upstream 配置中心。
 class UpstreamsPage extends StatefulWidget {
   const UpstreamsPage({
@@ -213,7 +213,7 @@ class UpstreamsPageState extends State<UpstreamsPage> {
     final confirmed = await confirm(
       context,
       title: '删除上游 ${upstream.name}？',
-      message: '将删除此上游，并移除其所有策略绑定和运行态。该操作不可撤销。',
+      message: '将删除此上游，并移除其所有分组绑定和运行态。该操作不可撤销。',
       confirmLabel: '确认删除',
     );
     if (!confirmed || !mounted) return;
@@ -1668,7 +1668,7 @@ class _UpstreamFormState extends State<UpstreamForm> {
         const SizedBox(height: 16),
         FormSection(
           title: '定价',
-          desc: '货币代码需与成本策略一致；每百万 Token 价格和单次请求价格均使用微单位。',
+          desc: '货币代码需与成本调度一致；每百万 Token 价格和单次请求价格均使用微单位。',
           child: Column(
             children: [
               FormRow2(

@@ -108,16 +108,13 @@ void main() {
     expect(find.text('88.25'), findsOneWidget);
     expect(find.text('{"requests":12,"tokens":3456}'), findsOneWidget);
     for (final key in ['inflight', 'ttft', 'throughput', 'window']) {
-      expect(
-        tester.widget<Text>(find.byKey(Key('runtime-$key-u2'))).data,
-        '—',
-      );
+      expect(tester.widget<Text>(find.byKey(Key('runtime-$key-u2'))).data, '—');
     }
     await tester.ensureVisible(find.byKey(const Key('runtime-window-u1')));
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('多策略上游按 policyIds 过滤并连接策略名，空数组仍可展示', (tester) async {
+  testWidgets('多分组上游按 policyIds 过滤并连接分组名，空数组仍可展示', (tester) async {
     final client = fakeClient(
       (_) async => http.Response(
         jsonEncode({

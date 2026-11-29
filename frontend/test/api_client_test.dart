@@ -144,10 +144,7 @@ void main() {
     expect(requests[3].url.path, '/admin/policies/p1');
     final update = jsonDecode(requests[3].body) as Map<String, dynamic>;
     expect(update.containsKey('custom'), isFalse);
-    expect(update['config'], {
-      'max_attempts': 0,
-      'retry_on': retryConditions,
-    });
+    expect(update['config'], {'max_attempts': 0, 'retry_on': retryConditions});
     expect(update['upstreams'], isEmpty);
     expect(requests[4].method, 'DELETE');
     expect(
@@ -156,7 +153,7 @@ void main() {
     );
   });
 
-  test('Downstream CRUD 只写 policy_id，dry-run 解析完整策略结果', () async {
+  test('Downstream CRUD 只写 policy_id，dry-run 解析完整分组结果', () async {
     final requests = <http.Request>[];
     final client = fakeClient((request) async {
       requests.add(request);
@@ -276,7 +273,7 @@ void main() {
     expect(selection.excluded.single.reason, 'binding_disabled');
   });
 
-  test('runtime 按 upstream_id 重置并解析多策略归属', () async {
+  test('runtime 按 upstream_id 重置并解析多分组归属', () async {
     final requests = <http.Request>[];
     final client = fakeClient((request) async {
       requests.add(request);

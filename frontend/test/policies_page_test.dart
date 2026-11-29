@@ -218,7 +218,7 @@ class _Server {
               jsonEncode({
                 'error': {
                   'code': 'policy_in_use',
-                  'message': '策略仍被下游引用',
+                  'message': '分组仍被下游引用',
                   'retryable': false,
                   'details': {
                     'downstreams': [
@@ -344,7 +344,7 @@ Future<void> _save(WidgetTester tester, [String label = '创建']) async {
 }
 
 void main() {
-  testWidgets('列表采用 Upstream 页头摘要带与纵向 HoverCard，并显示完整策略摘要', (tester) async {
+  testWidgets('列表采用 Upstream 页头摘要带与纵向 HoverCard，并显示完整分组摘要', (tester) async {
     final upstreams = [
       upstreamJson(id: 'u1', name: 'Alpha'),
       upstreamJson(id: 'u2', name: 'Beta'),
@@ -382,8 +382,8 @@ void main() {
     expect(find.byType(PageHeader), findsOneWidget);
     expect(find.byType(SummaryBand), findsOneWidget);
     expect(find.byType(HoverCard), findsNWidgets(3));
-    expect(find.text('策略'), findsOneWidget);
-    expect(find.text('已配置 3 个策略'), findsOneWidget);
+    expect(find.text('分组'), findsOneWidget);
+    expect(find.text('已配置 3 个分组'), findsOneWidget);
     expect(find.text('故障转移'), findsOneWidget);
     expect(find.text('轮询'), findsOneWidget);
     expect(find.text('自适应'), findsOneWidget);
@@ -408,17 +408,17 @@ void main() {
     await tester.tap(find.byKey(const Key('policies-toggle-disabled')));
     await tester.pump();
     expect(find.text('Backup'), findsNothing);
-    expect(find.text('没有符合当前搜索与过滤条件的策略。'), findsOneWidget);
+    expect(find.text('没有符合当前搜索与过滤条件的分组。'), findsOneWidget);
   });
 
-  testWidgets('复选目录去重，按钮排序和成员启停随策略本体一次 POST 聚合保存', (tester) async {
+  testWidgets('复选目录去重，按钮排序和成员启停随分组本体一次 POST 聚合保存', (tester) async {
     final server = _Server();
     await _pump(tester, server);
     await _openCreate(tester);
 
     expect(find.byType(FormPage), findsOneWidget);
     expect(find.byType(CollapsibleSection), findsNWidgets(3));
-    expect(find.text('启用策略'), findsNothing);
+    expect(find.text('启用分组'), findsNothing);
     await _enter(
       tester,
       find.byKey(const Key('policy-name-field')),
@@ -855,7 +855,7 @@ void main() {
       ],
     )..failWrites = true;
     await _pump(tester, server);
-    await tester.tap(find.byTooltip('编辑策略'));
+    await tester.tap(find.byTooltip('编辑分组'));
     await tester.pumpAndSettle();
     final adaptiveInput = find.byKey(
       const Key('policy-adaptive-min-samples-field'),
@@ -1097,7 +1097,7 @@ void main() {
     });
   });
 
-  testWidgets('启用策略空成员会被拦截，所有模式都提交完整 config', (tester) async {
+  testWidgets('启用分组空成员会被拦截，所有模式都提交完整 config', (tester) async {
     final server = _Server(policies: const []);
     await _pump(tester, server);
     await _openCreate(tester);
@@ -1107,7 +1107,7 @@ void main() {
       'Empty pool',
     );
     await _save(tester);
-    expect(find.text('启用策略至少需要一个上游成员'), findsOneWidget);
+    expect(find.text('启用分组至少需要一个上游成员'), findsOneWidget);
     expect(server.writes, isEmpty);
 
     await _selectOption(tester, 'u1');
@@ -1161,7 +1161,7 @@ void main() {
         },
       ),
     );
-    await tester.tap(find.byTooltip('编辑策略'));
+    await tester.tap(find.byTooltip('编辑分组'));
     await tester.pumpAndSettle();
     await _enter(
       tester,
@@ -1234,7 +1234,7 @@ void main() {
       ],
     );
     await _pump(tester, server, registry: registry);
-    await tester.tap(find.byTooltip('编辑策略'));
+    await tester.tap(find.byTooltip('编辑分组'));
     await tester.pumpAndSettle();
     await _enter(
       tester,
@@ -1302,7 +1302,7 @@ void main() {
     ]);
     expect(find.text('上游成员 2 个 · 下游引用 2 个'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('删除策略'));
+    await tester.tap(find.byTooltip('删除分组'));
     await tester.pumpAndSettle();
     expect(find.textContaining('2 个下游引用'), findsOneWidget);
     await tester.tap(find.text('确认删除'));
@@ -1311,7 +1311,7 @@ void main() {
     expect(find.byKey(const Key('policy-p1')), findsOneWidget);
 
     server.rejectDelete = false;
-    await tester.tap(find.byTooltip('删除策略'));
+    await tester.tap(find.byTooltip('删除分组'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('确认删除'));
     await tester.pumpAndSettle();
@@ -1377,7 +1377,7 @@ void main() {
       ],
     );
     await _pump(tester, server);
-    await tester.tap(find.byTooltip('编辑策略'));
+    await tester.tap(find.byTooltip('编辑分组'));
     await tester.pumpAndSettle();
     await _enter(
       tester,

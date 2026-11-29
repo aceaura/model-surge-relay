@@ -130,7 +130,7 @@ class _DownstreamFormState extends State<DownstreamForm> {
       if (!mounted) return;
       widget.onDone(true);
     } catch (error) {
-      // 不关闭表单、不回填服务端旧值，名称/备注/策略选择均可直接修正重试。
+      // 不关闭表单、不回填服务端旧值，名称/备注/分组选择均可直接修正重试。
       if (mounted) showError(context, error);
     } finally {
       if (mounted) _setBusy(false);
@@ -146,7 +146,7 @@ class _DownstreamFormState extends State<DownstreamForm> {
 
   String get _policySubtitle {
     final policy = _selectedPolicy;
-    if (policy == null) return '必选 · 每个公开模型只引用一个策略';
+    if (policy == null) return '必选 · 每个公开模型只引用一个分组';
     return '${policy.name} · ${policyModeLabel(policy.mode)} · ${policy.upstreamCount} 个上游成员';
   }
 
@@ -245,15 +245,15 @@ class _DownstreamFormState extends State<DownstreamForm> {
   Widget _policySection() => CollapsibleSection(
     key: const Key('downstream-policy-section'),
     icon: Icons.alt_route,
-    title: '出口策略',
+    title: '出口分组',
     subtitle: _policySubtitle,
     initiallyExpanded: true,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         LabeledField(
-          label: '唯一策略',
-          hint: '客户端请求只会通过此策略解析上游，不支持多策略排序或绑定级启停',
+          label: '唯一分组',
+          hint: '客户端请求只会通过此分组解析上游，不支持多分组排序或绑定级启停',
           child: StyledDropdownFormField(
             key: const Key('downstream-policy-field'),
             value: _policyId.isEmpty ? null : _policyId,
@@ -265,7 +265,7 @@ class _DownstreamFormState extends State<DownstreamForm> {
               return id;
             },
             decoration: const InputDecoration(
-              hintText: '请选择策略',
+              hintText: '请选择分组',
               border: OutlineInputBorder(),
             ),
             enabled: widget.policies.isNotEmpty && !_busy,
@@ -274,7 +274,7 @@ class _DownstreamFormState extends State<DownstreamForm> {
               _changed();
             },
             validator: (value) =>
-                value == null || value.isEmpty ? '请选择策略' : null,
+                value == null || value.isEmpty ? '请选择分组' : null,
           ),
         ),
         const SizedBox(height: 18),
@@ -296,8 +296,8 @@ class _DownstreamFormState extends State<DownstreamForm> {
         ),
         child: Text(
           widget.policies.isEmpty
-              ? '暂无策略。请先在「策略」页创建策略，再配置下游。'
-              : '选择策略后，在此查看调度模式、成员数量和备注。',
+              ? '暂无分组。请先在「分组」页创建分组，再配置下游。'
+              : '选择分组后，在此查看调度模式、成员数量和备注。',
           style: TextStyle(fontSize: 12.5, color: t.faint),
         ),
       );
@@ -305,7 +305,7 @@ class _DownstreamFormState extends State<DownstreamForm> {
     final details = [
       '模式 ${policyModeLabel(policy.mode)}',
       '${policy.upstreamCount} 个上游成员',
-      policy.enabled ? '策略已启用' : '策略已禁用',
+      policy.enabled ? '分组已启用' : '分组已禁用',
       if (policy.config == null || policy.config!.maxAttempts == 0)
         '全部有效候选'
       else

@@ -10,7 +10,7 @@ import '../ui/page_header.dart';
 import '../ui/summary_band.dart';
 import 'policy_form.dart';
 
-/// 策略中心：Upstream 同款页头、摘要搜索带和纵向 HoverCard 列表。
+/// 分组中心：Upstream 同款页头、摘要搜索带和纵向 HoverCard 列表。
 /// 列表只展示摘要；编辑、拷贝和启停先读取详情，再使用同一聚合写契约，
 /// 避免用列表中的空成员投影覆盖服务端有序绑定。
 class PoliciesPage extends StatefulWidget {
@@ -64,7 +64,7 @@ class PoliciesPageState extends State<PoliciesPage> {
       oldWidget.draftRegistry?.unregister('policies', confirmLeave);
       widget.draftRegistry?.register('policies', confirmLeave);
     }
-    // 无脏草稿时重新激活刷新策略、上游目录与引用计数；脏表单绝不重载覆盖。
+    // 无脏草稿时重新激活刷新分组、上游目录与引用计数；脏表单绝不重载覆盖。
     if (!oldWidget.active && widget.active) _load();
   }
 
@@ -182,7 +182,7 @@ class PoliciesPageState extends State<PoliciesPage> {
       _copyFrom = null;
     });
     if (saved) {
-      showInfo(context, editing ? '策略配置已保存' : '策略已创建');
+      showInfo(context, editing ? '分组配置已保存' : '分组已创建');
       _load();
     }
   }
@@ -250,10 +250,10 @@ class PoliciesPageState extends State<PoliciesPage> {
     if (_mutating.contains(policy.id)) return;
     final confirmed = await confirm(
       context,
-      title: '删除策略 ${policy.name}？',
+      title: '删除分组 ${policy.name}？',
       message: policy.downstreamCount == 0
-          ? '只删除策略、成员绑定和轮询游标，不删除上游或其运行态。该操作不可撤销。'
-          : '该策略当前有 ${policy.downstreamCount} 个下游引用；仍存在引用时服务端会拒绝删除。该操作不可撤销。',
+          ? '只删除分组、成员绑定和轮询游标，不删除上游或其运行态。该操作不可撤销。'
+          : '该分组当前有 ${policy.downstreamCount} 个下游引用；仍存在引用时服务端会拒绝删除。该操作不可撤销。',
       confirmLabel: '确认删除',
     );
     if (!confirmed || !mounted) return;
@@ -320,7 +320,7 @@ class PoliciesPageState extends State<PoliciesPage> {
     return Column(
       children: [
         PageHeader(
-          title: '策略',
+          title: '分组',
           crumb: '管理',
           count: policies.length,
           trailing: [
@@ -328,12 +328,12 @@ class PoliciesPageState extends State<PoliciesPage> {
               key: const Key('policies-create'),
               onPressed: _refreshing ? null : _openCreate,
               icon: const Icon(Icons.add, size: 16),
-              label: const Text('新建策略'),
+              label: const Text('新建分组'),
             ),
           ],
         ),
         SummaryBand(
-          summary: '已配置 ${policies.length} 个策略',
+          summary: '已配置 ${policies.length} 个分组',
           stats: [
             BandStat('启用', enabled, tone: BandTone.success),
             BandStat('禁用', policies.length - enabled),
@@ -359,7 +359,7 @@ class PoliciesPageState extends State<PoliciesPage> {
           onSearch: (value) => setState(() => _query = value),
           trailing: IconButton(
             key: const Key('policies-toggle-disabled'),
-            tooltip: _hideDisabled ? '显示已停用策略' : '隐藏已停用策略',
+            tooltip: _hideDisabled ? '显示已停用分组' : '隐藏已停用分组',
             icon: Icon(
               _hideDisabled
                   ? Icons.visibility_outlined
@@ -389,9 +389,9 @@ class PoliciesPageState extends State<PoliciesPage> {
           ),
         Expanded(
           child: policies.isEmpty
-              ? _empty('还没有策略，点击右上角新建并选择上游成员。')
+              ? _empty('还没有分组，点击右上角新建并选择上游成员。')
               : visible.isEmpty
-              ? _empty('没有符合当前搜索与过滤条件的策略。')
+              ? _empty('没有符合当前搜索与过滤条件的分组。')
               : ListView.separated(
                   padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
                   itemCount: visible.length,
@@ -493,7 +493,7 @@ class PoliciesPageState extends State<PoliciesPage> {
               ),
             _action(
               Icons.edit_outlined,
-              '编辑策略',
+              '编辑分组',
               busy ? null : () => _openDetail(policy, copy: false),
               t,
             ),
@@ -505,7 +505,7 @@ class PoliciesPageState extends State<PoliciesPage> {
             ),
             _action(
               Icons.delete_outline,
-              '删除策略',
+              '删除分组',
               busy ? null : () => _delete(policy),
               t,
               danger: true,

@@ -25,11 +25,11 @@ String retryConditionLabel(String condition) => switch (condition) {
   _ => condition,
 };
 
-/// 策略的内联整页聚合编辑器。
+/// 分组的内联整页聚合编辑器。
 ///
 /// 表单不单独写成员绑定：底部动作条把 Policy 本体、调度参数和有序成员
 /// 一次交给 POST/PUT。启停不在表单中修改，创建默认启用，编辑与拷贝沿用
-/// 来源值；卡片开关是已保存策略的启停入口。
+/// 来源值；卡片开关是已保存分组的启停入口。
 class PolicyForm extends StatefulWidget {
   const PolicyForm({
     super.key,
@@ -270,7 +270,7 @@ class _PolicyFormState extends State<PolicyForm> {
   }
 
   String? _required(String? value) =>
-      value == null || value.trim().isEmpty ? '策略名称不能为空' : null;
+      value == null || value.trim().isEmpty ? '分组名称不能为空' : null;
 
   String? _validateMaxAttempts(String? value) {
     final attempts = int.tryParse((value ?? '').trim());
@@ -336,7 +336,7 @@ class _PolicyFormState extends State<PolicyForm> {
   Future<void> _submit() async {
     if (_busy || !(_formKey.currentState?.validate() ?? false)) return;
     final upstreamsError = _enabled && _bindings.isEmpty
-        ? '启用策略至少需要一个上游成员'
+        ? '启用分组至少需要一个上游成员'
         : null;
     final attempts = int.parse(_maxAttempts.text.trim());
     final retryError = attempts != 1 && _retryOn.isEmpty
@@ -442,7 +442,7 @@ class _PolicyFormState extends State<PolicyForm> {
       (binding) => binding.upstreamId == upstream.id,
     );
     if (selected) {
-      if (index >= 0) return; // 复选目录与初始化都保证同一策略内不重复。
+      if (index >= 0) return; // 复选目录与初始化都保证同一分组内不重复。
       _weightControllers.putIfAbsent(
         upstream.id,
         () => TextEditingController(text: '1')..addListener(_changed),
@@ -507,10 +507,10 @@ class _PolicyFormState extends State<PolicyForm> {
         ? '编辑 ${widget.editing!.name}'
         : widget.copyFrom != null
         ? '拷贝 ${widget.copyFrom!.name}'
-        : '新建策略';
+        : '新建分组';
     return FormPage(
       breadcrumbs: [
-        CrumbLevel('策略', onTap: _cancel),
+        CrumbLevel('分组', onTap: _cancel),
         CrumbLevel(title),
       ],
       avatar: const ModelConfigAvatar(),
@@ -545,13 +545,13 @@ class _PolicyFormState extends State<PolicyForm> {
     key: const Key('policy-basic-section'),
     icon: Icons.alt_route,
     title: '基本信息',
-    subtitle: '策略名称与备注 · 启停由列表卡片控制',
+    subtitle: '分组名称与备注 · 启停由列表卡片控制',
     initiallyExpanded: true,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         LabeledField(
-          label: '策略名称',
+          label: '分组名称',
           hint: '供下游出口模型引用的内部编排名称',
           child: TextFormField(
             key: const Key('policy-name-field'),
@@ -721,7 +721,7 @@ class _PolicyFormState extends State<PolicyForm> {
     final content = switch (_mode) {
       'weighted_random' || 'weighted_round_robin' => _modeInfo(
         '成员权重',
-        '在下方成员顺序列表逐行设置权重，范围 1–10000；权重只影响当前策略。',
+        '在下方成员顺序列表逐行设置权重，范围 1–10000；权重只影响当前分组。',
       ),
       'adaptive' => FormSection(
         title: '自适应参数',
@@ -895,7 +895,7 @@ class _PolicyFormState extends State<PolicyForm> {
   Widget _memberMetadataSummary() {
     if (_bindings.isEmpty) {
       return Text(
-        '尚未选择上游成员；保存启用策略前请先选择成员。',
+        '尚未选择上游成员；保存启用分组前请先选择成员。',
         style: TextStyle(fontSize: 12, color: context.tokens.faint),
       );
     }
@@ -970,7 +970,7 @@ class _PolicyFormState extends State<PolicyForm> {
       children: [
         LabeledField(
           label: '上游目录',
-          hint: '勾选零个或多个上游；同一上游在同一策略中只会出现一次',
+          hint: '勾选零个或多个上游；同一上游在同一分组中只会出现一次',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -1035,7 +1035,7 @@ class _PolicyFormState extends State<PolicyForm> {
     final visible = _visibleUpstreams;
     if (widget.upstreams.isEmpty) {
       return Text(
-        '上游目录为空。策略可以保存为禁用状态，启用前必须先创建并选择上游。',
+        '上游目录为空。分组可以保存为禁用状态，启用前必须先创建并选择上游。',
         style: TextStyle(fontSize: 12, color: context.tokens.faint),
       );
     }

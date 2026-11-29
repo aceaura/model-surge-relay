@@ -96,7 +96,7 @@ Future<void> _enter(WidgetTester tester, Finder finder, String value) async {
 }
 
 void main() {
-  testWidgets('dry-run 展示策略、有效顺序、上限、偏移、候选与排除原因', (tester) async {
+  testWidgets('dry-run 展示分组、有效顺序、上限、偏移、候选与排除原因', (tester) async {
     final requests = <http.Request>[];
     final client = fakeClient((request) async {
       requests.add(request);
@@ -114,14 +114,14 @@ void main() {
     expect(requests.single.method, 'POST');
     expect(requests.single.url.path, '/admin/downstreams/d1/dry-run');
     expect(jsonDecode(requests.single.body), {'protocol': 'openai_responses'});
-    expect(find.textContaining('策略 Main pool'), findsOneWidget);
+    expect(find.textContaining('分组 Main pool'), findsOneWidget);
     expect(find.text('轮询'), findsOneWidget);
     expect(find.textContaining('实际顺序'), findsOneWidget);
     expect(find.textContaining('尝试上限'), findsOneWidget);
     expect(find.textContaining('3 次'), findsOneWidget);
     expect(find.textContaining('本次偏移'), findsOneWidget);
     expect(find.textContaining('8'), findsWidgets);
-    expect(find.text('策略 ID：p1'), findsOneWidget);
+    expect(find.text('分组 ID：p1'), findsOneWidget);
     expect(find.text('Main pool / Backup'), findsOneWidget);
     expect(find.text('Main pool / Primary'), findsOneWidget);
     expect(find.textContaining('gpt-5'), findsOneWidget);
@@ -129,7 +129,7 @@ void main() {
     expect(find.text('Main pool / Anthropic only'), findsOneWidget);
     expect(find.text('协议不匹配'), findsOneWidget);
     expect(find.text('上游冷却中'), findsOneWidget);
-    expect(find.text('策略已禁用'), findsOneWidget);
+    expect(find.text('分组已禁用'), findsOneWidget);
     expect(find.text('绑定已禁用'), findsOneWidget);
     expect(find.textContaining('不访问真实上游'), findsOneWidget);
     expect(find.textContaining('不写运行态'), findsOneWidget);
@@ -294,7 +294,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('preview rejected'), findsOneWidget);
     expect(find.text('OpenAI Responses'), findsOneWidget);
-    expect(find.textContaining('策略 Main pool'), findsNothing);
+    expect(find.textContaining('分组 Main pool'), findsNothing);
 
     await tester.ensureVisible(find.byKey(const Key('dry-run-retry')));
     await tester.tap(find.byKey(const Key('dry-run-retry')));
@@ -302,7 +302,7 @@ void main() {
     expect(requests, hasLength(2));
     expect(jsonDecode(requests.last.body), {'protocol': 'openai_responses'});
     expect(find.textContaining('preview rejected'), findsNothing);
-    expect(find.textContaining('策略 Main pool'), findsOneWidget);
+    expect(find.textContaining('分组 Main pool'), findsOneWidget);
   });
 
   testWidgets('零候选和空排除数组显示明确空状态，零上限显示全部有效候选', (tester) async {

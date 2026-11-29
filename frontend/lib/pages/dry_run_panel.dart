@@ -271,7 +271,7 @@ class _DryRunPanelState extends State<DryRunPanel> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
-                '策略 ${selection.policyName}',
+                '分组 ${selection.policyName}',
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
@@ -314,19 +314,16 @@ class _DryRunPanelState extends State<DryRunPanel> {
                     ? '—'
                     : selection.matchedRule!,
               ),
-              _metric(
-                '找到会话键',
-                switch (selection.sessionKeyFound) {
-                  true => '是',
-                  false => '否',
-                  null => '—',
-                },
-              ),
+              _metric('找到会话键', switch (selection.sessionKeyFound) {
+                true => '是',
+                false => '否',
+                null => '—',
+              }),
             ],
           ),
           const SizedBox(height: 6),
           Text(
-            '策略 ID：${selection.policyId}',
+            '分组 ID：${selection.policyId}',
             style: TextStyle(fontSize: 11, color: t.faint),
           ),
           const Divider(height: 22),
@@ -343,7 +340,7 @@ class _DryRunPanelState extends State<DryRunPanel> {
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
               child: Text(
-                '没有可用候选。请检查上游协议、策略与成员启停及冷却状态。',
+                '没有可用候选。请检查上游协议、分组与成员启停及冷却状态。',
                 style: TextStyle(fontSize: 12, color: t.faint),
               ),
             )

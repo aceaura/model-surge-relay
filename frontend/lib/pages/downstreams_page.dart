@@ -11,8 +11,8 @@ import '../ui/summary_band.dart';
 import 'downstream_form.dart';
 import 'dry_run_panel.dart';
 
-/// 公开下游模型管理。每个出口模型只引用一个 Policy，策略成员与顺序由
-/// 策略页统一维护；本页不再持有任何 Downstream ↔ Group 绑定草稿。
+/// 公开下游模型管理。每个出口模型只引用一个 Policy，分组成员与顺序由
+/// 分组页统一维护；本页不再持有任何 Downstream ↔ Group 绑定草稿。
 class DownstreamsPage extends StatefulWidget {
   const DownstreamsPage({
     super.key,
@@ -216,7 +216,7 @@ class DownstreamsPageState extends State<DownstreamsPage> {
     final confirmed = await confirm(
       context,
       title: '删除下游 ${downstream.name}？',
-      message: '只删除公开模型及其唯一策略引用；策略、上游和运行态不会被删除。客户端对此模型名的请求将立即失败。',
+      message: '只删除公开模型及其唯一分组引用；分组、上游和运行态不会被删除。客户端对此模型名的请求将立即失败。',
       confirmLabel: '确认删除',
     );
     if (!confirmed || !mounted) return;
@@ -322,7 +322,7 @@ class DownstreamsPageState extends State<DownstreamsPage> {
                   },
                 ),
           ],
-          searchHint: '搜索公开模型、策略或备注，空格分隔多关键字取交集',
+          searchHint: '搜索公开模型、分组或备注，空格分隔多关键字取交集',
           controller: _searchController,
           clickableStats: true,
           onSearch: (value) => setState(() => _query = value),
@@ -365,7 +365,7 @@ class DownstreamsPageState extends State<DownstreamsPage> {
           child: downstreams.isEmpty
               ? _empty(
                   _policies.isEmpty
-                      ? '请先在「策略」页创建策略，再回来配置公开下游模型。'
+                      ? '请先在「分组」页创建分组，再回来配置公开下游模型。'
                       : '还没有下游，点击右上角新建公开模型。',
                 )
               : visible.isEmpty
@@ -396,7 +396,7 @@ class DownstreamsPageState extends State<DownstreamsPage> {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              '还没有可用策略。请先到「策略」页创建策略；每个下游必须选择恰好一个策略。',
+              '还没有可用分组。请先到「分组」页创建分组；每个下游必须选择恰好一个分组。',
               style: TextStyle(fontSize: 12.5, color: t.dim),
             ),
           ),
@@ -478,7 +478,7 @@ class DownstreamsPageState extends State<DownstreamsPage> {
                   ),
                   const SizedBox(height: 5),
                   Text(
-                    '策略 ${downstream.policyName} · ${downstream.upstreamCount} 个上游成员',
+                    '分组 ${downstream.policyName} · ${downstream.upstreamCount} 个上游成员',
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 12, color: t.dim),
                   ),

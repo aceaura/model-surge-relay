@@ -217,7 +217,7 @@ Future<void> _enter(WidgetTester tester, Key key, String value) async {
 }
 
 void main() {
-  testWidgets('单策略新建只提交 DownstreamDraft，不再调用多组绑定接口', (tester) async {
+  testWidgets('单分组新建只提交 DownstreamDraft，不再调用多组绑定接口', (tester) async {
     final server = _Server(
       policies: [
         _policyJson(),
@@ -237,18 +237,18 @@ void main() {
     await _pump(tester, server);
 
     expect(find.textContaining('Primary pool'), findsWidgets);
-    expect(find.text('策略 Primary pool · 2 个上游成员'), findsOneWidget);
+    expect(find.text('分组 Primary pool · 2 个上游成员'), findsOneWidget);
     expect(find.text('组绑定'), findsNothing);
     await tester.tap(find.byKey(const Key('downstreams-create')));
     await tester.pumpAndSettle();
     expect(find.byType(CollapsibleSection), findsNWidgets(2));
     expect(find.text('基本信息'), findsOneWidget);
-    expect(find.text('出口策略'), findsOneWidget);
+    expect(find.text('出口分组'), findsOneWidget);
 
     await tester.tap(find.text('创建'));
     await tester.pumpAndSettle();
     expect(find.text('公开模型名不能为空'), findsOneWidget);
-    expect(find.text('请选择策略'), findsWidgets);
+    expect(find.text('请选择分组'), findsWidgets);
     await _enter(
       tester,
       const Key('downstream-name-field'),
@@ -312,22 +312,22 @@ void main() {
     expect(server.writes, isEmpty);
   });
 
-  testWidgets('无策略时禁用新建与拷贝并显示先建策略引导', (tester) async {
+  testWidgets('无分组时禁用新建与拷贝并显示先建分组引导', (tester) async {
     final server = _Server(downstreams: const [], policies: const []);
     await _pump(tester, server);
     final create = tester.widget<FilledButton>(
       find.ancestor(of: find.text('新建下游'), matching: find.byType(FilledButton)),
     );
     expect(create.onPressed, isNull);
-    expect(find.textContaining('请先到「策略」页创建策略'), findsOneWidget);
-    expect(find.textContaining('请先在「策略」页创建策略'), findsOneWidget);
+    expect(find.textContaining('请先到「分组」页创建分组'), findsOneWidget);
+    expect(find.textContaining('请先在「分组」页创建分组'), findsOneWidget);
     await tester.tap(find.byKey(const Key('downstreams-create')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('downstream-name-field')), findsNothing);
     expect(server.writes, isEmpty);
   });
 
-  testWidgets('保存失败保留单策略草稿，恢复后可直接重试', (tester) async {
+  testWidgets('保存失败保留单分组草稿，恢复后可直接重试', (tester) async {
     final server = _Server()..failWrites = true;
     await _pump(tester, server);
     await tester.tap(find.byTooltip('编辑下游'));
@@ -414,7 +414,7 @@ void main() {
     await tester.ensureVisible(find.byKey(const Key('dry-run-run')));
     await tester.tap(find.byKey(const Key('dry-run-run')));
     await tester.pumpAndSettle();
-    expect(find.textContaining('策略 Primary pool'), findsWidgets);
+    expect(find.textContaining('分组 Primary pool'), findsWidgets);
     expect(find.textContaining('本次偏移'), findsOneWidget);
     expect(
       server.requests
@@ -483,7 +483,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('保存请求飞行中锁定名称备注与策略输入', (tester) async {
+  testWidgets('保存请求飞行中锁定名称备注与分组输入', (tester) async {
     final server = _Server();
     await _pump(tester, server);
     await tester.tap(find.byTooltip('编辑下游'));
