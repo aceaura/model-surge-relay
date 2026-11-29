@@ -19,6 +19,38 @@ func selectFailover(candidates []Candidate) Result {
 	return emptyResult(candidates)
 }
 
+func selectStickyFailover(candidates []Candidate) Result {
+	activePosition := -1
+	maxPosition := -1
+	for _, candidate := range candidates {
+		if candidate.ActivePosition >= 0 {
+			activePosition = candidate.ActivePosition
+		}
+		if candidate.Position > maxPosition {
+			maxPosition = candidate.Position
+		}
+	}
+	if activePosition < 0 {
+		return selectFailover(candidates)
+	}
+	ordered := append([]Candidate{}, candidates...)
+	// Rotate around the active member rather than merely moving it to the front.
+	// If it has already been tried, the next member after its old position wins;
+	// only after the remaining tail is exhausted do we wrap to earlier members.
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return stickyRank(ordered[i], activePosition, maxPosition) <
+			stickyRank(ordered[j], activePosition, maxPosition)
+	})
+	return emptyResult(ordered)
+}
+
+func stickyRank(candidate Candidate, activePosition, maxPosition int) int {
+	if candidate.Position >= activePosition {
+		return candidate.Position - activePosition
+	}
+	return maxPosition - activePosition + candidate.Position + 1
+}
+
 func selectRoundRobin(candidates []Candidate, offset int64) Result {
 	return emptyResult(rotateCandidates(candidates, offset))
 }

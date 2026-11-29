@@ -161,6 +161,15 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, adapter protocol.
 	retryPolicy := retryPolicyFor(policy)
 	maxAttempts := maxAttemptsFor(policy)
 	options := router.SelectionOptions{Seed: seed, Request: facts, Usage: usageSnapshot(windows)}
+	if policy.Mode == domain.OrderStickyFailover {
+		// This is the request's sole active-upstream read. Retries deliberately
+		// reuse the snapshot even if another request completes and changes the pin.
+		options.ActiveUpstreamID, err = s.Store.ActiveUpstream(r.Context(), policy.ID, adapter.Protocol())
+		if err != nil {
+			writeError(http.StatusInternalServerError, string(apperr.Internal), "load active upstream")
+			return
+		}
+	}
 	if router.NeedsOffset(policy, facts) {
 		// Reserve at most once for a new client request, including indirect
 		// session/rule fallbacks. Retries reuse this value and all request facts.
@@ -222,6 +231,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, adapter protocol.
 			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 			if result.Status >= 200 && result.Status < 300 && result.Complete {
 				err = s.Runtime.RecordSuccessWithMetrics(recordCtx, upstream.ID, result.Usage, result.Metrics)
+				if err == nil && policy.Mode == domain.OrderStickyFailover {
+					// Only a complete 2xx response can move the pin. The response is
+					// already committed, so persistence failures are logged only.
+					err = s.Store.PinActiveUpstream(recordCtx, policy.ID, adapter.Protocol(), upstream.ID)
+				}
 			} else {
 				err = s.Runtime.RecordFinalWithMetrics(recordCtx, upstream.ID, result.Usage, result.Metrics)
 			}

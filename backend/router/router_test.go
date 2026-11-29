@@ -180,7 +180,7 @@ func TestSelectAtIntegratesEverySelectionOrder(t *testing.T) {
 		domain.OrderFailover, domain.OrderRoundRobin, domain.OrderRandom,
 		domain.OrderWeightedRandom, domain.OrderWeightedRoundRobin,
 		domain.OrderLeastInflight, domain.OrderAdaptive, domain.OrderQuotaAware,
-		domain.OrderCostFirst, domain.OrderSessionAffinity, domain.OrderRuleBased,
+		domain.OrderCostFirst, domain.OrderSessionAffinity, domain.OrderRuleBased, domain.OrderStickyFailover,
 	}
 	for _, order := range orders {
 		t.Run(string(order), func(t *testing.T) {
@@ -218,6 +218,70 @@ func TestSelectAtIntegratesEverySelectionOrder(t *testing.T) {
 			}
 			if order == domain.OrderRuleBased && got.MatchedRule != "all" {
 				t.Fatalf("matched rule = %q", got.MatchedRule)
+			}
+		})
+	}
+}
+
+func TestSelectAtStickyFailoverUsesSnapshotAfterPersistentFiltering(t *testing.T) {
+	newRoute := func() domain.Route {
+		return testRoute(domain.OrderStickyFailover,
+			testRouteUpstream("a", 0), testRouteUpstream("b", 1), testRouteUpstream("c", 2))
+	}
+	now := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
+	options := SelectionOptions{ActiveUpstreamID: "b"}
+	got := SelectAt(newRoute(), nil, domain.OpenAIChat, nil, options, now)
+	if got.Err != nil || !reflect.DeepEqual(candidateIDs(got), []string{"b", "c", "a"}) {
+		t.Fatalf("sticky selection = %+v, err=%v", got, got.Err)
+	}
+	for _, candidate := range got.Candidates {
+		if candidate.Active != (candidate.Upstream.ID == "b") {
+			t.Fatalf("candidate active flag = %+v", candidate)
+		}
+	}
+
+	got = SelectAt(newRoute(), nil, domain.OpenAIChat, map[string]bool{"b": true}, options, now)
+	if !reflect.DeepEqual(candidateIDs(got), []string{"c", "a"}) ||
+		len(got.Excluded) != 1 || got.Excluded[0].Reason != AlreadyTried {
+		t.Fatalf("tried active selection = %+v", got)
+	}
+
+	got = SelectAt(newRoute(), nil, domain.OpenAIChat, nil, SelectionOptions{ActiveUpstreamID: "missing"}, now)
+	if !reflect.DeepEqual(candidateIDs(got), []string{"a", "b", "c"}) {
+		t.Fatalf("missing active selection = %+v", got)
+	}
+	for _, candidate := range got.Candidates {
+		if candidate.Active {
+			t.Fatalf("missing active upstream marked candidate active: %+v", candidate)
+		}
+	}
+
+	future := now.Add(time.Minute)
+	for _, test := range []struct {
+		name   string
+		mutate func(*domain.Route)
+		states map[string]domain.Runtime
+		reason ExcludeReason
+	}{
+		{name: "binding disabled", mutate: func(route *domain.Route) { route.Policy.Upstreams[1].Enabled = false }, reason: BindingDisabled},
+		{name: "upstream disabled", mutate: func(route *domain.Route) { route.Policy.Upstreams[1].Upstream.Enabled = false }, reason: Disabled},
+		{name: "protocol mismatch", mutate: func(route *domain.Route) { route.Policy.Upstreams[1].Upstream.Protocol = domain.Anthropic }, reason: ProtocolMismatch},
+		{name: "cooling", states: map[string]domain.Runtime{"b": {CoolingUntil: &future}}, reason: Cooling},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			route := newRoute()
+			if test.mutate != nil {
+				test.mutate(&route)
+			}
+			got := SelectAt(route, test.states, domain.OpenAIChat, nil, options, now)
+			if !reflect.DeepEqual(candidateIDs(got), []string{"c", "a"}) || len(got.Excluded) != 1 ||
+				got.Excluded[0].UpstreamID != "b" || got.Excluded[0].Reason != test.reason {
+				t.Fatalf("filtered active selection = %+v", got)
+			}
+			for _, candidate := range got.Candidates {
+				if candidate.Active {
+					t.Fatalf("filtered active upstream remained active: %+v", candidate)
+				}
 			}
 		})
 	}

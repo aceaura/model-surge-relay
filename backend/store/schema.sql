@@ -229,7 +229,7 @@ WHERE mode = 'custom';
 ALTER TABLE policies ADD CONSTRAINT policies_mode_check
     CHECK (mode IN ('failover', 'round_robin', 'random', 'weighted_random',
         'weighted_round_robin', 'least_inflight', 'adaptive', 'quota_aware',
-        'cost_first', 'session_affinity', 'rule_based'));
+        'cost_first', 'session_affinity', 'rule_based', 'sticky_failover'));
 
 CREATE TABLE IF NOT EXISTS policy_upstreams (
     policy_id   TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
@@ -241,6 +241,14 @@ CREATE TABLE IF NOT EXISTS policy_upstreams (
 );
 
 ALTER TABLE policy_upstreams ADD COLUMN IF NOT EXISTS weight INTEGER NOT NULL DEFAULT 1;
+
+CREATE TABLE IF NOT EXISTS policy_active_upstreams (
+    policy_id   TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
+    protocol    TEXT NOT NULL,
+    upstream_id TEXT NOT NULL REFERENCES upstreams(id) ON DELETE CASCADE,
+    updated_at  TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (policy_id, protocol)
+);
 
 DO $$
 BEGIN

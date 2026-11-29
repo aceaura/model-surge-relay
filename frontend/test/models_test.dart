@@ -260,6 +260,13 @@ void main() {
       const PolicyDraft(name: 'default', mode: 'failover').toWriteJson()['config'],
       {'max_attempts': 0, 'retry_on': retryConditions},
     );
+    expect(
+      const PolicyDraft(
+        name: 'sticky',
+        mode: 'sticky_failover',
+      ).toWriteJson()['config'],
+      {'max_attempts': 0, 'retry_on': retryConditions},
+    );
   });
 
   test('Policy 聚合写契约保留成员顺序并提交 ID、启停与权重', () {
@@ -338,7 +345,50 @@ void main() {
     expect(exclusionReasonLabel(selection.excluded.single.reason), '策略已禁用');
   });
 
-  test('Policy.mode 直接覆盖十一种调度并共用统一中文标签', () {
+  test('sticky_failover dry-run 解析活动上游并兼容旧 JSON 缺省', () {
+    final selection = Selection.fromJson({
+      'policy_id': 'p1',
+      'policy_name': 'sticky pool',
+      'mode': 'sticky_failover',
+      'effective_order': 'sticky_failover',
+      'active_upstream_id': 'u2',
+      'candidates': [
+        {
+          'id': 'u2',
+          'name': 'current',
+          'protocol': 'openai_chat',
+          'native_model': 'gpt',
+          'position': 0,
+          'active': true,
+        },
+        {
+          'id': 'u1',
+          'name': 'recovered',
+          'protocol': 'openai_chat',
+          'native_model': 'gpt',
+          'position': 1,
+        },
+      ],
+    });
+
+    expect(policyModeLabel(selection.mode), '粘性故障转移');
+    expect(policyModeLabel(selection.effectiveOrder), '粘性故障转移');
+    expect(selection.activeUpstreamId, 'u2');
+    expect(selection.candidates.first.active, isTrue);
+    expect(selection.candidates.last.active, isFalse);
+
+    final legacy = Selection.fromJson(const {
+      'candidates': [
+        {'id': 'u1'},
+      ],
+    });
+    expect(legacy.activeUpstreamId, isEmpty);
+    expect(legacy.candidates.single.active, isFalse);
+    expect(Selection.fromJson(const {'active_upstream_id': null}).activeUpstreamId, isEmpty);
+    expect(Candidate.fromJson(const {'active': null}).active, isFalse);
+  });
+
+  test('Policy.mode 直接覆盖十二种调度并共用统一中文标签', () {
     expect(selectionOrders, [
       'failover',
       'round_robin',
@@ -351,9 +401,11 @@ void main() {
       'cost_first',
       'session_affinity',
       'rule_based',
+      'sticky_failover',
     ]);
     expect(policyModeLabel('weighted_round_robin'), '加权轮询');
     expect(policyModeLabel('session_affinity'), '会话亲和');
+    expect(policyModeLabel('sticky_failover'), '粘性故障转移');
     expect(policyModeLabel(''), '未知模式');
   });
 
@@ -424,6 +476,10 @@ void main() {
     final ruleWrite = config.toWriteJson('rule_based');
     expect(ruleWrite['rule'], config.rule!.toJson());
     expect(ruleWrite.containsKey('adaptive'), isFalse);
+    expect(config.toWriteJson('sticky_failover'), {
+      'max_attempts': 3,
+      'retry_on': ['transport'],
+    });
   });
 
   test('routing 兼容旧 JSON 缺省并随编辑草稿完整往返', () {

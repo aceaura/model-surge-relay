@@ -405,6 +405,13 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 		Seed: input.Seed, Request: facts, Inflight: s.Runtime.InflightSnapshot(),
 		Usage: dryRunUsageSnapshot(windows),
 	}
+	if policy.Mode == domain.OrderStickyFailover {
+		options.ActiveUpstreamID, err = s.Store.ActiveUpstream(r.Context(), policy.ID, input.Protocol)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+	}
 	if router.NeedsOffset(policy, facts) {
 		// CurrentOffset is deliberately read-only: dry-run never reserves or
 		// advances scheduling state and never contacts an upstream.
@@ -429,6 +436,7 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 		Protocol    domain.Protocol `json:"protocol"`
 		NativeModel string          `json:"native_model"`
 		Position    int             `json:"position"`
+		Active      bool            `json:"active"`
 		Weight      int             `json:"weight"`
 		Inflight    int64           `json:"inflight"`
 		PolicyID    string          `json:"policy_id"`
@@ -439,7 +447,7 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 		upstream := item.Upstream
 		candidates = append(candidates, candidate{
 			ID: upstream.ID, Name: upstream.Name, Protocol: upstream.Protocol,
-			NativeModel: upstream.NativeModel, Position: item.UpstreamPosition,
+			NativeModel: upstream.NativeModel, Position: item.UpstreamPosition, Active: item.Active,
 			Weight: item.Weight, Inflight: item.Inflight,
 			PolicyID: item.PolicyID, PolicyName: item.PolicyName,
 		})
@@ -452,7 +460,7 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"policy_id": policy.ID, "policy_name": policy.Name, "mode": policy.Mode,
 		"effective_order": effective.Mode, "max_attempts": maxAttempts,
-		"offset": options.Offset, "seed": input.Seed,
+		"offset": options.Offset, "seed": input.Seed, "active_upstream_id": options.ActiveUpstreamID,
 		"matched_rule": selected.MatchedRule, "session_key_found": selected.SessionKeyFound,
 		"candidates": candidates, "excluded": excluded,
 	})

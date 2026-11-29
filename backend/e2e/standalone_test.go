@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -331,6 +332,196 @@ func TestRoundRobinCursorSurvivesServiceRestart(t *testing.T) {
 	offset, err = st.CurrentOffset(context.Background(), policyID, domain.OpenAIChat)
 	if err != nil || offset != 4 {
 		t.Fatalf("offset after restart = %d, %v", offset, err)
+	}
+}
+
+func TestStickyFailoverPersistsLastSuccessfulUpstreamWithoutAutomaticFallback(t *testing.T) {
+	newUpstream := func(id string) (*httptest.Server, *atomic.Int32, *atomic.Int32) {
+		status := &atomic.Int32{}
+		calls := &atomic.Int32{}
+		status.Store(http.StatusOK)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if current := int(status.Load()); current != http.StatusOK {
+				w.WriteHeader(current)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"`+id+`"}`)
+		}))
+		return server, status, calls
+	}
+	first, firstStatus, firstCalls := newUpstream("first")
+	defer first.Close()
+	second, secondStatus, secondCalls := newUpstream("second")
+	defer second.Close()
+	third, thirdStatus, thirdCalls := newUpstream("third")
+	defer third.Close()
+
+	st := newTestStore(t)
+	server := httptest.NewServer(assemble(st, runtimepkg.New(st, 10, time.Minute), nil))
+	policyID := configurePolicyRoute(t, server.Client(), server.URL, domain.OrderStickyFailover, nil, first.URL, second.URL, third.URL)
+	route, err := st.Route(context.Background(), "public")
+	if err != nil || len(route.Policy.Upstreams) != 3 {
+		t.Fatalf("sticky route = %+v, %v", route, err)
+	}
+	firstID := route.Policy.Upstreams[0].Upstream.ID
+	secondID := route.Policy.Upstreams[1].Upstream.ID
+	thirdID := route.Policy.Upstreams[2].Upstream.ID
+	requireActive := func(st *store.Store, want string) {
+		t.Helper()
+		active, err := st.ActiveUpstream(context.Background(), policyID, domain.OpenAIChat)
+		if err != nil || active != want {
+			t.Fatalf("active upstream = %q, want %q, err=%v", active, want, err)
+		}
+	}
+	request := func(wantStatus int, wantBody string) {
+		t.Helper()
+		status, body := gatewayJSON(t, server.Client(), server.URL, "public")
+		if status != wantStatus || (wantBody != "" && string(body) != wantBody) {
+			t.Fatalf("sticky response = %d %s, want %d %s", status, body, wantStatus, wantBody)
+		}
+	}
+
+	firstStatus.Store(http.StatusInternalServerError)
+	request(http.StatusOK, `{"id":"second"}`)
+	requireActive(st, secondID)
+	request(http.StatusOK, `{"id":"second"}`)
+	if firstCalls.Load() != 1 || secondCalls.Load() != 2 || thirdCalls.Load() != 0 {
+		t.Fatalf("pin did not persist across requests: calls=%d/%d/%d", firstCalls.Load(), secondCalls.Load(), thirdCalls.Load())
+	}
+
+	firstStatus.Store(http.StatusOK)
+	request(http.StatusOK, `{"id":"second"}`)
+	secondStatus.Store(http.StatusInternalServerError)
+	request(http.StatusOK, `{"id":"third"}`)
+	requireActive(st, thirdID)
+	secondStatus.Store(http.StatusOK)
+	request(http.StatusOK, `{"id":"third"}`)
+	if firstCalls.Load() != 1 || thirdCalls.Load() != 2 {
+		t.Fatalf("recovered upstream automatically took over: calls=%d/%d/%d", firstCalls.Load(), secondCalls.Load(), thirdCalls.Load())
+	}
+
+	server.Close()
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st = testenv.Open(t)
+	defer st.Close()
+	server = httptest.NewServer(assemble(st, runtimepkg.New(st, 10, time.Minute), nil))
+	defer server.Close()
+	requireActive(st, thirdID)
+	request(http.StatusOK, `{"id":"third"}`)
+	if firstCalls.Load() != 1 || secondCalls.Load() != 4 || thirdCalls.Load() != 3 {
+		t.Fatalf("restart changed sticky route: calls=%d/%d/%d", firstCalls.Load(), secondCalls.Load(), thirdCalls.Load())
+	}
+
+	thirdStatus.Store(http.StatusUnprocessableEntity)
+	request(http.StatusUnprocessableEntity, "")
+	requireActive(st, thirdID)
+	if firstCalls.Load() != 1 || secondCalls.Load() != 4 {
+		t.Fatal("ordinary 4xx unexpectedly failed over")
+	}
+
+	firstStatus.Store(http.StatusInternalServerError)
+	secondStatus.Store(http.StatusInternalServerError)
+	thirdStatus.Store(http.StatusInternalServerError)
+	request(http.StatusServiceUnavailable, "")
+	requireActive(st, thirdID)
+	third.Close()
+	request(http.StatusServiceUnavailable, "")
+	requireActive(st, thirdID)
+	if active, err := st.ActiveUpstream(context.Background(), policyID, domain.OpenAIChat); err != nil || active != thirdID {
+		t.Fatalf("transport/final failures changed pin = %q, %v", active, err)
+	}
+	if firstID == secondID || secondID == thirdID {
+		t.Fatal("test route reused upstream IDs")
+	}
+}
+
+func TestStickyFailoverConcurrentLastCompleteSuccessWins(t *testing.T) {
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer first.Close()
+	var secondCalls atomic.Int32
+	firstSecondStarted := make(chan struct{})
+	releaseFirstSecond := make(chan struct{})
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch secondCalls.Add(1) {
+		case 1:
+			close(firstSecondStarted)
+			<-releaseFirstSecond
+			_, _ = io.WriteString(w, `{"id":"second"}`)
+		case 2:
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			_, _ = io.WriteString(w, `{"id":"second"}`)
+		}
+	}))
+	defer second.Close()
+	thirdStarted := make(chan struct{})
+	releaseThird := make(chan struct{})
+	third := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(thirdStarted)
+		<-releaseThird
+		_, _ = io.WriteString(w, `{"id":"third"}`)
+	}))
+	defer third.Close()
+
+	st := newTestStore(t)
+	defer st.Close()
+	server := httptest.NewServer(assemble(st, runtimepkg.New(st, 10, time.Minute), nil))
+	defer server.Close()
+	policyID := configurePolicyRoute(t, server.Client(), server.URL, domain.OrderStickyFailover, nil, first.URL, second.URL, third.URL)
+	route, err := st.Route(context.Background(), "public")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondID := route.Policy.Upstreams[1].Upstream.ID
+	thirdID := route.Policy.Upstreams[2].Upstream.ID
+	type response struct {
+		status int
+		body   string
+	}
+	firstResponse := make(chan response, 1)
+	secondResponse := make(chan response, 1)
+	go func() {
+		status, body := gatewayJSON(t, server.Client(), server.URL, "public")
+		firstResponse <- response{status: status, body: string(body)}
+	}()
+	select {
+	case <-firstSecondStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first request did not reach second upstream")
+	}
+	go func() {
+		status, body := gatewayJSON(t, server.Client(), server.URL, "public")
+		secondResponse <- response{status: status, body: string(body)}
+	}()
+	select {
+	case <-thirdStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second request did not reach third upstream")
+	}
+
+	close(releaseThird)
+	if got := <-secondResponse; got.status != http.StatusOK || got.body != `{"id":"third"}` {
+		t.Fatalf("third response = %+v", got)
+	}
+	if active, err := st.ActiveUpstream(context.Background(), policyID, domain.OpenAIChat); err != nil || active != thirdID {
+		t.Fatalf("first completed success did not pin third = %q, %v", active, err)
+	}
+	close(releaseFirstSecond)
+	if got := <-firstResponse; got.status != http.StatusOK || got.body != `{"id":"second"}` {
+		t.Fatalf("second response = %+v", got)
+	}
+	if active, err := st.ActiveUpstream(context.Background(), policyID, domain.OpenAIChat); err != nil || active != secondID {
+		t.Fatalf("last completed success did not win = %q, want %q, err=%v", active, secondID, err)
+	}
+	status, body := gatewayJSON(t, server.Client(), server.URL, "public")
+	if status != http.StatusOK || string(body) != `{"id":"second"}` || secondCalls.Load() != 3 {
+		t.Fatalf("request after concurrent successes = %d %s, second calls=%d", status, body, secondCalls.Load())
 	}
 }
 

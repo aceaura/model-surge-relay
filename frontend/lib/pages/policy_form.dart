@@ -500,6 +500,7 @@ class _PolicyFormState extends State<PolicyForm> {
             hint: switch (_mode) {
               'failover' => '严格按成员顺序尝试，前一个失败后切换到下一个',
               'round_robin' => '每个新客户端请求轮换起点，请求内重试不再次推进游标',
+              'sticky_failover' => '失败切换；上游完整成功后保持为后续首选，恢复后不自动回切',
               _ => '选择候选排序算法；成员数组顺序仍作为稳定的编排顺序保存',
             },
             child: StyledDropdownFormField(

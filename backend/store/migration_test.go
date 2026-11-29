@@ -103,7 +103,7 @@ func requireLegacySchemaUnchanged(t *testing.T, conn *pgx.Conn, downstreamName s
 			t.Fatalf("failed preflight removed legacy table %s", table)
 		}
 	}
-	for _, table := range []string{"policies", "policy_upstreams", "policy_cursors"} {
+	for _, table := range []string{"policies", "policy_upstreams", "policy_cursors", "policy_active_upstreams"} {
 		var regclass *string
 		if err := conn.QueryRow(ctx, `SELECT to_regclass($1)`, table).Scan(&regclass); err != nil {
 			t.Fatal(err)
@@ -200,7 +200,7 @@ CREATE TABLE downstreams (
 		domain.OrderFailover, domain.OrderRoundRobin, domain.OrderRandom,
 		domain.OrderWeightedRandom, domain.OrderWeightedRoundRobin, domain.OrderLeastInflight,
 		domain.OrderAdaptive, domain.OrderQuotaAware, domain.OrderCostFirst,
-		domain.OrderSessionAffinity, domain.OrderRuleBased,
+		domain.OrderSessionAffinity, domain.OrderRuleBased, domain.OrderStickyFailover,
 	}
 	for index, order := range orders {
 		config := map[string]any{"order": order, "max_attempts": 1, "retry_on": []string{}}

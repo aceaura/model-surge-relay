@@ -283,6 +283,15 @@ class _DryRunPanelState extends State<DryRunPanel> {
                 color: t.primaryInk,
                 background: t.primarySoft,
               ),
+              if (selection.activeUpstreamId.isNotEmpty)
+                Tooltip(
+                  message: '当前活动上游：${selection.activeUpstreamId}',
+                  child: StatusPill(
+                    label: '当前活动',
+                    color: t.dim,
+                    background: t.surface,
+                  ),
+                ),
             ],
           ),
           const SizedBox(height: 8),
@@ -398,13 +407,26 @@ class _DryRunPanelState extends State<DryRunPanel> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '${candidate.policyName} / ${candidate.name}',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w500,
-                    color: t.ink,
-                  ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '${candidate.policyName} / ${candidate.name}',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        color: t.ink,
+                      ),
+                    ),
+                    if (candidate.active)
+                      StatusPill(
+                        label: '活动首选',
+                        color: t.dim,
+                        background: t.surface,
+                      ),
+                  ],
                 ),
                 const SizedBox(height: 2),
                 Text(

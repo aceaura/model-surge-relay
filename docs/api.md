@@ -194,13 +194,14 @@ GET 列表返回 `{"policies":[...]}`，每项包含 Policy 本体及 `upstream_
 }
 ```
 
-`mode` 直接取下列 11 种算法，不再包含 `custom` 这一层；`config` 可选且不含 order。`max_attempts` 为 0–32，0 表示全部有效候选；`config` 缺省时使用 0 和全部默认切换条件。`max_attempts=1` 可空 `retry_on`，0 或大于 1 时 `retry_on` 不得为空，条件必须去重且只能来自 `transport/status_401/status_403/status_408/status_429/status_5xx`。
+`mode` 直接取下列 12 种算法，不再包含 `custom` 这一层；`config` 可选且不含 order。`max_attempts` 为 0–32，0 表示全部有效候选；`config` 缺省时使用 0 和全部默认切换条件。`max_attempts=1` 可空 `retry_on`，0 或大于 1 时 `retry_on` 不得为空，条件必须去重且只能来自 `transport/status_401/status_403/status_408/status_429/status_5xx`。
 
 `mode` 与选择依据：
 
 | mode | 实际行为 |
 | --- | --- |
 | `failover` | 按成员位置稳定排序 |
+| `sticky_failover` | 按 PG 持久化的最近完整成功上游优先；失败切换并在成功后换钉，恢复不自动回切 |
 | `round_robin` | 用持久化游标轮换候选起点 |
 | `random` | 按请求级随机种子无放回排序 |
 | `weighted_random` | 按成员 weight 加权无放回排序 |
@@ -213,6 +214,8 @@ GET 列表返回 `{"policies":[...]}`，每项包含 Policy 本体及 `upstream_
 | `rule_based` | 首条规则条件命中后按上游元数据过滤；默认未匹配即拒绝 |
 
 对应可选配置分别为 `adaptive`、`affinity`、`cost`、`rule`，只允许出现在同名 mode 上，保存时校验数值、回退、规则条件、RE2 正则与敏感 header。权重范围为 1–10000，缺省为 1；非加权策略不读取权重。`least_inflight` 是当前进程视图，配额是本网关观测，成本输入 token 是 body 字节数估算，均不代表远端账单或余额。启动迁移会把旧 `mode=custom` 转为旧 `custom.order`，保留原尝试、重试和高级配置；固定 failover/round_robin 不变，路由缓存升级为 `msr:v5:routes`。
+
+`sticky_failover` 的活动记录保存在 `policy_active_upstreams`，按 `policy_id + protocol` 唯一。只有完整 2xx 成功才写入；普通错误、传输失败、中断流和客户端取消均不换钉。并发时最后完整成功者成为活动上游。活动项被禁用、冷却、协议不符或已尝试时，仍按剩余成员正常切换；恢复后不因旧优先级自动回切。dry-run 可额外返回 `active_upstream_id` 和候选 `active`，但不修改活动记录。
 
 启用策略至少需要一个 Upstream；同一策略内 Upstream 不可重复。成员数组顺序生成 `position`，成员 `enabled` 只影响当前策略，不改变 Upstream 全局启停。目标不存在、成员重复或任一部分校验失败时整个事务回滚。
 

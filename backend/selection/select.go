@@ -50,6 +50,8 @@ func Select(order string, candidates []Candidate, request RequestFacts, options 
 		result, err = selectSessionAffinity(ordered, request, options.Affinity, options, offset, seed)
 	case OrderRuleBased:
 		result, err = selectRuleBased(ordered, request, options.Rule, options, offset, seed)
+	case OrderStickyFailover:
+		result = selectStickyFailover(ordered)
 	default:
 		err = fmt.Errorf("unknown selection order %q", order)
 	}

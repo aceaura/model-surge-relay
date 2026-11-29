@@ -516,7 +516,7 @@ func TestPolicyAllSelectionModesRoundTripConfig(t *testing.T) {
 		domain.OrderFailover, domain.OrderRoundRobin, domain.OrderRandom,
 		domain.OrderWeightedRandom, domain.OrderWeightedRoundRobin, domain.OrderLeastInflight,
 		domain.OrderAdaptive, domain.OrderQuotaAware, domain.OrderCostFirst,
-		domain.OrderSessionAffinity, domain.OrderRuleBased,
+		domain.OrderSessionAffinity, domain.OrderRuleBased, domain.OrderStickyFailover,
 	}
 	for _, order := range orders {
 		t.Run(string(order), func(t *testing.T) {
@@ -583,6 +583,75 @@ func TestPolicyAllSelectionModesRoundTripConfig(t *testing.T) {
 			_, err = st.GetPolicy(ctx, created.ID)
 			requireStoreError(t, err, apperr.NotFound, "")
 		})
+	}
+}
+
+func TestActiveUpstreamPersistenceProtocolIsolationAndCascade(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	first := createTestUpstream(t, st, testUpstreamInput("first", domain.OpenAIChat))
+	second := createTestUpstream(t, st, testUpstreamInput("second", domain.OpenAIChat))
+	policy, err := st.CreatePolicy(ctx, domain.PolicyInput{
+		Name: "sticky", Enabled: true, Mode: domain.OrderStickyFailover,
+		Upstreams: []domain.PolicyUpstreamBindingInput{
+			{UpstreamID: first.ID, Enabled: true}, {UpstreamID: second.ID, Enabled: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active, err := st.ActiveUpstream(ctx, policy.ID, domain.OpenAIChat); err != nil || active != "" {
+		t.Fatalf("empty active upstream = %q, %v", active, err)
+	}
+	if err := st.PinActiveUpstream(ctx, policy.ID, domain.OpenAIChat, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := st.ActiveUpstream(ctx, policy.ID, domain.OpenAIChat); err != nil || active != first.ID {
+		t.Fatalf("first pin = %q, %v", active, err)
+	}
+	if active, err := st.ActiveUpstream(ctx, policy.ID, domain.Anthropic); err != nil || active != "" {
+		t.Fatalf("protocol leaked active upstream = %q, %v", active, err)
+	}
+	if err := st.PinActiveUpstream(ctx, policy.ID, domain.OpenAIChat, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PinActiveUpstream(ctx, policy.ID, domain.OpenAIChat, "missing-upstream"); err == nil {
+		t.Fatal("pin accepted a missing upstream")
+	}
+	if active, err := st.ActiveUpstream(ctx, policy.ID, domain.OpenAIChat); err != nil || active != second.ID {
+		t.Fatalf("missing target changed pin = %q, %v", active, err)
+	}
+	var updatedAt time.Time
+	if err := st.Pool().QueryRow(ctx, `SELECT updated_at FROM policy_active_upstreams
+		WHERE policy_id = $1 AND protocol = $2`, policy.ID, domain.OpenAIChat).Scan(&updatedAt); err != nil || updatedAt.IsZero() {
+		t.Fatalf("active upstream timestamp = %v, %v", updatedAt, err)
+	}
+
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st = testenv.Open(t)
+	if active, err := st.ActiveUpstream(ctx, policy.ID, domain.OpenAIChat); err != nil || active != second.ID {
+		t.Fatalf("active upstream after restart = %q, %v", active, err)
+	}
+
+	if err := st.PinActiveUpstream(ctx, policy.ID, domain.OpenAIChat, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteUpstream(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := st.ActiveUpstream(ctx, policy.ID, domain.OpenAIChat); err != nil || active != "" {
+		t.Fatalf("upstream delete did not cascade pin = %q, %v", active, err)
+	}
+	if err := st.PinActiveUpstream(ctx, policy.ID, domain.OpenAIChat, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeletePolicy(ctx, policy.ID); err != nil {
+		t.Fatal(err)
+	}
+	if count := countStoreRows(t, st, `SELECT count(*) FROM policy_active_upstreams WHERE policy_id = $1`, policy.ID); count != 0 {
+		t.Fatalf("policy delete retained %d active rows", count)
 	}
 }
 

@@ -16,6 +16,38 @@ import (
 
 const policyColumns = `id, name, note, enabled, mode, custom, created_at, updated_at`
 
+// ActiveUpstream returns the persistent sticky-failover target for one policy
+// and protocol. An empty ID means that no successful response has pinned one.
+func (s *Store) ActiveUpstream(ctx context.Context, policyID string, protocol domain.Protocol) (string, error) {
+	var upstreamID string
+	err := s.pool.QueryRow(ctx, `SELECT upstream_id FROM policy_active_upstreams
+		WHERE policy_id = $1 AND protocol = $2`, policyID, protocol).Scan(&upstreamID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return upstreamID, err
+}
+
+// PinActiveUpstream unconditionally lets the latest completed successful writer
+// win. INSERT ... SELECT confirms that both FK targets still exist; a missing or
+// concurrently deleted target is never resurrected as an active-upstream row.
+func (s *Store) PinActiveUpstream(ctx context.Context, policyID string, protocol domain.Protocol, upstreamID string) error {
+	result, err := s.pool.Exec(ctx, `INSERT INTO policy_active_upstreams
+		(policy_id, protocol, upstream_id, updated_at)
+		SELECT p.id, $2, u.id, $4 FROM policies p, upstreams u
+		WHERE p.id = $1 AND u.id = $3
+		ON CONFLICT (policy_id, protocol) DO UPDATE SET
+		upstream_id = EXCLUDED.upstream_id, updated_at = EXCLUDED.updated_at`,
+		policyID, protocol, upstreamID, pgTime(time.Now()))
+	if err != nil {
+		return err
+	}
+	if result.RowsAffected() == 0 {
+		return apperr.New(apperr.NotFound, "policy or upstream not found")
+	}
+	return nil
+}
+
 type policyDB interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row

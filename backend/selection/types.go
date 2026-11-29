@@ -19,6 +19,7 @@ const (
 	OrderCostFirst          = "cost_first"
 	OrderSessionAffinity    = "session_affinity"
 	OrderRuleBased          = "rule_based"
+	OrderStickyFailover     = "sticky_failover"
 )
 
 // Routing contains upstream metadata and gateway-observed quota settings.
@@ -167,14 +168,18 @@ type RuleWhere struct {
 
 // Candidate is a detached value used by the selector. Weight <= 0 defaults to 1.
 type Candidate struct {
-	UpstreamID  string       `json:"upstream_id"`
-	Name        string       `json:"name"`
-	Position    int          `json:"position"`
-	Weight      int          `json:"weight"`
-	Inflight    int64        `json:"inflight"`
-	Routing     Routing      `json:"routing"`
-	Performance Performance  `json:"performance"`
-	Usage       UsageWindows `json:"usage"`
+	UpstreamID string `json:"upstream_id"`
+	Name       string `json:"name"`
+	Position   int    `json:"position"`
+	Active     bool   `json:"active"`
+	// ActivePosition is retained even after the active candidate was tried or filtered.
+	// A negative value means no active position exists.
+	ActivePosition int          `json:"-"`
+	Weight         int          `json:"weight"`
+	Inflight       int64        `json:"inflight"`
+	Routing        Routing      `json:"routing"`
+	Performance    Performance  `json:"performance"`
+	Usage          UsageWindows `json:"usage"`
 }
 
 // Performance contains gateway-observed latency and throughput EWMA values.

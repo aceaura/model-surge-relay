@@ -165,8 +165,9 @@ void main() {
           jsonEncode({
             'policy_id': 'p1',
             'policy_name': 'pool',
-            'mode': 'round_robin',
-            'effective_order': 'round_robin',
+            'mode': 'sticky_failover',
+            'effective_order': 'sticky_failover',
+            'active_upstream_id': 'u1',
             'max_attempts': 3,
             'offset': 8,
             'seed': 42,
@@ -185,6 +186,7 @@ void main() {
                 'inflight': 2,
                 'score': 0.5,
                 'reason': 'test',
+                'active': true,
               },
             ],
             'excluded': [
@@ -258,8 +260,9 @@ void main() {
     });
     expect(selection.policyId, 'p1');
     expect(selection.policyName, 'pool');
-    expect(selection.mode, 'round_robin');
-    expect(selection.effectiveOrder, 'round_robin');
+    expect(selection.mode, 'sticky_failover');
+    expect(selection.effectiveOrder, 'sticky_failover');
+    expect(selection.activeUpstreamId, 'u1');
     expect(selection.maxAttempts, 3);
     expect(selection.offset, 8);
     expect(selection.seed, 42);
@@ -269,6 +272,7 @@ void main() {
     expect(selection.candidates.single.weight, 5);
     expect(selection.candidates.single.inflight, 2);
     expect(selection.candidates.single.score, 0.5);
+    expect(selection.candidates.single.active, isTrue);
     expect(selection.excluded.single.reason, 'binding_disabled');
   });
 

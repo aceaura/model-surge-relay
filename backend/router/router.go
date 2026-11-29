@@ -28,6 +28,7 @@ type Candidate struct {
 	PolicyID         string
 	PolicyName       string
 	UpstreamPosition int
+	Active           bool
 	Weight           int
 	Inflight         int64
 }
@@ -54,12 +55,14 @@ type Selection struct {
 }
 
 type SelectionOptions struct {
-	// Offset and Seed are reserved once per real request and reused by retries.
-	Offset   int64
-	Seed     int64
-	Request  selection.RequestFacts
-	Inflight map[string]int64
-	Usage    map[string]selection.UsageWindows
+	// Offset, Seed and ActiveUpstreamID are fixed once per request and reused by
+	// retries. Inflight may be refreshed between attempts.
+	Offset           int64
+	Seed             int64
+	ActiveUpstreamID string
+	Request          selection.RequestFacts
+	Inflight         map[string]int64
+	Usage            map[string]selection.UsageWindows
 }
 
 // EffectiveOrder returns the policy's unified selection mode.
@@ -124,11 +127,21 @@ func SelectAt(route domain.Route, states map[string]domain.Runtime, protocol dom
 	}
 	candidates := make([]selection.Candidate, 0, len(upstreams))
 	byID := make(map[string]Candidate, len(upstreams))
+	activePosition := -1
+	if policy.Mode == domain.OrderStickyFailover && options.ActiveUpstreamID != "" {
+		for _, edge := range upstreams {
+			if edge.Upstream.ID == options.ActiveUpstreamID {
+				activePosition = edge.Position
+				break
+			}
+		}
+	}
 	for _, edge := range upstreams {
 		upstream := edge.Upstream
+		active := policy.Mode == domain.OrderStickyFailover && upstream.ID == options.ActiveUpstreamID
 		candidate := Candidate{
 			Upstream: upstream, PolicyID: policy.ID, PolicyName: policy.Name,
-			UpstreamPosition: edge.Position, Weight: edge.Weight,
+			UpstreamPosition: edge.Position, Active: active, Weight: edge.Weight,
 		}
 		byID[upstream.ID] = candidate
 		excluded := func(reason ExcludeReason) {
@@ -159,8 +172,8 @@ func SelectAt(route domain.Route, states map[string]domain.Runtime, protocol dom
 			usage, hasUsage := options.Usage[upstream.ID]
 			candidate.Inflight = inflight
 			candidates = append(candidates, selection.Candidate{
-				UpstreamID: upstream.ID, Name: upstream.Name, Position: edge.Position,
-				Weight: edge.Weight, Inflight: inflight, Routing: upstream.Routing,
+				UpstreamID: upstream.ID, Name: upstream.Name, Position: edge.Position, Active: active,
+				ActivePosition: activePosition, Weight: edge.Weight, Inflight: inflight, Routing: upstream.Routing,
 				Performance: selectionPerformance(state), Usage: selectionUsage(state, usage, hasUsage),
 			})
 			byID[upstream.ID] = candidate

@@ -25,6 +25,7 @@ const selectionOrders = <String>[
   'cost_first',
   'session_affinity',
   'rule_based',
+  'sticky_failover',
 ];
 const retryConditions = <String>[
   'transport',
@@ -54,6 +55,7 @@ String policyModeLabel(String mode) => switch (mode) {
   'cost_first' => '成本优先',
   'session_affinity' => '会话亲和',
   'rule_based' => '规则路由',
+  'sticky_failover' => '粘性故障转移',
   _ => mode.isEmpty ? '未知模式' : mode,
 };
 
@@ -1105,6 +1107,7 @@ class Candidate {
     this.inflight,
     this.score,
     this.reason = '',
+    this.active = false,
   });
 
   final String id;
@@ -1119,6 +1122,7 @@ class Candidate {
   final int? inflight;
   final double? score;
   final String reason;
+  final bool active;
 
   factory Candidate.fromJson(Map<String, dynamic> json) => Candidate(
     id: _str(json['id']),
@@ -1133,6 +1137,7 @@ class Candidate {
     inflight: _nullableInt(json['inflight']),
     score: _nullableDouble(json['score']),
     reason: _str(json['reason']),
+    active: _bool(json['active']),
   );
 }
 
@@ -1172,6 +1177,7 @@ class Selection {
     this.seed,
     this.matchedRule,
     this.sessionKeyFound,
+    this.activeUpstreamId = '',
     this.candidates = const [],
     this.excluded = const [],
   });
@@ -1185,6 +1191,7 @@ class Selection {
   final int? seed;
   final String? matchedRule;
   final bool? sessionKeyFound;
+  final String activeUpstreamId;
   final List<Candidate> candidates;
   final List<ExcludedUpstream> excluded;
 
@@ -1200,6 +1207,7 @@ class Selection {
         ? json['matched_rule'] as String
         : null,
     sessionKeyFound: _nullableBool(json['session_key_found']),
+    activeUpstreamId: _str(json['active_upstream_id']),
     candidates: _maps(json['candidates']).map(Candidate.fromJson).toList(),
     excluded: _maps(json['excluded']).map(ExcludedUpstream.fromJson).toList(),
   );

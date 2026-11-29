@@ -324,7 +324,19 @@ Future<void> _selectDropdown(WidgetTester tester, Key key, String label) async {
   await _tap(tester, find.byKey(key));
   await tester.pumpAndSettle();
   final option = find.text(label).last;
-  await tester.ensureVisible(option);
+  final itemRect = tester.getRect(option);
+  final scrollable = find.descendant(
+    of: find.byType(CompositedTransformFollower).last,
+    matching: find.byType(SingleChildScrollView),
+  );
+  final scrollRect = tester.getRect(scrollable);
+  if (itemRect.top < scrollRect.top || itemRect.bottom > scrollRect.bottom) {
+    await tester.drag(
+      scrollable,
+      Offset(0, -(itemRect.center.dy - scrollRect.center.dy)),
+    );
+    await tester.pumpAndSettle();
+  }
   await tester.tap(option);
   await tester.pumpAndSettle();
 }
@@ -454,7 +466,7 @@ void main() {
     expect(find.text('Ordered pool'), findsOneWidget);
   });
 
-  testWidgets('唯一调度模式下拉完整展示十一种 mode 与中文标签', (tester) async {
+  testWidgets('唯一调度模式下拉完整展示十二种 mode 与中文标签', (tester) async {
     final server = _Server(policies: const []);
     await _pump(tester, server);
     await _openCreate(tester);
@@ -469,6 +481,95 @@ void main() {
     for (final order in selectionOrders) {
       expect(find.text(policyModeLabel(order)), findsWidgets);
     }
+  });
+
+  testWidgets('sticky_failover 摘要搜索与拷贝使用统一默认配置', (tester) async {
+    final upstreams = [upstreamJson(id: 'u1', name: 'Alpha')];
+    final server = _Server(
+      upstreams: upstreams,
+      policies: [
+        _policyJson(
+          id: 'p1',
+          name: 'Sticky source',
+          mode: 'sticky_failover',
+          upstreams: upstreams,
+          upstreamIds: const ['u1'],
+        ),
+        _policyJson(
+          id: 'p2',
+          name: 'Ordered source',
+          upstreams: upstreams,
+          upstreamIds: const ['u1'],
+        ),
+      ],
+    );
+    await _pump(tester, server);
+
+    expect(find.text('粘性故障转移'), findsOneWidget);
+    expect(find.text('粘性故障转移: 1'), findsOneWidget);
+    expect(
+      tester.getSize(find.byKey(const Key('policy-p1'))).height,
+      lessThanOrEqualTo(80),
+    );
+    await tester.enterText(
+      find.byKey(const Key('summary-search-field')),
+      '粘性故障转移 ',
+    );
+    await tester.pump();
+    expect(find.text('Sticky source'), findsOneWidget);
+    expect(find.text('Ordered source'), findsNothing);
+    await tester.enterText(
+      find.byKey(const Key('summary-search-field')),
+      'sticky_failover ',
+    );
+    await tester.pump();
+    expect(find.text('Sticky source'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('拷贝创建'));
+    await tester.pumpAndSettle();
+    final dropdown = tester.widget<StyledDropdown>(
+      find.descendant(
+        of: find.byKey(const Key('policy-mode-field')),
+        matching: find.byType(StyledDropdown),
+      ),
+    );
+    expect(dropdown.value, 'sticky_failover');
+    expect(
+      find.text('失败切换；上游完整成功后保持为后续首选，恢复后不自动回切'),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<TextFormField>(
+            find.byKey(const Key('policy-max-attempts-field')),
+          )
+          .controller!
+          .text,
+      '0',
+    );
+    for (final condition in retryConditions) {
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.byKey(Key('policy-retry-$condition')),
+            )
+            .value,
+        isTrue,
+      );
+    }
+    for (final name in const ['adaptive', 'affinity', 'cost', 'rule']) {
+      expect(find.byKey(Key('policy-$name-field')), findsNothing);
+    }
+
+    await _save(tester);
+    expect(server.writes.single.method, 'POST');
+    expect(server.writeBody()['name'], 'Sticky source-copy');
+    expect(server.writeBody()['mode'], 'sticky_failover');
+    expect(server.writeBody()['config'], {
+      'max_attempts': 0,
+      'retry_on': retryConditions,
+    });
+    expect(server.writeBody().containsKey('id'), isFalse);
   });
 
   testWidgets('加权成员校验并保存 weight，切到非加权顺序仍保留权重', (tester) async {
@@ -571,15 +672,50 @@ void main() {
       ).controller!.text,
       '{"min_samples":5}',
     );
+    await _selectDropdown(tester, const Key('policy-mode-field'), '成本优先');
+    expect(
+      tester.widget<TextField>(
+        _jsonInput(const Key('policy-cost-field')),
+      ).controller!.text,
+      '{"currency":"USD","default_output_tokens":512}',
+    );
+    await _selectDropdown(tester, const Key('policy-mode-field'), '会话亲和');
+    expect(
+      tester.widget<TextField>(
+        _jsonInput(const Key('policy-affinity-field')),
+      ).controller!.text,
+      '{"headers":["x-session"]}',
+    );
     await _selectDropdown(tester, const Key('policy-mode-field'), '规则路由');
+    expect(
+      tester.widget<TextField>(
+        _jsonInput(const Key('policy-rule-field')),
+      ).controller!.text,
+      ruleJson,
+    );
+
+    await _selectDropdown(tester, const Key('policy-mode-field'), '粘性故障转移');
+    for (final name in advanced.values) {
+      expect(find.byKey(Key('policy-$name-field')), findsNothing);
+    }
+    server.failWrites = true;
     await _save(tester);
-    expect(server.writeBody()['mode'], 'rule_based');
-    final config = server.writeBody()['config'];
-    expect(config['rule']['rules'].single['name'], 'cn');
-    expect(config['rule']['fallback_order'], 'failover');
-    expect(config.containsKey('adaptive'), isFalse);
-    expect(config.containsKey('affinity'), isFalse);
-    expect(config.containsKey('cost'), isFalse);
+    expect(find.textContaining('write rejected'), findsWidgets);
+    await _selectDropdown(tester, const Key('policy-mode-field'), '规则路由');
+    expect(
+      tester.widget<TextField>(
+        _jsonInput(const Key('policy-rule-field')),
+      ).controller!.text,
+      ruleJson,
+    );
+    await _selectDropdown(tester, const Key('policy-mode-field'), '粘性故障转移');
+    server.failWrites = false;
+    await _save(tester);
+    expect(server.writeBody()['mode'], 'sticky_failover');
+    expect(server.writeBody()['config'], {
+      'max_attempts': 0,
+      'retry_on': retryConditions,
+    });
   });
 
   testWidgets('高级配置保存失败保留并在成功后拷贝，成员 weight 不丢失', (tester) async {
@@ -1056,10 +1192,14 @@ void main() {
     await tester.ensureVisible(
       find.byKey(const Key('policy-adaptive-field')),
     );
+    await _selectDropdown(tester, const Key('policy-mode-field'), '粘性故障转移');
+    expect(find.byKey(const Key('policy-adaptive-field')), findsNothing);
     await _tap(tester, find.byKey(const Key('policy-member-up-u2')));
     await tester.ensureVisible(find.text('创建'));
     expect(find.text('创建'), findsOneWidget);
     expect(find.byKey(const Key('policy-member-toggle-u1')), findsOneWidget);
+    await _save(tester);
+    expect(server.writeBody()['mode'], 'sticky_failover');
     expect(tester.takeException(), isNull);
   });
 }

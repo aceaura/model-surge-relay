@@ -43,6 +43,36 @@ func TestFailoverAndRoundRobinExactOffsets(t *testing.T) {
 	requireBasicOrder(t, result, err, "c", "a", "b")
 }
 
+func TestStickyFailoverPinsActiveAndPreservesBaseOrderWithoutMutation(t *testing.T) {
+	input := []Candidate{
+		{UpstreamID: "a", Name: "alpha", Position: 0, ActivePosition: 1},
+		{UpstreamID: "b", Name: "Beta", Position: 1, Active: true, ActivePosition: 1},
+		{UpstreamID: "c", Name: "charlie", Position: 2, ActivePosition: 1},
+	}
+	original := append([]Candidate(nil), input...)
+
+	result, err := Select(OrderStickyFailover, input, RequestFacts{}, Options{}, 99, 123)
+	requireBasicOrder(t, result, err, "b", "c", "a")
+	if !result.Candidates[0].Active || result.Candidates[1].Active || result.Candidates[2].Active {
+		t.Fatalf("active flags changed during selection: %+v", result.Candidates)
+	}
+	if !reflect.DeepEqual(input, original) {
+		t.Fatalf("sticky selection mutated input: got %#v, want %#v", input, original)
+	}
+
+	// Once B has been tried, its position still drives the relative order, so C
+	// is tried before wrapping back to A.
+	result, err = Select(OrderStickyFailover, []Candidate{input[0], input[2]}, RequestFacts{}, Options{}, 99, 123)
+	requireBasicOrder(t, result, err, "c", "a")
+
+	for index := range input {
+		input[index].Active = false
+		input[index].ActivePosition = -1
+	}
+	result, err = Select(OrderStickyFailover, input, RequestFacts{}, Options{}, 99, 123)
+	requireBasicOrder(t, result, err, "a", "b", "c")
+}
+
 func TestRandomUsesFixedSeedProtocolAndUpstreamID(t *testing.T) {
 	candidates := basicTestCandidates()
 	result, err := Select(OrderRandom, candidates, RequestFacts{Protocol: "openai"}, Options{}, 0, 0)

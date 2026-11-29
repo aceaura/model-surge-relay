@@ -27,21 +27,23 @@ type fixture struct {
 }
 
 type dryResponse struct {
-	PolicyID        string                `json:"policy_id"`
-	PolicyName      string                `json:"policy_name"`
-	Mode            domain.SelectionOrder `json:"mode"`
-	EffectiveOrder  domain.SelectionOrder `json:"effective_order"`
-	MaxAttempts     int                   `json:"max_attempts"`
-	Offset          int64                 `json:"offset"`
-	Seed            int64                 `json:"seed"`
-	MatchedRule     string                `json:"matched_rule"`
-	SessionKeyFound bool                  `json:"session_key_found"`
-	Candidates      []struct {
+	PolicyID         string                `json:"policy_id"`
+	PolicyName       string                `json:"policy_name"`
+	Mode             domain.SelectionOrder `json:"mode"`
+	EffectiveOrder   domain.SelectionOrder `json:"effective_order"`
+	MaxAttempts      int                   `json:"max_attempts"`
+	Offset           int64                 `json:"offset"`
+	Seed             int64                 `json:"seed"`
+	MatchedRule      string                `json:"matched_rule"`
+	SessionKeyFound  bool                  `json:"session_key_found"`
+	ActiveUpstreamID string                `json:"active_upstream_id"`
+	Candidates       []struct {
 		ID          string          `json:"id"`
 		Name        string          `json:"name"`
 		NativeModel string          `json:"native_model"`
 		Protocol    domain.Protocol `json:"protocol"`
 		Position    int             `json:"position"`
+		Active      bool            `json:"active"`
 		Weight      int             `json:"weight"`
 		Inflight    int64           `json:"inflight"`
 		PolicyID    string          `json:"policy_id"`
@@ -583,6 +585,62 @@ func TestDryRunUsesCurrentOffsetWithoutSideEffects(t *testing.T) {
 	unlimitedBody := decodeBody[dryResponse](t, unlimited)
 	if unlimited.Code != 200 || unlimitedBody.Mode != domain.OrderRoundRobin || unlimitedBody.EffectiveOrder != domain.OrderRoundRobin || unlimitedBody.MaxAttempts != 3 {
 		t.Fatalf("unlimited dry-run = %d %s", unlimited.Code, unlimited.Body.String())
+	}
+}
+
+func TestDryRunStickyFailoverUsesActiveSnapshotWithoutSideEffects(t *testing.T) {
+	f := newFixture(t)
+	first, err := f.store.CreateUpstream(context.Background(), upstreamDraft("first", domain.OpenAIChat))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.store.CreateUpstream(context.Background(), upstreamDraft("second", domain.OpenAIChat))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := createPolicy(t, f, policyInput("sticky", domain.OrderStickyFailover, first, second))
+	downstream := createDownstream(t, f, "sticky-public", policy.ID)
+	if err := f.store.PinActiveUpstream(context.Background(), policy.ID, domain.OpenAIChat, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	var before time.Time
+	if err := f.store.Pool().QueryRow(context.Background(), `SELECT updated_at FROM policy_active_upstreams
+		WHERE policy_id = $1 AND protocol = $2`, policy.ID, domain.OpenAIChat).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+
+	response := f.request(t, http.MethodPost, "/admin/downstreams/"+downstream.ID+"/dry-run", map[string]any{
+		"protocol": domain.OpenAIChat, "body": map[string]any{"model": downstream.Name},
+	})
+	body := decodeBody[dryResponse](t, response)
+	if response.Code != http.StatusOK || body.ActiveUpstreamID != second.ID || len(body.Candidates) != 2 ||
+		body.Candidates[0].ID != second.ID || !body.Candidates[0].Active || body.Candidates[1].ID != first.ID || body.Candidates[1].Active {
+		t.Fatalf("sticky dry-run = %d %s", response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), "test-upstream-secret") || strings.Contains(response.Body.String(), "api_key") {
+		t.Fatalf("sticky dry-run leaked secrets: %s", response.Body.String())
+	}
+
+	tried := f.request(t, http.MethodPost, "/admin/downstreams/"+downstream.ID+"/dry-run", map[string]any{
+		"protocol": domain.OpenAIChat, "tried_ids": []string{second.ID},
+	})
+	triedBody := decodeBody[dryResponse](t, tried)
+	if tried.Code != http.StatusOK || triedBody.ActiveUpstreamID != second.ID || len(triedBody.Candidates) != 1 ||
+		triedBody.Candidates[0].ID != first.ID || triedBody.Candidates[0].Active || len(triedBody.Excluded) != 1 ||
+		triedBody.Excluded[0].Reason != "already_tried" {
+		t.Fatalf("sticky tried dry-run = %d %s", tried.Code, tried.Body.String())
+	}
+	active, err := f.store.ActiveUpstream(context.Background(), policy.ID, domain.OpenAIChat)
+	if err != nil || active != second.ID {
+		t.Fatalf("dry-run changed active upstream = %q, %v", active, err)
+	}
+	var after time.Time
+	if err := f.store.Pool().QueryRow(context.Background(), `SELECT updated_at FROM policy_active_upstreams
+		WHERE policy_id = $1 AND protocol = $2`, policy.ID, domain.OpenAIChat).Scan(&after); err != nil || !after.Equal(before) {
+		t.Fatalf("dry-run rewrote active upstream: before=%v after=%v err=%v", before, after, err)
+	}
+	if states, err := f.runtime.States(context.Background()); err != nil || len(states) != 0 {
+		t.Fatalf("dry-run changed runtime: %+v, %v", states, err)
 	}
 }
 

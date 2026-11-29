@@ -99,10 +99,15 @@ class _StyledDropdownState extends State<StyledDropdown> {
     if (renderObject is! RenderBox) return;
     final t = context.tokens;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final menuHeight = math.min(360.0, widget.options.length * 38.0 + 12.0);
-    final dy = widget.dropUp
-        ? -(menuHeight + 6.0)
-        : renderObject.size.height + 6.0;
+    final fullMenuHeight = math.min(360.0, widget.options.length * 38.0 + 12.0);
+    final triggerTop = renderObject.localToGlobal(Offset.zero).dy;
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final below = screenHeight - (triggerTop + renderObject.size.height + 6.0);
+    final above = triggerTop;
+    final openUp = widget.dropUp || (below < fullMenuHeight && above > below);
+    final available = math.max(0.0, (openUp ? above - 6.0 : below - 6.0));
+    final menuHeight = math.min(fullMenuHeight, available);
+    final dy = openUp ? -(menuHeight + 6.0) : renderObject.size.height + 6.0;
     final menuWidth = math.max(
       renderObject.size.width,
       math.min(_maxOptionTextWidth() + 58, 420.0),
@@ -125,7 +130,7 @@ class _StyledDropdownState extends State<StyledDropdown> {
               alignment: Alignment.topLeft,
               child: Container(
                 width: menuWidth,
-                constraints: const BoxConstraints(maxHeight: 360),
+                constraints: BoxConstraints(maxHeight: menuHeight),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(

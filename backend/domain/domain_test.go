@@ -250,7 +250,7 @@ func TestPolicyJSONNormalizationAndSinglePolicyRoute(t *testing.T) {
 func TestSelectionOrdersWeightsAndConfigAssociations(t *testing.T) {
 	orders := []SelectionOrder{OrderFailover, OrderRoundRobin, OrderRandom, OrderWeightedRandom,
 		OrderWeightedRoundRobin, OrderLeastInflight, OrderAdaptive, OrderQuotaAware, OrderCostFirst,
-		OrderSessionAffinity, OrderRuleBased}
+		OrderSessionAffinity, OrderRuleBased, OrderStickyFailover}
 	for _, order := range orders {
 		t.Run(string(order), func(t *testing.T) {
 			input := validPolicyInput()

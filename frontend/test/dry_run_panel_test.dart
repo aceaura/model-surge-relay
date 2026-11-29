@@ -8,13 +8,18 @@ import 'package:msr_admin/theme.dart';
 
 import 'test_support.dart';
 
-Map<String, dynamic> _selection({int offset = 8, bool diagnostics = false}) => {
+Map<String, dynamic> _selection({
+  int offset = 8,
+  bool diagnostics = false,
+  bool sticky = false,
+}) => {
   'policy_id': 'p1',
   'policy_name': 'Main pool',
-  'mode': 'round_robin',
-  'effective_order': 'round_robin',
+  'mode': sticky ? 'sticky_failover' : 'round_robin',
+  'effective_order': sticky ? 'sticky_failover' : 'round_robin',
   'max_attempts': 3,
   'offset': offset,
+  if (sticky) 'active_upstream_id': 'u2',
   if (diagnostics) ...{
     'seed': 42,
     'matched_rule': 'cn-tools',
@@ -30,6 +35,7 @@ Map<String, dynamic> _selection({int offset = 8, bool diagnostics = false}) => {
       'policy_id': 'p1',
       'policy_name': 'Main pool',
       'upstream_position': 0,
+      if (sticky) 'active': true,
       if (diagnostics) ...{
         'weight': 25,
         'inflight': 2,
@@ -131,6 +137,24 @@ void main() {
     expect(find.textContaining('组优先级'), findsNothing);
   });
 
+  testWidgets('sticky_failover dry-run 显示当前活动与候选活动首选标签', (tester) async {
+    final client = fakeClient(
+      (_) async => http.Response(jsonEncode(_selection(sticky: true)), 200),
+    );
+    await pumpPage(tester, DryRunPanel(client: client, downstreamId: 'd1'));
+
+    await tester.tap(find.byKey(const Key('dry-run-run')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('粘性故障转移'), findsOneWidget);
+    expect(find.text('当前活动'), findsOneWidget);
+    expect(find.byTooltip('当前活动上游：u2'), findsOneWidget);
+    expect(find.text('活动首选'), findsOneWidget);
+    expect(find.text('Main pool / Backup'), findsOneWidget);
+    expect(find.text('Main pool / Primary'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('示例 headers/body/seed 参与请求且诊断完整展示、不回显示例内容', (tester) async {
     final requests = <http.Request>[];
     final client = fakeClient((request) async {
@@ -217,6 +241,8 @@ void main() {
     expect(find.textContaining('在途 —'), findsWidgets);
     expect(find.textContaining('评分 —'), findsWidgets);
     expect(find.text('调度原因：—'), findsWidgets);
+    expect(find.text('当前活动'), findsNothing);
+    expect(find.text('活动首选'), findsNothing);
   });
 
   testWidgets('连续 dry-run 只重复调用 API，不自行推进偏移或累计 tried_ids', (tester) async {
@@ -308,7 +334,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final client = fakeClient(
-      (_) async => http.Response(jsonEncode(_selection()), 200),
+      (_) async => http.Response(jsonEncode(_selection(sticky: true)), 200),
     );
     await tester.pumpWidget(
       MaterialApp(
@@ -326,6 +352,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('排除上游与原因'));
     expect(find.text('Main pool / Disabled member'), findsOneWidget);
+    expect(find.text('当前活动'), findsOneWidget);
+    expect(find.text('活动首选'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

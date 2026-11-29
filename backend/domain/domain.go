@@ -65,6 +65,7 @@ const (
 	OrderCostFirst          SelectionOrder = "cost_first"
 	OrderSessionAffinity    SelectionOrder = "session_affinity"
 	OrderRuleBased          SelectionOrder = "rule_based"
+	OrderStickyFailover     SelectionOrder = "sticky_failover"
 )
 
 // RetryCondition identifies a failure category that permits another attempt.
@@ -244,7 +245,8 @@ func validateStrategyConfig(mode SelectionOrder, config *StrategyConfig) error {
 func (order SelectionOrder) Valid() bool {
 	switch order {
 	case OrderFailover, OrderRoundRobin, OrderRandom, OrderWeightedRandom, OrderWeightedRoundRobin,
-		OrderLeastInflight, OrderAdaptive, OrderQuotaAware, OrderCostFirst, OrderSessionAffinity, OrderRuleBased:
+		OrderLeastInflight, OrderAdaptive, OrderQuotaAware, OrderCostFirst, OrderSessionAffinity, OrderRuleBased,
+		OrderStickyFailover:
 		return true
 	default:
 		return false
