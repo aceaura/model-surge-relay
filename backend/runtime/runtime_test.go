@@ -95,7 +95,7 @@ func createUpstream(t *testing.T, st *store.Store, name string, enabled bool) do
 func createPolicy(t *testing.T, st *store.Store, name, upstreamID string) domain.PolicyDetail {
 	t.Helper()
 	policy, err := st.CreatePolicy(context.Background(), domain.PolicyInput{
-		Name: name, Enabled: true, Mode: domain.StrategyFailover,
+		Name: name, Enabled: true, Mode: domain.OrderFailover,
 		Upstreams: []domain.PolicyUpstreamBindingInput{{UpstreamID: upstreamID, Enabled: true}},
 	})
 	if err != nil {

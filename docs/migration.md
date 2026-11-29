@@ -2,6 +2,8 @@
 
 当前版本使用 `upstreams`、`policies`、`downstreams`、`policy_upstreams`、`policy_cursors`、`upstream_runtime`。每个 Downstream 恰好引用一个 Policy；Policy 通过有序、可启停的成员绑定复用 Upstream。
 
+统一调度模式升级仍使用启动事务与 schema advisory lock：先删除旧 `policies_custom_check` 和 `policies_mode_check`，再把旧 `mode=custom` 转为 `custom->>order`，最后按 11 种算法重建 CHECK。固定 failover/round_robin 不变，原尝试次数、重试条件和高级配置保留；物理 custom JSON 列只作为配置存储，公共 API 使用 `mode + config`。路由缓存升级为 `msr:v5:routes`。执行前必须备份 PostgreSQL，并确认迁移前后下游引用、成员顺序和权重未改变。
+
 ## 一、升级前必须整理与备份
 
 1. 停止旧后端写入并执行 `pg_dump`；不要在多个新旧版本之间并行写入同一数据库。

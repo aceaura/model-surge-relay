@@ -69,7 +69,7 @@ func createTestUpstream(t *testing.T, st *store.Store, input domain.UpstreamInpu
 func createTestPolicy(t *testing.T, st *store.Store, name string, upstreams ...domain.PolicyUpstreamBindingInput) domain.PolicyDetail {
 	t.Helper()
 	detail, err := st.CreatePolicy(context.Background(), domain.PolicyInput{
-		Name: name, Note: "policy note", Enabled: len(upstreams) > 0, Mode: domain.StrategyFailover, Upstreams: upstreams,
+		Name: name, Note: "policy note", Enabled: len(upstreams) > 0, Mode: domain.OrderFailover, Upstreams: upstreams,
 	})
 	if err != nil {
 		t.Fatalf("create policy %q: %v", name, err)
@@ -401,11 +401,11 @@ func TestPolicyAggregateCRUDOrderingCustomAndRollback(t *testing.T) {
 	initialMembers := []domain.PolicyUpstreamBindingInput{{UpstreamID: second.ID, Enabled: false, Weight: 7}, {UpstreamID: first.ID, Enabled: true}}
 
 	created, err := st.CreatePolicy(ctx, domain.PolicyInput{Name: "  primary / 华北  ", Note: "note", Enabled: true,
-		Mode: domain.StrategyFailover, Upstreams: initialMembers})
+		Mode: domain.OrderFailover, Upstreams: initialMembers})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.ID == "" || created.Name != "primary / 华北" || created.Mode != domain.StrategyFailover || created.Custom != nil ||
+	if created.ID == "" || created.Name != "primary / 华北" || created.Mode != domain.OrderFailover || created.Config != nil ||
 		created.CreatedAt.IsZero() || !created.CreatedAt.Equal(created.UpdatedAt) {
 		t.Fatalf("created policy = %+v", created)
 	}
@@ -418,28 +418,28 @@ func TestPolicyAggregateCRUDOrderingCustomAndRollback(t *testing.T) {
 		!strings.Contains(string(safeJSON), `"api_key_configured":true`) {
 		t.Fatalf("policy detail leaked member API key: %s", safeJSON)
 	}
-	_, err = st.CreatePolicy(ctx, domain.PolicyInput{Name: created.Name, Enabled: false, Mode: domain.StrategyFailover})
+	_, err = st.CreatePolicy(ctx, domain.PolicyInput{Name: created.Name, Enabled: false, Mode: domain.OrderFailover})
 	requireStoreError(t, err, apperr.Conflict, "name")
-	_, err = st.CreatePolicy(ctx, domain.PolicyInput{Name: "enabled-empty", Enabled: true, Mode: domain.StrategyFailover})
+	_, err = st.CreatePolicy(ctx, domain.PolicyInput{Name: "enabled-empty", Enabled: true, Mode: domain.OrderFailover})
 	requireStoreError(t, err, apperr.InvalidRequest, "upstreams")
-	_, err = st.CreatePolicy(ctx, domain.PolicyInput{Name: "missing-member", Enabled: true, Mode: domain.StrategyFailover,
+	_, err = st.CreatePolicy(ctx, domain.PolicyInput{Name: "missing-member", Enabled: true, Mode: domain.OrderFailover,
 		Upstreams: []domain.PolicyUpstreamBindingInput{{UpstreamID: "missing", Enabled: true}}})
 	requireStoreError(t, err, apperr.InvalidRequest, "upstreams[0].upstream_id")
 	for _, weight := range []int{-1, 10001} {
 		_, err = st.CreatePolicy(ctx, domain.PolicyInput{Name: fmt.Sprintf("invalid-weight-%d", weight), Enabled: true,
-			Mode: domain.StrategyFailover, Upstreams: []domain.PolicyUpstreamBindingInput{{UpstreamID: first.ID, Enabled: true, Weight: weight}}})
+			Mode: domain.OrderFailover, Upstreams: []domain.PolicyUpstreamBindingInput{{UpstreamID: first.ID, Enabled: true, Weight: weight}}})
 		requireStoreError(t, err, apperr.InvalidRequest, "upstreams[0].weight")
 	}
 
 	updatedMembers := []domain.PolicyUpstreamBindingInput{{UpstreamID: first.ID, Enabled: true, Weight: 9}, {UpstreamID: third.ID, Enabled: false, Weight: 10000}}
-	custom := &domain.CustomStrategy{Order: domain.OrderAdaptive, MaxAttempts: 3,
+	config := &domain.StrategyConfig{MaxAttempts: 3,
 		RetryOn:  []domain.RetryCondition{domain.RetryTransport, domain.RetryStatus429, domain.RetryStatus5xx},
 		Adaptive: &selection.AdaptiveConfig{MinSamples: 5, ExploreEvery: 11, DefaultOutputTokens: 512}}
-	updated, err := st.UpdatePolicy(ctx, created.ID, domain.PolicyInput{Name: "custom primary", Note: "new note", Enabled: true,
-		Mode: domain.StrategyCustom, Custom: custom, Upstreams: updatedMembers})
-	if err != nil || !reflect.DeepEqual(updated.Custom, custom) || updated.Name != "custom primary" || updated.Note != "new note" ||
+	updated, err := st.UpdatePolicy(ctx, created.ID, domain.PolicyInput{Name: "adaptive primary", Note: "new note", Enabled: true,
+		Mode: domain.OrderAdaptive, Config: config, Upstreams: updatedMembers})
+	if err != nil || !reflect.DeepEqual(updated.Config, config) || updated.Name != "adaptive primary" || updated.Note != "new note" ||
 		!updated.CreatedAt.Equal(created.CreatedAt) || updated.UpdatedAt.Equal(created.UpdatedAt) {
-		t.Fatalf("updated custom policy = %+v, %v", updated, err)
+		t.Fatalf("updated configured policy = %+v, %v", updated, err)
 	}
 	requirePolicyUpstreamOrder(t, updated.Upstreams, updatedMembers)
 	stored, err := st.GetPolicy(ctx, created.ID)
@@ -466,7 +466,7 @@ func TestPolicyAggregateCRUDOrderingCustomAndRollback(t *testing.T) {
 		_, _ = st.Pool().Exec(context.Background(), `DROP TRIGGER IF EXISTS fail_second_policy_member_insert ON policy_upstreams;
 			DROP FUNCTION IF EXISTS fail_second_policy_member_insert()`)
 	})
-	badUpdate := domain.PolicyInput{Name: "must roll back", Note: "bad", Enabled: true, Mode: domain.StrategyFailover,
+	badUpdate := domain.PolicyInput{Name: "must roll back", Note: "bad", Enabled: true, Mode: domain.OrderFailover,
 		Upstreams: []domain.PolicyUpstreamBindingInput{{UpstreamID: second.ID, Enabled: true}, {UpstreamID: third.ID, Enabled: true}}}
 	_, err = st.UpdatePolicy(ctx, created.ID, badUpdate)
 	if err == nil || !strings.Contains(err.Error(), "forced second policy member insert failure") {
@@ -487,8 +487,8 @@ func TestPolicyAggregateCRUDOrderingCustomAndRollback(t *testing.T) {
 		t.Fatalf("downstream policy = %q", downstream.PolicyID)
 	}
 	summaries, err := st.ListPolicies(ctx)
-	if err != nil || len(summaries) != 1 || summaries[0].ID != created.ID || summaries[0].Mode != domain.StrategyCustom ||
-		summaries[0].UpstreamCount != 2 || summaries[0].DownstreamCount != 1 || !reflect.DeepEqual(summaries[0].Custom, custom) {
+	if err != nil || len(summaries) != 1 || summaries[0].ID != created.ID || summaries[0].Mode != domain.OrderAdaptive ||
+		summaries[0].UpstreamCount != 2 || summaries[0].DownstreamCount != 1 || !reflect.DeepEqual(summaries[0].Config, config) {
 		t.Fatalf("policy summaries = %+v, %v", summaries, err)
 	}
 	locations, err := st.UpstreamPolicies(ctx)
@@ -498,14 +498,92 @@ func TestPolicyAggregateCRUDOrderingCustomAndRollback(t *testing.T) {
 	}
 
 	disabled, err := st.UpdatePolicy(ctx, created.ID, domain.PolicyInput{Name: "disabled empty", Enabled: false,
-		Mode: domain.StrategyRoundRobin, Upstreams: nil})
-	if err != nil || disabled.Upstreams == nil || len(disabled.Upstreams) != 0 || disabled.Custom != nil {
+		Mode: domain.OrderRoundRobin, Upstreams: nil})
+	if err != nil || disabled.Upstreams == nil || len(disabled.Upstreams) != 0 || disabled.Config != nil {
 		t.Fatalf("disabled policy empty normalization = %+v, %v", disabled, err)
 	}
-	_, err = st.UpdatePolicy(ctx, "missing-policy", domain.PolicyInput{Name: "missing", Enabled: false, Mode: domain.StrategyFailover})
+	_, err = st.UpdatePolicy(ctx, "missing-policy", domain.PolicyInput{Name: "missing", Enabled: false, Mode: domain.OrderFailover})
 	requireStoreError(t, err, apperr.NotFound, "")
 	_, err = st.GetPolicy(ctx, "missing-policy")
 	requireStoreError(t, err, apperr.NotFound, "")
+}
+
+func TestPolicyAllSelectionModesRoundTripConfig(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	upstream := createTestUpstream(t, st, testUpstreamInput("shared", domain.OpenAIChat))
+	orders := []domain.SelectionOrder{
+		domain.OrderFailover, domain.OrderRoundRobin, domain.OrderRandom,
+		domain.OrderWeightedRandom, domain.OrderWeightedRoundRobin, domain.OrderLeastInflight,
+		domain.OrderAdaptive, domain.OrderQuotaAware, domain.OrderCostFirst,
+		domain.OrderSessionAffinity, domain.OrderRuleBased,
+	}
+	for _, order := range orders {
+		t.Run(string(order), func(t *testing.T) {
+			config := &domain.StrategyConfig{MaxAttempts: 1, RetryOn: []domain.RetryCondition{}}
+			switch order {
+			case domain.OrderAdaptive:
+				config.Adaptive = &selection.AdaptiveConfig{MinSamples: 2, ExploreEvery: 4, DefaultOutputTokens: 128}
+			case domain.OrderSessionAffinity:
+				config.Affinity = &selection.AffinityConfig{Headers: []string{"X-Session-ID"}, BodyPaths: []string{}, Fallback: selection.OrderFailover}
+			case domain.OrderCostFirst:
+				config.Cost = &selection.CostConfig{Currency: "USD", DefaultOutputTokens: 256}
+			case domain.OrderRuleBased:
+				config.Rule = &selection.RuleConfig{Rules: []selection.Rule{{Name: "all"}}, Unmatched: "all", FallbackOrder: selection.OrderFailover}
+			}
+			input := domain.PolicyInput{Name: "policy-" + string(order), Note: "round trip", Enabled: true, Mode: order, Config: config,
+				Upstreams: []domain.PolicyUpstreamBindingInput{{UpstreamID: upstream.ID, Enabled: true, Weight: 17}}}
+			input = input.Normalized()
+			config = input.Config
+			created, err := st.CreatePolicy(ctx, input)
+			if err != nil || created.Mode != order || !reflect.DeepEqual(created.Config, config) || created.Upstreams[0].Weight != 17 {
+				t.Fatalf("create %s = %+v, %v", order, created, err)
+			}
+			stored, err := st.GetPolicy(ctx, created.ID)
+			if err != nil || !reflect.DeepEqual(stored, created) {
+				t.Fatalf("read %s = %+v, %v", order, stored, err)
+			}
+			publicJSON, err := json.Marshal(created.Read())
+			if err != nil || !strings.Contains(string(publicJSON), `"config":`) || strings.Contains(string(publicJSON), `"custom":`) || strings.Contains(string(publicJSON), `"order":`) {
+				t.Fatalf("public %s JSON = %s, %v", order, publicJSON, err)
+			}
+			var physical string
+			if err := st.Pool().QueryRow(ctx, `SELECT custom::text FROM policies WHERE id = $1`, created.ID).Scan(&physical); err != nil || strings.Contains(physical, `"order":`) {
+				t.Fatalf("physical %s config = %s, %v", order, physical, err)
+			}
+
+			updatedConfig := domain.CloneStrategyConfig(config)
+			updatedConfig.MaxAttempts = 2
+			updatedConfig.RetryOn = []domain.RetryCondition{domain.RetryTransport}
+			input.Note = "updated"
+			input.Config = updatedConfig
+			updated, err := st.UpdatePolicy(ctx, created.ID, input)
+			if err != nil || updated.Mode != order || !reflect.DeepEqual(updated.Config, updatedConfig) || updated.Upstreams[0].Weight != 17 {
+				t.Fatalf("update %s = %+v, %v", order, updated, err)
+			}
+			summaries, err := st.ListPolicies(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, summary := range summaries {
+				if summary.ID == created.ID {
+					found = true
+					if summary.Mode != order || !reflect.DeepEqual(summary.Config, updatedConfig) {
+						t.Fatalf("summary %s = %+v", order, summary)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("summary missing %s", order)
+			}
+			if err := st.DeletePolicy(ctx, created.ID); err != nil {
+				t.Fatal(err)
+			}
+			_, err = st.GetPolicy(ctx, created.ID)
+			requireStoreError(t, err, apperr.NotFound, "")
+		})
+	}
 }
 
 func TestDownstreamSinglePolicyReferenceAndDeleteSemantics(t *testing.T) {
@@ -595,10 +673,10 @@ func TestRouteUsesOnlyUniquePolicyAndMemberPositions(t *testing.T) {
 	chat := createTestUpstream(t, st, testUpstreamInput("chat", domain.OpenAIChat))
 	responses := createTestUpstream(t, st, testUpstreamInput("responses", domain.OpenAIResponses))
 	anthropic := createTestUpstream(t, st, testUpstreamInput("anthropic", domain.Anthropic))
-	custom := &domain.CustomStrategy{Order: domain.OrderCostFirst, MaxAttempts: 4,
+	config := &domain.StrategyConfig{MaxAttempts: 4,
 		RetryOn: []domain.RetryCondition{domain.RetryTransport, domain.RetryStatus5xx},
 		Cost:    &selection.CostConfig{Currency: "USD", DefaultOutputTokens: 256}}
-	policy, err := st.CreatePolicy(ctx, domain.PolicyInput{Name: "route policy", Enabled: true, Mode: domain.StrategyCustom, Custom: custom,
+	policy, err := st.CreatePolicy(ctx, domain.PolicyInput{Name: "route policy", Enabled: true, Mode: domain.OrderCostFirst, Config: config,
 		Upstreams: []domain.PolicyUpstreamBindingInput{{UpstreamID: anthropic.ID, Enabled: false, Weight: 2},
 			{UpstreamID: chat.ID, Enabled: true, Weight: 3}, {UpstreamID: responses.ID, Enabled: true, Weight: 4}}})
 	if err != nil {
@@ -607,7 +685,7 @@ func TestRouteUsesOnlyUniquePolicyAndMemberPositions(t *testing.T) {
 	downstream := createTestDownstream(t, st, "public.model", policy.ID)
 	route, err := st.Route(ctx, downstream.Name)
 	if err != nil || route.Downstream.PolicyID != policy.ID || route.Policy.Policy.ID != policy.ID ||
-		!reflect.DeepEqual(route.Policy.Policy.Custom, custom) || len(route.Policy.Upstreams) != 3 {
+		!reflect.DeepEqual(route.Policy.Policy.Config, config) || len(route.Policy.Upstreams) != 3 {
 		t.Fatalf("Route = %+v, %v", route, err)
 	}
 	if route.Policy.Upstreams[0].Upstream.ID != anthropic.ID || route.Policy.Upstreams[0].Position != 0 || route.Policy.Upstreams[0].Enabled || route.Policy.Upstreams[0].Weight != 2 ||

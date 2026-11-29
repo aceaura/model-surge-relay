@@ -13,7 +13,6 @@ const logoVendors = <String>[
   'ark',
   'bailian',
 ];
-const policyModes = <String>['failover', 'round_robin', 'custom'];
 const selectionOrders = <String>[
   'failover',
   'round_robin',
@@ -43,7 +42,7 @@ String protocolLabel(String protocol) => switch (protocol) {
   _ => protocol,
 };
 
-String selectionOrderLabel(String order) => switch (order) {
+String policyModeLabel(String mode) => switch (mode) {
   'failover' => '故障转移',
   'round_robin' => '轮询',
   'random' => '随机',
@@ -55,7 +54,7 @@ String selectionOrderLabel(String order) => switch (order) {
   'cost_first' => '成本优先',
   'session_affinity' => '会话亲和',
   'rule_based' => '规则路由',
-  _ => order.isEmpty ? '未知顺序' : order,
+  _ => mode.isEmpty ? '未知模式' : mode,
 };
 
 String exclusionReasonLabel(String reason) => switch (reason) {
@@ -340,10 +339,9 @@ class RuleConfig {
   };
 }
 
-class CustomStrategy {
-  const CustomStrategy({
-    this.order = 'failover',
-    this.maxAttempts = 3,
+class StrategyConfig {
+  const StrategyConfig({
+    this.maxAttempts = 0,
     this.retryOn = retryConditions,
     this.adaptive,
     this.affinity,
@@ -351,7 +349,6 @@ class CustomStrategy {
     this.rule,
   });
 
-  final String order;
   final int maxAttempts;
   final List<String> retryOn;
   final AdaptiveConfig? adaptive;
@@ -359,8 +356,7 @@ class CustomStrategy {
   final CostConfig? cost;
   final RuleConfig? rule;
 
-  factory CustomStrategy.fromJson(Map<String, dynamic> json) => CustomStrategy(
-    order: _str(json['order']),
+  factory StrategyConfig.fromJson(Map<String, dynamic> json) => StrategyConfig(
     maxAttempts: _int(json['max_attempts']),
     retryOn: _strings(json['retry_on']),
     adaptive: _nullableObject(json['adaptive']) is Map<String, dynamic>
@@ -377,35 +373,15 @@ class CustomStrategy {
         : null,
   );
 
-  Map<String, dynamic> toWriteJson() => {
-    'order': order,
+  Map<String, dynamic> toWriteJson(String mode) => {
     'max_attempts': maxAttempts,
     'retry_on': retryOn,
-    if (order == 'adaptive' && adaptive != null)
-      'adaptive': adaptive!.toJson(),
-    if (order == 'session_affinity' && affinity != null)
+    if (mode == 'adaptive' && adaptive != null) 'adaptive': adaptive!.toJson(),
+    if (mode == 'session_affinity' && affinity != null)
       'affinity': affinity!.toJson(),
-    if (order == 'cost_first' && cost != null) 'cost': cost!.toJson(),
-    if (order == 'rule_based' && rule != null) 'rule': rule!.toJson(),
+    if (mode == 'cost_first' && cost != null) 'cost': cost!.toJson(),
+    if (mode == 'rule_based' && rule != null) 'rule': rule!.toJson(),
   };
-
-  CustomStrategy copyWith({
-    String? order,
-    int? maxAttempts,
-    List<String>? retryOn,
-    AdaptiveConfig? adaptive,
-    AffinityConfig? affinity,
-    CostConfig? cost,
-    RuleConfig? rule,
-  }) => CustomStrategy(
-    order: order ?? this.order,
-    maxAttempts: maxAttempts ?? this.maxAttempts,
-    retryOn: retryOn ?? this.retryOn,
-    adaptive: adaptive ?? this.adaptive,
-    affinity: affinity ?? this.affinity,
-    cost: cost ?? this.cost,
-    rule: rule ?? this.rule,
-  );
 }
 
 class Policy {
@@ -415,7 +391,7 @@ class Policy {
     this.note = '',
     this.enabled = true,
     this.mode = 'failover',
-    this.custom,
+    this.config,
     this.upstreams = const [],
     this.upstreamCount = 0,
     this.downstreamCount = 0,
@@ -428,7 +404,7 @@ class Policy {
   final String note;
   final bool enabled;
   final String mode;
-  final CustomStrategy? custom;
+  final StrategyConfig? config;
   final List<PolicyUpstreamBinding> upstreams;
   final int upstreamCount;
   final int downstreamCount;
@@ -441,8 +417,8 @@ class Policy {
     note: _str(json['note']),
     enabled: _bool(json['enabled']),
     mode: _str(json['mode']),
-    custom: json['custom'] is Map<String, dynamic>
-        ? CustomStrategy.fromJson(json['custom'] as Map<String, dynamic>)
+    config: json['config'] is Map<String, dynamic>
+        ? StrategyConfig.fromJson(json['config'] as Map<String, dynamic>)
         : null,
     upstreams: _maps(
       json['upstreams'],
@@ -459,7 +435,7 @@ class Policy {
     note: note ?? this.note,
     enabled: enabled ?? this.enabled,
     mode: mode,
-    custom: custom,
+    config: config,
     upstreams: upstreams,
     upstreamCount: upstreamCount,
     downstreamCount: downstreamCount,
@@ -476,7 +452,7 @@ class PolicyDraft {
     this.note = '',
     this.enabled = true,
     this.mode = 'failover',
-    this.custom,
+    this.config,
     this.upstreams = const [],
   });
 
@@ -485,7 +461,7 @@ class PolicyDraft {
   final String note;
   final bool enabled;
   final String mode;
-  final CustomStrategy? custom;
+  final StrategyConfig? config;
   final List<PolicyUpstreamBinding> upstreams;
 
   factory PolicyDraft.fromPolicy(Policy policy) => PolicyDraft(
@@ -494,7 +470,7 @@ class PolicyDraft {
     note: policy.note,
     enabled: policy.enabled,
     mode: policy.mode,
-    custom: policy.custom,
+    config: policy.config,
     upstreams: policy.upstreams,
   );
 
@@ -503,8 +479,7 @@ class PolicyDraft {
     String? note,
     bool? enabled,
     String? mode,
-    CustomStrategy? custom,
-    bool clearCustom = false,
+    StrategyConfig? config,
     List<PolicyUpstreamBinding>? upstreams,
   }) => PolicyDraft(
     id: id,
@@ -512,7 +487,7 @@ class PolicyDraft {
     note: note ?? this.note,
     enabled: enabled ?? this.enabled,
     mode: mode ?? this.mode,
-    custom: clearCustom ? null : custom ?? this.custom,
+    config: config ?? this.config,
     upstreams: upstreams ?? this.upstreams,
   );
 
@@ -521,7 +496,7 @@ class PolicyDraft {
     'note': note,
     'enabled': enabled,
     'mode': mode,
-    if (mode == 'custom' && custom != null) 'custom': custom!.toWriteJson(),
+    'config': (config ?? const StrategyConfig()).toWriteJson(mode),
     'upstreams': [for (final binding in upstreams) binding.toWriteJson()],
   };
 }

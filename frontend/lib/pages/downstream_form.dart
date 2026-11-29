@@ -9,13 +9,6 @@ import '../ui/feedback.dart';
 import '../ui/form_page.dart';
 import '../ui/styled_dropdown.dart';
 
-String policyModeLabel(String mode) => switch (mode) {
-  'failover' => '故障转移',
-  'round_robin' => '轮询',
-  'custom' => '自定义',
-  _ => mode.isEmpty ? '未知模式' : mode,
-};
-
 /// 下游出口的内联创建/编辑表单。名称、备注、启停与唯一 policy_id 作为
 /// 一个 DownstreamDraft 一次提交；拷贝创建沿用配置但使用新的公开名称。
 class DownstreamForm extends StatefulWidget {
@@ -313,8 +306,10 @@ class _DownstreamFormState extends State<DownstreamForm> {
       '模式 ${policyModeLabel(policy.mode)}',
       '${policy.upstreamCount} 个上游成员',
       policy.enabled ? '策略已启用' : '策略已禁用',
-      if (policy.mode == 'custom' && policy.custom != null)
-        '最多 ${policy.custom!.maxAttempts} 次尝试',
+      if (policy.config == null || policy.config!.maxAttempts == 0)
+        '全部有效候选'
+      else
+        '最多 ${policy.config!.maxAttempts} 次尝试',
     ];
     return Container(
       key: const Key('downstream-policy-summary'),

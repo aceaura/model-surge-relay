@@ -19,7 +19,7 @@ void main() {
 
     expect(policy.id, 'p1');
     expect(policy.mode, 'failover');
-    expect(policy.custom, isNull);
+    expect(policy.config, isNull);
     expect(policy.upstreamCount, 2);
     expect(policy.downstreamCount, 3);
     expect(downstream.policyId, 'p1');
@@ -217,12 +217,20 @@ void main() {
     expect(write['strip'], ['metadata.user_id']);
   });
 
-  test('custom 支持缺省、null 与完整值，固定模式提交时缺省', () {
-    expect(Policy.fromJson(policyJson()).custom, isNull);
-    expect(Policy.fromJson({...policyJson(), 'custom': null}).custom, isNull);
+  test('config 缺省使用全部有效候选与全部重试条件，写契约不含旧 custom/order', () {
+    expect(Policy.fromJson(policyJson()).config, isNull);
+    expect(Policy.fromJson({...policyJson(), 'config': null}).config, isNull);
+    expect(
+      Policy.fromJson({
+        ...policyJson(),
+        'custom': {'order': 'adaptive', 'max_attempts': 9},
+      }).config,
+      isNull,
+    );
+    expect(const StrategyConfig().maxAttempts, 0);
+    expect(const StrategyConfig().retryOn, retryConditions);
 
-    final custom = CustomStrategy.fromJson({
-      'order': 'round_robin',
+    final config = StrategyConfig.fromJson({
       'max_attempts': 6,
       'retry_on': [
         'transport',
@@ -233,11 +241,9 @@ void main() {
         'status_5xx',
       ],
     });
-    expect(custom.order, 'round_robin');
-    expect(custom.maxAttempts, 6);
-    expect(custom.retryOn, retryConditions);
-    expect(custom.toWriteJson(), {
-      'order': 'round_robin',
+    expect(config.maxAttempts, 6);
+    expect(config.retryOn, retryConditions);
+    expect(config.toWriteJson('round_robin'), {
       'max_attempts': 6,
       'retry_on': retryConditions,
     });
@@ -245,17 +251,14 @@ void main() {
     final draft = PolicyDraft(
       id: 'p1',
       name: 'pool',
-      mode: 'custom',
-      custom: custom,
+      mode: 'round_robin',
+      config: config,
     );
-    expect(draft.toWriteJson()['custom'], custom.toWriteJson());
+    expect(draft.toWriteJson()['config'], config.toWriteJson('round_robin'));
+    expect(draft.toWriteJson().containsKey('custom'), isFalse);
     expect(
-      draft.copyWith(mode: 'failover').toWriteJson().containsKey('custom'),
-      isFalse,
-    );
-    expect(
-      draft.copyWith(mode: 'round_robin').toWriteJson().containsKey('custom'),
-      isFalse,
+      const PolicyDraft(name: 'default', mode: 'failover').toWriteJson()['config'],
+      {'max_attempts': 0, 'retry_on': retryConditions},
     );
   });
 
@@ -287,13 +290,17 @@ void main() {
     ]);
     expect((write['upstreams'] as List).first.containsKey('position'), isFalse);
     expect(write.containsKey('custom'), isFalse);
+    expect(write['config'], {
+      'max_attempts': 0,
+      'retry_on': retryConditions,
+    });
   });
 
   test('Selection 解析 dry-run 策略元数据、候选顺序与排除原因', () {
     final selection = Selection.fromJson({
       'policy_id': 'p1',
       'policy_name': 'pool',
-      'mode': 'custom',
+      'mode': 'round_robin',
       'effective_order': 'round_robin',
       'max_attempts': 3,
       'offset': 8,
@@ -321,7 +328,7 @@ void main() {
 
     expect(selection.policyId, 'p1');
     expect(selection.policyName, 'pool');
-    expect(selection.mode, 'custom');
+    expect(selection.mode, 'round_robin');
     expect(selection.effectiveOrder, 'round_robin');
     expect(selection.maxAttempts, 3);
     expect(selection.offset, 8);
@@ -331,8 +338,7 @@ void main() {
     expect(exclusionReasonLabel(selection.excluded.single.reason), '策略已禁用');
   });
 
-  test('custom.order 覆盖十一种调度并保持顶层 mode 三值契约', () {
-    expect(policyModes, ['failover', 'round_robin', 'custom']);
+  test('Policy.mode 直接覆盖十一种调度并共用统一中文标签', () {
     expect(selectionOrders, [
       'failover',
       'round_robin',
@@ -346,19 +352,19 @@ void main() {
       'session_affinity',
       'rule_based',
     ]);
-    expect(selectionOrderLabel('weighted_round_robin'), '加权轮询');
-    expect(selectionOrderLabel('session_affinity'), '会话亲和');
+    expect(policyModeLabel('weighted_round_robin'), '加权轮询');
+    expect(policyModeLabel('session_affinity'), '会话亲和');
+    expect(policyModeLabel(''), '未知模式');
   });
 
-  test('高级调度配置应用缺省值且只提交当前 order 对应对象', () {
+  test('高级调度配置应用缺省值且只提交当前 mode 对应对象', () {
     expect(const AdaptiveConfig().toJson(), {
       'min_samples': 3,
       'explore_every': 16,
       'default_output_tokens': 1024,
     });
     expect(const AffinityConfig().fallback, 'failover');
-    final custom = CustomStrategy.fromJson({
-      'order': 'adaptive',
+    final config = StrategyConfig.fromJson({
       'max_attempts': 3,
       'retry_on': ['transport'],
       'adaptive': {'min_samples': 5},
@@ -390,12 +396,12 @@ void main() {
         'fallback_order': 'least_inflight',
       },
     });
-    expect(custom.adaptive!.minSamples, 5);
-    expect(custom.adaptive!.exploreEvery, 16);
-    expect(custom.adaptive!.defaultOutputTokens, 1024);
-    expect(custom.affinity!.fallback, 'failover');
-    expect(custom.rule!.rules.single.where.tags, {'tier': 'gold'});
-    final adaptiveWrite = custom.toWriteJson();
+    expect(config.adaptive!.minSamples, 5);
+    expect(config.adaptive!.exploreEvery, 16);
+    expect(config.adaptive!.defaultOutputTokens, 1024);
+    expect(config.affinity!.fallback, 'failover');
+    expect(config.rule!.rules.single.where.tags, {'tier': 'gold'});
+    final adaptiveWrite = config.toWriteJson('adaptive');
     expect(adaptiveWrite['adaptive'], {
       'min_samples': 5,
       'explore_every': 16,
@@ -404,7 +410,7 @@ void main() {
     expect(adaptiveWrite.containsKey('affinity'), isFalse);
     expect(adaptiveWrite.containsKey('cost'), isFalse);
     expect(adaptiveWrite.containsKey('rule'), isFalse);
-    final affinityWrite = custom.copyWith(order: 'session_affinity').toWriteJson();
+    final affinityWrite = config.toWriteJson('session_affinity');
     expect(affinityWrite['affinity'], {
       'headers': ['x-session'],
       'body_paths': ['metadata.session'],
@@ -412,11 +418,11 @@ void main() {
     });
     expect(affinityWrite.containsKey('adaptive'), isFalse);
     expect(
-      custom.copyWith(order: 'cost_first').toWriteJson()['cost'],
+      config.toWriteJson('cost_first')['cost'],
       {'currency': 'USD', 'default_output_tokens': 512},
     );
-    final ruleWrite = custom.copyWith(order: 'rule_based').toWriteJson();
-    expect(ruleWrite['rule'], custom.rule!.toJson());
+    final ruleWrite = config.toWriteJson('rule_based');
+    expect(ruleWrite['rule'], config.rule!.toJson());
     expect(ruleWrite.containsKey('adaptive'), isFalse);
   });
 
@@ -515,7 +521,7 @@ void main() {
       Upstream.fromJson({...upstreamJson(id: 'u1'), 'strip': null}).strip,
       isEmpty,
     );
-    expect(CustomStrategy.fromJson(const {'retry_on': null}).retryOn, isEmpty);
+    expect(StrategyConfig.fromJson(const {'retry_on': null}).retryOn, isEmpty);
     expect(
       Policy.fromJson({...policyJson(), 'upstreams': null}).upstreams,
       isEmpty,

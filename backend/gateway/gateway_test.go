@@ -45,10 +45,10 @@ func newFixture(t *testing.T, threshold int) *fixture {
 
 func (f *fixture) route(t *testing.T, inputs ...domain.UpstreamInput) (domain.Downstream, []domain.Upstream) {
 	t.Helper()
-	return f.routeWithPolicy(t, domain.StrategyFailover, nil, inputs...)
+	return f.routeWithPolicy(t, domain.OrderFailover, nil, inputs...)
 }
 
-func (f *fixture) routeWithPolicy(t *testing.T, mode domain.StrategyMode, custom *domain.CustomStrategy, inputs ...domain.UpstreamInput) (domain.Downstream, []domain.Upstream) {
+func (f *fixture) routeWithPolicy(t *testing.T, mode domain.SelectionOrder, config *domain.StrategyConfig, inputs ...domain.UpstreamInput) (domain.Downstream, []domain.Upstream) {
 	t.Helper()
 	upstreams := make([]domain.Upstream, 0, len(inputs))
 	bindings := make([]domain.PolicyUpstreamBindingInput, 0, len(inputs))
@@ -61,7 +61,7 @@ func (f *fixture) routeWithPolicy(t *testing.T, mode domain.StrategyMode, custom
 		bindings = append(bindings, domain.PolicyUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true})
 	}
 	policy, err := f.store.CreatePolicy(context.Background(), domain.PolicyInput{
-		Name: "internal", Enabled: true, Mode: mode, Custom: custom, Upstreams: bindings,
+		Name: "internal", Enabled: true, Mode: mode, Config: config, Upstreams: bindings,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -112,8 +112,8 @@ func expectedUsage(protocol domain.Protocol) domain.Usage {
 }
 
 func TestRetryPolicyForSupportsEveryConfiguredCondition(t *testing.T) {
-	policy := domain.Policy{Mode: domain.StrategyCustom, Custom: &domain.CustomStrategy{
-		Order: domain.OrderFailover, MaxAttempts: 6,
+	policy := domain.Policy{Mode: domain.OrderFailover, Config: &domain.StrategyConfig{
+		MaxAttempts: 6,
 		RetryOn: []domain.RetryCondition{
 			domain.RetryTransport, domain.RetryStatus401, domain.RetryStatus403,
 			domain.RetryStatus408, domain.RetryStatus429, domain.RetryStatus5xx,
@@ -131,7 +131,7 @@ func TestRetryPolicyForSupportsEveryConfiguredCondition(t *testing.T) {
 	if retry.RetryStatus(400) || retry.RetryStatus(422) || maxAttemptsFor(policy) != 6 {
 		t.Fatalf("custom policy mismatch: retry=%+v max=%d", retry, maxAttemptsFor(policy))
 	}
-	fixed := retryPolicyFor(domain.Policy{Mode: domain.StrategyFailover})
+	fixed := retryPolicyFor(domain.Policy{Mode: domain.OrderFailover})
 	if !fixed.Transport || !fixed.RetryStatus(401) || !fixed.RetryStatus(403) || !fixed.RetryStatus(408) || !fixed.RetryStatus(429) || !fixed.RetryStatus(500) || maxAttemptsFor(domain.Policy{}) != 0 {
 		t.Fatal("fixed policy defaults or unlimited attempts changed")
 	}
@@ -266,7 +266,7 @@ func TestRoundRobinReservesOncePerRequestAndRetriesReuseOffset(t *testing.T) {
 		_, _ = io.WriteString(w, nativeResponse(domain.OpenAIChat))
 	}))
 	defer second.Close()
-	_, _ = f.routeWithPolicy(t, domain.StrategyRoundRobin, nil,
+	_, _ = f.routeWithPolicy(t, domain.OrderRoundRobin, nil,
 		draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
 
 	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
@@ -310,9 +310,9 @@ func TestLeastInflightRetryRefreshesSnapshotReleasesAttemptsAndRecordsMetrics(t 
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer second.Close()
-	_, members := f.routeWithPolicy(t, domain.StrategyCustom, &domain.CustomStrategy{
-		Order: domain.OrderLeastInflight, MaxAttempts: 2,
-		RetryOn: []domain.RetryCondition{domain.RetryStatus5xx},
+	_, members := f.routeWithPolicy(t, domain.OrderLeastInflight, &domain.StrategyConfig{
+		MaxAttempts: 2,
+		RetryOn:     []domain.RetryCondition{domain.RetryStatus5xx},
 	}, draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
 	releaseFirst = f.runtime.BeginAttempt(members[0].ID)
 
@@ -390,9 +390,9 @@ func TestCustomStatusWhitelistPassesThroughNonSwitchingResponse(t *testing.T) {
 	var secondCalls atomic.Int32
 	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { secondCalls.Add(1) }))
 	defer second.Close()
-	custom := &domain.CustomStrategy{Order: domain.OrderFailover, MaxAttempts: 2,
+	config := &domain.StrategyConfig{MaxAttempts: 2,
 		RetryOn: []domain.RetryCondition{domain.RetryStatus429}}
-	f.routeWithPolicy(t, domain.StrategyCustom, custom,
+	f.routeWithPolicy(t, domain.OrderFailover, config,
 		draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
 	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
 	if response.Code != http.StatusBadGateway || response.Body.String() != `{"error":"native-502"}` ||
@@ -417,9 +417,9 @@ func TestCustomMaxAttemptsIsGlobalAndReturnsSafe503(t *testing.T) {
 	defer second.Close()
 	third := newFailure(&thirdCalls)
 	defer third.Close()
-	custom := &domain.CustomStrategy{Order: domain.OrderFailover, MaxAttempts: 2,
+	config := &domain.StrategyConfig{MaxAttempts: 2,
 		RetryOn: []domain.RetryCondition{domain.RetryStatus5xx}}
-	f.routeWithPolicy(t, domain.StrategyCustom, custom,
+	f.routeWithPolicy(t, domain.OrderFailover, config,
 		draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat),
 		draft("third", third.URL, domain.OpenAIChat))
 	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
@@ -437,9 +437,9 @@ func TestCustomTransportSwitchCanBeDisabled(t *testing.T) {
 	var secondCalls atomic.Int32
 	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { secondCalls.Add(1) }))
 	defer second.Close()
-	custom := &domain.CustomStrategy{Order: domain.OrderFailover, MaxAttempts: 2,
+	config := &domain.StrategyConfig{MaxAttempts: 2,
 		RetryOn: []domain.RetryCondition{domain.RetryStatus5xx}}
-	f.routeWithPolicy(t, domain.StrategyCustom, custom,
+	f.routeWithPolicy(t, domain.OrderFailover, config,
 		draft("first", closedURL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
 	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
 	if response.Code != http.StatusServiceUnavailable || secondCalls.Load() != 0 {
@@ -458,9 +458,9 @@ func TestCustomConfiguredStatusSwitchesToNextUpstream(t *testing.T) {
 		_, _ = io.WriteString(w, nativeResponse(domain.OpenAIChat))
 	}))
 	defer second.Close()
-	custom := &domain.CustomStrategy{Order: domain.OrderFailover, MaxAttempts: 2,
+	config := &domain.StrategyConfig{MaxAttempts: 2,
 		RetryOn: []domain.RetryCondition{domain.RetryStatus429}}
-	f.routeWithPolicy(t, domain.StrategyCustom, custom,
+	f.routeWithPolicy(t, domain.OrderFailover, config,
 		draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
 	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
 	if response.Code != http.StatusOK || response.Body.String() != nativeResponse(domain.OpenAIChat) {

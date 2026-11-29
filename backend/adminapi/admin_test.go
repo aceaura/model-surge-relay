@@ -29,7 +29,7 @@ type fixture struct {
 type dryResponse struct {
 	PolicyID        string                `json:"policy_id"`
 	PolicyName      string                `json:"policy_name"`
-	Mode            domain.StrategyMode   `json:"mode"`
+	Mode            domain.SelectionOrder `json:"mode"`
 	EffectiveOrder  domain.SelectionOrder `json:"effective_order"`
 	MaxAttempts     int                   `json:"max_attempts"`
 	Offset          int64                 `json:"offset"`
@@ -107,7 +107,7 @@ func upstreamDraft(name string, protocol domain.Protocol) domain.UpstreamInput {
 
 func stringKey(value string) *string { return &value }
 
-func policyInput(name string, mode domain.StrategyMode, upstreams ...domain.Upstream) domain.PolicyInput {
+func policyInput(name string, mode domain.SelectionOrder, upstreams ...domain.Upstream) domain.PolicyInput {
 	bindings := make([]domain.PolicyUpstreamBindingInput, 0, len(upstreams))
 	for _, upstream := range upstreams {
 		bindings = append(bindings, domain.PolicyUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true})
@@ -150,7 +150,7 @@ func TestPolicyAndDownstreamCRUDContractsAndAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := createPolicy(t, f, policyInput("主策略", domain.StrategyFailover, upstream))
+	policy := createPolicy(t, f, policyInput("主策略", domain.OrderFailover, upstream))
 	if len(policy.Upstreams) != 1 || policy.Upstreams[0].Position != 0 || policy.Upstreams[0].Upstream.NativeModel != "native-member" {
 		t.Fatalf("policy detail = %+v", policy)
 	}
@@ -166,7 +166,7 @@ func TestPolicyAndDownstreamCRUDContractsAndAuthentication(t *testing.T) {
 		domain.Downstream
 		Policy downstreamPolicySummary `json:"policy"`
 	}](t, created)
-	if read.PolicyID != policy.ID || read.Policy.Name != policy.Name || read.Policy.Mode != domain.StrategyFailover || read.Policy.UpstreamCount != 1 {
+	if read.PolicyID != policy.ID || read.Policy.Name != policy.Name || read.Policy.Mode != domain.OrderFailover || read.Policy.UpstreamCount != 1 {
 		t.Fatalf("downstream read = %+v", read)
 	}
 	if got := f.request(t, http.MethodPost, "/admin/downstreams", downstreamBody{Name: "bad name", Enabled: true, PolicyID: policy.ID}); got.Code != 400 {
@@ -179,9 +179,9 @@ func TestPolicyAndDownstreamCRUDContractsAndAuthentication(t *testing.T) {
 		t.Fatalf("unknown policy_id = %d %s", got.Code, got.Body.String())
 	}
 
-	input := policyInput("主策略-更新", domain.StrategyRoundRobin, upstream)
+	input := policyInput("主策略-更新", domain.OrderRoundRobin, upstream)
 	updated := f.request(t, http.MethodPut, "/admin/policies/"+policy.ID, input)
-	if updated.Code != 200 || decodeBody[domain.PolicyDetailRead](t, updated).Mode != domain.StrategyRoundRobin {
+	if updated.Code != 200 || decodeBody[domain.PolicyDetailRead](t, updated).Mode != domain.OrderRoundRobin {
 		t.Fatalf("update policy = %d %s", updated.Code, updated.Body.String())
 	}
 	downstreamUpdate := downstreamBody{Name: read.Name, Note: read.Note, Enabled: false, PolicyID: policy.ID}
@@ -392,8 +392,8 @@ func TestPolicyAggregateValidationAndListSummary(t *testing.T) {
 	ctx := context.Background()
 	one, _ := f.store.CreateUpstream(ctx, upstreamDraft("one", domain.OpenAIChat))
 	two, _ := f.store.CreateUpstream(ctx, upstreamDraft("two", domain.OpenAIChat))
-	input := policyInput("custom", domain.StrategyCustom, two, one)
-	input.Custom = &domain.CustomStrategy{Order: domain.OrderRoundRobin, MaxAttempts: 2,
+	input := policyInput("configured", domain.OrderRoundRobin, two, one)
+	input.Config = &domain.StrategyConfig{MaxAttempts: 2,
 		RetryOn: []domain.RetryCondition{domain.RetryTransport, domain.RetryStatus5xx}}
 	policy := createPolicy(t, f, input)
 	createDownstream(t, f, "public", policy.ID)
@@ -405,28 +405,51 @@ func TestPolicyAggregateValidationAndListSummary(t *testing.T) {
 	body = decodeBody[struct {
 		Policies []domain.PolicySummary `json:"policies"`
 	}](t, list)
-	if list.Code != 200 || len(body.Policies) != 1 || body.Policies[0].UpstreamCount != 2 || body.Policies[0].DownstreamCount != 1 || body.Policies[0].Mode != domain.StrategyCustom {
+	if list.Code != 200 || len(body.Policies) != 1 || body.Policies[0].UpstreamCount != 2 || body.Policies[0].DownstreamCount != 1 || body.Policies[0].Mode != domain.OrderRoundRobin {
 		t.Fatalf("policy summary = %d %s %+v", list.Code, list.Body.String(), body.Policies)
 	}
-	duplicate := policyInput("duplicate", domain.StrategyFailover, one, one)
+	duplicate := policyInput("duplicate", domain.OrderFailover, one, one)
 	if got := f.request(t, http.MethodPost, "/admin/policies", duplicate); got.Code != 400 || !strings.Contains(got.Body.String(), "upstreams[1].upstream_id") {
 		t.Fatalf("duplicate member = %d %s", got.Code, got.Body.String())
 	}
-	empty := policyInput("empty", domain.StrategyFailover)
+	empty := policyInput("empty", domain.OrderFailover)
 	if got := f.request(t, http.MethodPost, "/admin/policies", empty); got.Code != 400 || !strings.Contains(got.Body.String(), `"field":"upstreams"`) {
 		t.Fatalf("empty enabled policy = %d %s", got.Code, got.Body.String())
 	}
-	hidden := policyInput("hidden", domain.StrategyFailover, one)
-	hidden.Custom = input.Custom
-	if got := f.request(t, http.MethodPost, "/admin/policies", hidden); got.Code != 400 || !strings.Contains(got.Body.String(), `"field":"custom"`) {
-		t.Fatalf("hidden custom = %d %s", got.Code, got.Body.String())
+	configured := policyInput("fixed-config", domain.OrderFailover, one)
+	configured.Config = input.Config
+	created := createPolicy(t, f, configured)
+	if created.Mode != domain.OrderFailover || !reflect.DeepEqual(created.Config, input.Config) {
+		t.Fatalf("fixed mode did not retain shared config: %+v", created)
+	}
+	legacyConfig := map[string]any{
+		"name": "legacy-field", "enabled": true, "mode": "failover",
+		"custom":    map[string]any{"order": "failover", "max_attempts": 1, "retry_on": []string{}},
+		"upstreams": []any{map[string]any{"upstream_id": one.ID, "enabled": true, "weight": 1}},
+	}
+	if got := f.request(t, http.MethodPost, "/admin/policies", legacyConfig); got.Code != 400 {
+		t.Fatalf("public custom field was accepted = %d %s", got.Code, got.Body.String())
+	}
+	legacyMode := policyInput("legacy-mode", domain.SelectionOrder("custom"), one)
+	if got := f.request(t, http.MethodPost, "/admin/policies", legacyMode); got.Code != 400 || !strings.Contains(got.Body.String(), `"field":"mode"`) {
+		t.Fatalf("legacy custom mode = %d %s", got.Code, got.Body.String())
+	}
+	legacyOrder := map[string]any{
+		"name": "legacy-order", "enabled": true, "mode": "failover",
+		"config":    map[string]any{"order": "random", "max_attempts": 1, "retry_on": []string{}},
+		"upstreams": []any{map[string]any{"upstream_id": one.ID, "enabled": true, "weight": 1}},
+	}
+	if got := f.request(t, http.MethodPost, "/admin/policies", legacyOrder); got.Code != 400 {
+		t.Fatalf("nested legacy order was accepted = %d %s", got.Code, got.Body.String())
 	}
 }
 
 func TestPolicyDeleteConflictListsReferencingDownstreams(t *testing.T) {
 	f := newFixture(t)
 	upstream, _ := f.store.CreateUpstream(context.Background(), upstreamDraft("one", domain.OpenAIChat))
-	policy := createPolicy(t, f, policyInput("shared", domain.StrategyFailover, upstream))
+	policyDraft := policyInput("shared", domain.OrderRandom, upstream)
+	policyDraft.Config = &domain.StrategyConfig{MaxAttempts: 1, RetryOn: []domain.RetryCondition{}}
+	policy := createPolicy(t, f, policyDraft)
 	one := createDownstream(t, f, "public-one", policy.ID)
 	two := createDownstream(t, f, "public-two", policy.ID)
 
@@ -452,6 +475,10 @@ func TestPolicyDeleteConflictListsReferencingDownstreams(t *testing.T) {
 	}](t, response)
 	if body.Error.Code != "conflict" || len(body.Error.Details.Downstreams) != 2 {
 		t.Fatalf("conflict body = %+v", body)
+	}
+	stored, err := f.store.GetPolicy(context.Background(), policy.ID)
+	if err != nil || stored.Mode != domain.OrderRandom || !reflect.DeepEqual(stored.Config, policyDraft.Config) {
+		t.Fatalf("delete conflict changed policy config: %+v, %v", stored, err)
 	}
 	for _, id := range []string{one.ID, two.ID} {
 		if got := f.request(t, http.MethodDelete, "/admin/downstreams/"+id, nil); got.Code != 204 {
@@ -485,7 +512,7 @@ func TestDryRunUsesCurrentOffsetWithoutSideEffects(t *testing.T) {
 	two := makeUpstream("two", domain.OpenAIChat)
 	three := makeUpstream("three", domain.OpenAIChat)
 	other := makeUpstream("other", domain.Anthropic)
-	policy := createPolicy(t, f, policyInput("round-robin", domain.StrategyRoundRobin, one, two, three, other))
+	policy := createPolicy(t, f, policyInput("round-robin", domain.OrderRoundRobin, one, two, three, other))
 	downstream := createDownstream(t, f, "public", policy.ID)
 	if _, err := f.store.ReserveOffset(ctx, policy.ID, domain.OpenAIChat); err != nil {
 		t.Fatal(err)
@@ -506,7 +533,7 @@ func TestDryRunUsesCurrentOffsetWithoutSideEffects(t *testing.T) {
 	first := f.request(t, http.MethodPost, "/admin/downstreams/"+downstream.ID+"/dry-run", request)
 	second := f.request(t, http.MethodPost, "/admin/downstreams/"+downstream.ID+"/dry-run", request)
 	firstBody := decodeBody[dryResponse](t, first)
-	if first.Code != 200 || firstBody.PolicyID != policy.ID || firstBody.PolicyName != policy.Name || firstBody.Mode != domain.StrategyRoundRobin || firstBody.EffectiveOrder != domain.OrderRoundRobin || firstBody.Offset != 2 || firstBody.MaxAttempts != 3 {
+	if first.Code != 200 || firstBody.PolicyID != policy.ID || firstBody.PolicyName != policy.Name || firstBody.Mode != domain.OrderRoundRobin || firstBody.EffectiveOrder != domain.OrderRoundRobin || firstBody.Offset != 2 || firstBody.MaxAttempts != 3 {
 		t.Fatalf("dry-run metadata = %d %s", first.Code, first.Body.String())
 	}
 	if len(firstBody.Candidates) != 3 || firstBody.Candidates[0].ID != three.ID || firstBody.Candidates[1].ID != one.ID || firstBody.Candidates[2].ID != two.ID || len(firstBody.Excluded) != 1 || firstBody.Excluded[0].Reason != "protocol_mismatch" {
@@ -533,20 +560,29 @@ func TestDryRunUsesCurrentOffsetWithoutSideEffects(t *testing.T) {
 		t.Fatalf("tried dry-run = %s", tried.Body.String())
 	}
 
-	customInput := policyInput("round-robin", domain.StrategyCustom, one, two, three, other)
-	customInput.Custom = &domain.CustomStrategy{Order: domain.OrderRoundRobin, MaxAttempts: 2,
+	configuredInput := policyInput("round-robin", domain.OrderRoundRobin, one, two, three, other)
+	configuredInput.Config = &domain.StrategyConfig{MaxAttempts: 2,
 		RetryOn: []domain.RetryCondition{domain.RetryStatus429}}
-	if got := f.request(t, http.MethodPut, "/admin/policies/"+policy.ID, customInput); got.Code != 200 {
-		t.Fatalf("update custom policy = %d %s", got.Code, got.Body.String())
+	if got := f.request(t, http.MethodPut, "/admin/policies/"+policy.ID, configuredInput); got.Code != 200 {
+		t.Fatalf("update configured policy = %d %s", got.Code, got.Body.String())
 	}
-	custom := f.request(t, http.MethodPost, "/admin/downstreams/"+downstream.ID+"/dry-run", request)
-	customBody := decodeBody[dryResponse](t, custom)
-	if customBody.Mode != domain.StrategyCustom || customBody.EffectiveOrder != domain.OrderRoundRobin || customBody.MaxAttempts != 2 || customBody.Offset != 2 {
-		t.Fatalf("custom dry-run = %s", custom.Body.String())
+	configured := f.request(t, http.MethodPost, "/admin/downstreams/"+downstream.ID+"/dry-run", request)
+	configuredBody := decodeBody[dryResponse](t, configured)
+	if configuredBody.Mode != domain.OrderRoundRobin || configuredBody.EffectiveOrder != domain.OrderRoundRobin || configuredBody.MaxAttempts != 2 || configuredBody.Offset != 2 {
+		t.Fatalf("configured dry-run = %s", configured.Body.String())
 	}
 	finalOffset, err := f.store.CurrentOffset(ctx, policy.ID, domain.OpenAIChat)
 	if err != nil || finalOffset != before || calls.Load() != 0 {
-		t.Fatalf("custom dry-run side effects: offset=%d calls=%d err=%v", finalOffset, calls.Load(), err)
+		t.Fatalf("configured dry-run side effects: offset=%d calls=%d err=%v", finalOffset, calls.Load(), err)
+	}
+	configuredInput.Config = &domain.StrategyConfig{MaxAttempts: 0, RetryOn: domain.DefaultRetryConditions()}
+	if got := f.request(t, http.MethodPut, "/admin/policies/"+policy.ID, configuredInput); got.Code != 200 {
+		t.Fatalf("update unlimited config = %d %s", got.Code, got.Body.String())
+	}
+	unlimited := f.request(t, http.MethodPost, "/admin/downstreams/"+downstream.ID+"/dry-run", request)
+	unlimitedBody := decodeBody[dryResponse](t, unlimited)
+	if unlimited.Code != 200 || unlimitedBody.Mode != domain.OrderRoundRobin || unlimitedBody.EffectiveOrder != domain.OrderRoundRobin || unlimitedBody.MaxAttempts != 3 {
+		t.Fatalf("unlimited dry-run = %d %s", unlimited.Code, unlimited.Body.String())
 	}
 }
 
@@ -570,11 +606,11 @@ func TestDryRunSessionAndRuleUseRequestFactsWithoutSideEffectsOrEcho(t *testing.
 	}
 	green := makeUpstream("green", "green")
 	blue := makeUpstream("blue", "blue")
-	input := policyInput("facts", domain.StrategyCustom, green, blue)
-	input.Custom = &domain.CustomStrategy{
-		Order: domain.OrderSessionAffinity, MaxAttempts: 2,
-		RetryOn:  []domain.RetryCondition{domain.RetryStatus429},
-		Affinity: &selection.AffinityConfig{Fallback: selection.OrderRoundRobin},
+	input := policyInput("facts", domain.OrderSessionAffinity, green, blue)
+	input.Config = &domain.StrategyConfig{
+		MaxAttempts: 2,
+		RetryOn:     []domain.RetryCondition{domain.RetryStatus429},
+		Affinity:    &selection.AffinityConfig{Fallback: selection.OrderRoundRobin},
 	}
 	policy := createPolicy(t, f, input)
 	downstream := createDownstream(t, f, "public-facts", policy.ID)
@@ -617,9 +653,10 @@ func TestDryRunSessionAndRuleUseRequestFactsWithoutSideEffectsOrEcho(t *testing.
 		t.Fatalf("session fallback dry-run = %d %s", fallback.Code, fallback.Body.String())
 	}
 
-	input.Custom = &domain.CustomStrategy{
-		Order: domain.OrderRuleBased, MaxAttempts: 2,
-		RetryOn: []domain.RetryCondition{domain.RetryStatus429},
+	input.Mode = domain.OrderRuleBased
+	input.Config = &domain.StrategyConfig{
+		MaxAttempts: 2,
+		RetryOn:     []domain.RetryCondition{domain.RetryStatus429},
 		Rule: &selection.RuleConfig{Unmatched: "reject", FallbackOrder: selection.OrderRoundRobin, Rules: []selection.Rule{{
 			Name:  "stream-green",
 			When:  []selection.Condition{{Source: "stream", Op: "eq", Value: true}},
@@ -676,7 +713,7 @@ func TestRuntimeUsesPolicyOwnership(t *testing.T) {
 	ctx := context.Background()
 	one, _ := f.store.CreateUpstream(ctx, upstreamDraft("one", domain.OpenAIChat))
 	two, _ := f.store.CreateUpstream(ctx, upstreamDraft("two", domain.OpenAIChat))
-	policy := createPolicy(t, f, policyInput("policy", domain.StrategyFailover, one))
+	policy := createPolicy(t, f, policyInput("policy", domain.OrderFailover, one))
 	if err := f.runtime.RecordFailure(ctx, one.ID, nil, true); err != nil {
 		t.Fatal(err)
 	}

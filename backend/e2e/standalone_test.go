@@ -126,7 +126,7 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 		bindings = append(bindings, domain.PolicyUpstreamBindingInput{UpstreamID: created.ID, Enabled: true})
 	}
 	response = adminRequest(http.MethodPost, "/admin/policies", domain.PolicyInput{
-		Name: "internal-e2e", Enabled: true, Mode: domain.StrategyFailover, Upstreams: bindings,
+		Name: "internal-e2e", Enabled: true, Mode: domain.OrderFailover, Upstreams: bindings,
 	})
 	var policy domain.PolicyDetailRead
 	if response.StatusCode != 201 || json.NewDecoder(response.Body).Decode(&policy) != nil {
@@ -250,7 +250,7 @@ func gatewayJSON(t *testing.T, client *http.Client, baseURL, model string) (int,
 	return response.StatusCode, body
 }
 
-func configurePolicyRoute(t *testing.T, client *http.Client, baseURL string, mode domain.StrategyMode, custom *domain.CustomStrategy, upstreamURLs ...string) string {
+func configurePolicyRoute(t *testing.T, client *http.Client, baseURL string, mode domain.SelectionOrder, config *domain.StrategyConfig, upstreamURLs ...string) string {
 	t.Helper()
 	bindings := make([]domain.PolicyUpstreamBindingInput, 0, len(upstreamURLs))
 	apiKey := "e2e-upstream-secret"
@@ -270,7 +270,7 @@ func configurePolicyRoute(t *testing.T, client *http.Client, baseURL string, mod
 		bindings = append(bindings, domain.PolicyUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true})
 	}
 	status, body := adminJSON(t, client, baseURL, http.MethodPost, "/admin/policies", domain.PolicyInput{
-		Name: "strategy", Enabled: true, Mode: mode, Custom: custom, Upstreams: bindings,
+		Name: "strategy", Enabled: true, Mode: mode, Config: config, Upstreams: bindings,
 	})
 	if status != http.StatusCreated {
 		t.Fatalf("create policy = %d %s", status, body)
@@ -302,7 +302,7 @@ func TestRoundRobinCursorSurvivesServiceRestart(t *testing.T) {
 	st := newTestStore(t)
 	states := runtimepkg.New(st, 10, time.Minute)
 	server := httptest.NewServer(assemble(st, states, nil))
-	policyID := configurePolicyRoute(t, server.Client(), server.URL, domain.StrategyRoundRobin, nil, first.URL, second.URL)
+	policyID := configurePolicyRoute(t, server.Client(), server.URL, domain.OrderRoundRobin, nil, first.URL, second.URL)
 
 	for index, want := range []string{`{"id":"first"}`, `{"id":"second"}`, `{"id":"first"}`} {
 		status, body := gatewayJSON(t, server.Client(), server.URL, "public")
@@ -334,7 +334,7 @@ func TestRoundRobinCursorSurvivesServiceRestart(t *testing.T) {
 	}
 }
 
-func TestFixedFailoverAndCustomAttemptLimitEndToEnd(t *testing.T) {
+func TestFixedFailoverAndConfiguredAttemptLimitsEndToEnd(t *testing.T) {
 	t.Run("fixed failover", func(t *testing.T) {
 		first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -348,35 +348,44 @@ func TestFixedFailoverAndCustomAttemptLimitEndToEnd(t *testing.T) {
 		st := newTestStore(t)
 		server := httptest.NewServer(assemble(st, runtimepkg.New(st, 10, time.Minute), nil))
 		defer server.Close()
-		configurePolicyRoute(t, server.Client(), server.URL, domain.StrategyFailover, nil, first.URL, second.URL)
+		configurePolicyRoute(t, server.Client(), server.URL, domain.OrderFailover, nil, first.URL, second.URL)
 		status, body := gatewayJSON(t, server.Client(), server.URL, "public")
 		if status != http.StatusOK || string(body) != `{"id":"second"}` {
 			t.Fatalf("fixed failover = %d %s", status, body)
 		}
 	})
 
-	t.Run("custom global max attempts", func(t *testing.T) {
-		var calls [3]int
-		servers := make([]*httptest.Server, 0, 3)
-		for index := range calls {
-			index := index
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls[index]++
-				w.WriteHeader(http.StatusBadGateway)
-				_, _ = io.WriteString(w, "private failure")
-			}))
+	for _, test := range []struct {
+		name        string
+		maxAttempts int
+		wantCalls   [3]int
+	}{
+		{"configured global max attempts", 2, [3]int{1, 1, 0}},
+		{"zero attempts uses every candidate", 0, [3]int{1, 1, 1}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls [3]int
+			servers := make([]*httptest.Server, 0, 3)
+			for index := range calls {
+				index := index
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls[index]++
+					w.WriteHeader(http.StatusBadGateway)
+					_, _ = io.WriteString(w, "private failure")
+				}))
+				defer server.Close()
+				servers = append(servers, server)
+			}
+			st := newTestStore(t)
+			server := httptest.NewServer(assemble(st, runtimepkg.New(st, 10, time.Minute), nil))
 			defer server.Close()
-			servers = append(servers, server)
-		}
-		st := newTestStore(t)
-		server := httptest.NewServer(assemble(st, runtimepkg.New(st, 10, time.Minute), nil))
-		defer server.Close()
-		custom := &domain.CustomStrategy{Order: domain.OrderFailover, MaxAttempts: 2,
-			RetryOn: []domain.RetryCondition{domain.RetryStatus5xx}}
-		configurePolicyRoute(t, server.Client(), server.URL, domain.StrategyCustom, custom, servers[0].URL, servers[1].URL, servers[2].URL)
-		status, body := gatewayJSON(t, server.Client(), server.URL, "public")
-		if status != http.StatusServiceUnavailable || !strings.Contains(string(body), "no_available_upstream") || strings.Contains(string(body), "private failure") || calls != [3]int{1, 1, 0} {
-			t.Fatalf("custom attempts = %d %s calls=%v", status, body, calls)
-		}
-	})
+			config := &domain.StrategyConfig{MaxAttempts: test.maxAttempts,
+				RetryOn: []domain.RetryCondition{domain.RetryStatus5xx}}
+			configurePolicyRoute(t, server.Client(), server.URL, domain.OrderFailover, config, servers[0].URL, servers[1].URL, servers[2].URL)
+			status, body := gatewayJSON(t, server.Client(), server.URL, "public")
+			if status != http.StatusServiceUnavailable || !strings.Contains(string(body), "no_available_upstream") || strings.Contains(string(body), "private failure") || calls != test.wantCalls {
+				t.Fatalf("configured attempts = %d %s calls=%v, want %v", status, body, calls, test.wantCalls)
+			}
+		})
+	}
 }

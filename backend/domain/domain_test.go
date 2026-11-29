@@ -13,7 +13,7 @@ import (
 )
 
 func validPolicyInput() PolicyInput {
-	return PolicyInput{Name: "primary", Enabled: true, Mode: StrategyFailover,
+	return PolicyInput{Name: "primary", Enabled: true, Mode: OrderFailover,
 		Upstreams: []PolicyUpstreamBindingInput{{UpstreamID: "upstream-1", Enabled: true}}}
 }
 
@@ -28,7 +28,7 @@ func requirePolicyField(t *testing.T, err error, field string) {
 	}
 }
 
-func TestValidatePolicyInputModesMembersAndCustomBoundaries(t *testing.T) {
+func TestValidatePolicyInputModesMembersAndConfigBoundaries(t *testing.T) {
 	tests := []struct {
 		name   string
 		mutate func(*PolicyInput)
@@ -42,37 +42,28 @@ func TestValidatePolicyInputModesMembersAndCustomBoundaries(t *testing.T) {
 			input.Upstreams = append(input.Upstreams, PolicyUpstreamBindingInput{UpstreamID: " upstream-1 "})
 		}, "upstreams[1].upstream_id"},
 		{"unknown mode", func(input *PolicyInput) { input.Mode = "weighted" }, "mode"},
-		{"failover hidden custom", func(input *PolicyInput) { input.Custom = &CustomStrategy{} }, "custom"},
-		{"round robin hidden custom", func(input *PolicyInput) {
-			input.Mode = StrategyRoundRobin
-			input.Custom = &CustomStrategy{}
-		}, "custom"},
-		{"custom required", func(input *PolicyInput) { input.Mode = StrategyCustom }, "custom"},
-		{"custom order", func(input *PolicyInput) {
-			input.Mode = StrategyCustom
-			input.Custom = &CustomStrategy{Order: "unknown", MaxAttempts: 1}
-		}, "custom.order"},
-		{"attempts zero", func(input *PolicyInput) {
-			input.Mode = StrategyCustom
-			input.Custom = &CustomStrategy{Order: OrderFailover}
-		}, "custom.max_attempts"},
+		{"legacy custom mode", func(input *PolicyInput) { input.Mode = "custom" }, "mode"},
+		{"empty config needs conditions", func(input *PolicyInput) { input.Config = &StrategyConfig{} }, "config.retry_on"},
+		{"attempts negative", func(input *PolicyInput) {
+			input.Config = &StrategyConfig{MaxAttempts: -1, RetryOn: DefaultRetryConditions()}
+		}, "config.max_attempts"},
 		{"attempts high", func(input *PolicyInput) {
-			input.Mode = StrategyCustom
-			input.Custom = &CustomStrategy{Order: OrderFailover, MaxAttempts: 33, RetryOn: DefaultRetryConditions()}
-		}, "custom.max_attempts"},
+			input.Config = &StrategyConfig{MaxAttempts: 33, RetryOn: DefaultRetryConditions()}
+		}, "config.max_attempts"},
+		{"unlimited attempts needs conditions", func(input *PolicyInput) {
+			input.Config = &StrategyConfig{MaxAttempts: 0}
+		}, "config.retry_on"},
 		{"multi attempt needs conditions", func(input *PolicyInput) {
-			input.Mode = StrategyCustom
-			input.Custom = &CustomStrategy{Order: OrderRoundRobin, MaxAttempts: 2}
-		}, "custom.retry_on"},
+			input.Mode = OrderRoundRobin
+			input.Config = &StrategyConfig{MaxAttempts: 2}
+		}, "config.retry_on"},
 		{"unknown condition", func(input *PolicyInput) {
-			input.Mode = StrategyCustom
-			input.Custom = &CustomStrategy{Order: OrderFailover, MaxAttempts: 1, RetryOn: []RetryCondition{"status_400"}}
-		}, "custom.retry_on"},
+			input.Config = &StrategyConfig{MaxAttempts: 1, RetryOn: []RetryCondition{"status_400"}}
+		}, "config.retry_on"},
 		{"duplicate condition", func(input *PolicyInput) {
-			input.Mode = StrategyCustom
-			input.Custom = &CustomStrategy{Order: OrderFailover, MaxAttempts: 2,
+			input.Config = &StrategyConfig{MaxAttempts: 2,
 				RetryOn: []RetryCondition{RetryTransport, RetryTransport}}
-		}, "custom.retry_on"},
+		}, "config.retry_on"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -83,15 +74,18 @@ func TestValidatePolicyInputModesMembersAndCustomBoundaries(t *testing.T) {
 	}
 
 	valid := []PolicyInput{
-		{Name: "disabled-empty", Enabled: false, Mode: StrategyFailover},
+		{Name: "disabled-empty", Enabled: false, Mode: OrderFailover},
 		validPolicyInput(),
-		{Name: "round-robin", Enabled: true, Mode: StrategyRoundRobin,
+		{Name: "round-robin", Enabled: true, Mode: OrderRoundRobin,
 			Upstreams: []PolicyUpstreamBindingInput{{UpstreamID: "one"}}},
-		{Name: "single-attempt", Enabled: true, Mode: StrategyCustom,
-			Custom:    &CustomStrategy{Order: OrderFailover, MaxAttempts: 1, RetryOn: []RetryCondition{}},
+		{Name: "single-attempt", Enabled: true, Mode: OrderFailover,
+			Config:    &StrategyConfig{MaxAttempts: 1, RetryOn: []RetryCondition{}},
 			Upstreams: []PolicyUpstreamBindingInput{{UpstreamID: "one"}}},
-		{Name: "all-conditions", Enabled: true, Mode: StrategyCustom,
-			Custom:    &CustomStrategy{Order: OrderRoundRobin, MaxAttempts: 32, RetryOn: DefaultRetryConditions()},
+		{Name: "unlimited-attempts", Enabled: true, Mode: OrderRandom,
+			Config:    &StrategyConfig{MaxAttempts: 0, RetryOn: DefaultRetryConditions()},
+			Upstreams: []PolicyUpstreamBindingInput{{UpstreamID: "one"}}},
+		{Name: "all-conditions", Enabled: true, Mode: OrderRoundRobin,
+			Config:    &StrategyConfig{MaxAttempts: 32, RetryOn: DefaultRetryConditions()},
 			Upstreams: []PolicyUpstreamBindingInput{{UpstreamID: "one"}}},
 	}
 	for _, input := range valid {
@@ -101,28 +95,33 @@ func TestValidatePolicyInputModesMembersAndCustomBoundaries(t *testing.T) {
 	}
 }
 
-func TestEffectiveStrategyDefaultsAndCustomIsolation(t *testing.T) {
-	fixed := Policy{Mode: StrategyFailover}.EffectiveStrategy()
-	if fixed.Order != OrderFailover || fixed.MaxAttempts != 0 || !reflect.DeepEqual(fixed.RetryOn, DefaultRetryConditions()) {
+func TestEffectiveStrategyDefaultsAndConfigIsolation(t *testing.T) {
+	fixed := Policy{Mode: OrderFailover}.EffectiveStrategy()
+	if fixed.Mode != OrderFailover || fixed.Config.MaxAttempts != 0 || !reflect.DeepEqual(fixed.Config.RetryOn, DefaultRetryConditions()) {
 		t.Fatalf("fixed failover = %+v", fixed)
 	}
-	roundRobin := Policy{Mode: StrategyRoundRobin}.EffectiveStrategy()
-	if roundRobin.Order != OrderRoundRobin || roundRobin.MaxAttempts != 0 || !reflect.DeepEqual(roundRobin.RetryOn, DefaultRetryConditions()) {
+	roundRobin := Policy{Mode: OrderRoundRobin}.EffectiveStrategy()
+	if roundRobin.Mode != OrderRoundRobin || roundRobin.Config.MaxAttempts != 0 || !reflect.DeepEqual(roundRobin.Config.RetryOn, DefaultRetryConditions()) {
 		t.Fatalf("fixed round robin = %+v", roundRobin)
 	}
-	fixed.RetryOn[0] = RetryStatus401
+	fixed.Config.RetryOn[0] = RetryStatus401
 	if DefaultRetryConditions()[0] != RetryTransport {
 		t.Fatal("default retry conditions share mutable storage")
 	}
-	policy := Policy{Mode: StrategyCustom, Custom: &CustomStrategy{Order: OrderRoundRobin, MaxAttempts: 3,
+	policy := Policy{Mode: OrderRoundRobin, Config: &StrategyConfig{MaxAttempts: 3,
 		RetryOn: []RetryCondition{RetryTransport, RetryStatus5xx}}}
 	effective := policy.EffectiveStrategy()
-	if effective.Order != OrderRoundRobin || effective.MaxAttempts != 3 || !reflect.DeepEqual(effective.RetryOn, policy.Custom.RetryOn) {
-		t.Fatalf("custom effective strategy = %+v", effective)
+	if effective.Mode != OrderRoundRobin || effective.Config.MaxAttempts != 3 || !reflect.DeepEqual(effective.Config.RetryOn, policy.Config.RetryOn) {
+		t.Fatalf("configured effective strategy = %+v", effective)
 	}
-	effective.RetryOn[0] = RetryStatus429
-	if policy.Custom.RetryOn[0] != RetryTransport {
-		t.Fatal("effective custom strategy aliases policy retry conditions")
+	effective.Config.RetryOn[0] = RetryStatus429
+	if policy.Config.RetryOn[0] != RetryTransport {
+		t.Fatal("effective strategy aliases policy retry conditions")
+	}
+
+	unlimited := Policy{Mode: OrderRandom, Config: &StrategyConfig{MaxAttempts: 0, RetryOn: DefaultRetryConditions()}}.EffectiveStrategy()
+	if unlimited.Mode != OrderRandom || unlimited.Config.MaxAttempts != 0 || !reflect.DeepEqual(unlimited.Config.RetryOn, DefaultRetryConditions()) {
+		t.Fatalf("explicit unlimited config = %+v", unlimited)
 	}
 }
 
@@ -218,8 +217,8 @@ func TestLogoValidationRejectsInvalidShapesWithoutLeakingData(t *testing.T) {
 }
 
 func TestPolicyJSONNormalizationAndSinglePolicyRoute(t *testing.T) {
-	input := PolicyInput{Name: "  primary  ", Mode: StrategyCustom,
-		Custom: &CustomStrategy{Order: OrderFailover, MaxAttempts: 1}, Upstreams: nil}.Normalized()
+	input := PolicyInput{Name: "  primary  ", Mode: OrderFailover,
+		Config: &StrategyConfig{MaxAttempts: 1}, Upstreams: nil}.Normalized()
 	raw, err := json.Marshal(input)
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +229,7 @@ func TestPolicyJSONNormalizationAndSinglePolicyRoute(t *testing.T) {
 	}
 
 	route := Route{Downstream: Downstream{ID: "downstream", Name: "public", PolicyID: "policy"},
-		Policy: RoutePolicy{Policy: Policy{ID: "policy", Mode: StrategyFailover}, Upstreams: []RouteUpstream{}}}
+		Policy: RoutePolicy{Policy: Policy{ID: "policy", Mode: OrderFailover}, Upstreams: []RouteUpstream{}}}
 	raw, err = json.Marshal(route)
 	if err != nil {
 		t.Fatal(err)
@@ -255,8 +254,8 @@ func TestSelectionOrdersWeightsAndConfigAssociations(t *testing.T) {
 	for _, order := range orders {
 		t.Run(string(order), func(t *testing.T) {
 			input := validPolicyInput()
-			input.Mode = StrategyCustom
-			input.Custom = &CustomStrategy{Order: order, MaxAttempts: 1}
+			input.Mode = order
+			input.Config = &StrategyConfig{MaxAttempts: 1}
 			input.Upstreams[0].Weight = 10000
 			if err := ValidatePolicyInput(input); err != nil {
 				t.Fatalf("valid order rejected: %v", err)
@@ -280,28 +279,28 @@ func TestSelectionOrdersWeightsAndConfigAssociations(t *testing.T) {
 		name   string
 		order  SelectionOrder
 		field  string
-		assign func(*CustomStrategy)
+		assign func(*StrategyConfig)
 	}{
-		{"adaptive", OrderAdaptive, "custom.adaptive", func(custom *CustomStrategy) { custom.Adaptive = &selection.AdaptiveConfig{} }},
-		{"affinity", OrderSessionAffinity, "custom.affinity", func(custom *CustomStrategy) { custom.Affinity = &selection.AffinityConfig{} }},
-		{"cost", OrderCostFirst, "custom.cost", func(custom *CustomStrategy) { custom.Cost = &selection.CostConfig{} }},
-		{"rule", OrderRuleBased, "custom.rule", func(custom *CustomStrategy) { custom.Rule = &selection.RuleConfig{} }},
+		{"adaptive", OrderAdaptive, "config.adaptive", func(config *StrategyConfig) { config.Adaptive = &selection.AdaptiveConfig{} }},
+		{"affinity", OrderSessionAffinity, "config.affinity", func(config *StrategyConfig) { config.Affinity = &selection.AffinityConfig{} }},
+		{"cost", OrderCostFirst, "config.cost", func(config *StrategyConfig) { config.Cost = &selection.CostConfig{} }},
+		{"rule", OrderRuleBased, "config.rule", func(config *StrategyConfig) { config.Rule = &selection.RuleConfig{} }},
 	}
 	for _, config := range configs {
 		t.Run(config.name+" accepted", func(t *testing.T) {
 			input := validPolicyInput()
-			input.Mode = StrategyCustom
-			input.Custom = &CustomStrategy{Order: config.order, MaxAttempts: 1}
-			config.assign(input.Custom)
+			input.Mode = config.order
+			input.Config = &StrategyConfig{MaxAttempts: 1}
+			config.assign(input.Config)
 			if err := ValidatePolicyInput(input); err != nil {
 				t.Fatalf("associated config rejected: %v", err)
 			}
 		})
 		t.Run(config.name+" rejected elsewhere", func(t *testing.T) {
 			input := validPolicyInput()
-			input.Mode = StrategyCustom
-			input.Custom = &CustomStrategy{Order: OrderFailover, MaxAttempts: 1}
-			config.assign(input.Custom)
+			input.Mode = OrderFailover
+			input.Config = &StrategyConfig{MaxAttempts: 1}
+			config.assign(input.Config)
 			requirePolicyField(t, ValidatePolicyInput(input), config.field)
 		})
 	}
@@ -312,46 +311,46 @@ func TestRejectsInvalidStrategyConfigAtWriteBoundary(t *testing.T) {
 		name   string
 		order  SelectionOrder
 		field  string
-		assign func(*CustomStrategy)
+		assign func(*StrategyConfig)
 	}{
-		{"adaptive", OrderAdaptive, "custom.adaptive", func(custom *CustomStrategy) {
-			custom.Adaptive = &selection.AdaptiveConfig{MinSamples: -1, ExploreEvery: 1, DefaultOutputTokens: 1}
+		{"adaptive", OrderAdaptive, "config.adaptive", func(config *StrategyConfig) {
+			config.Adaptive = &selection.AdaptiveConfig{MinSamples: -1, ExploreEvery: 1, DefaultOutputTokens: 1}
 		}},
-		{"affinity recursion", OrderSessionAffinity, "custom.affinity", func(custom *CustomStrategy) {
-			custom.Affinity = &selection.AffinityConfig{Fallback: string(OrderRuleBased)}
+		{"affinity recursion", OrderSessionAffinity, "config.affinity", func(config *StrategyConfig) {
+			config.Affinity = &selection.AffinityConfig{Fallback: string(OrderRuleBased)}
 		}},
-		{"cost output", OrderCostFirst, "custom.cost", func(custom *CustomStrategy) {
-			custom.Cost = &selection.CostConfig{DefaultOutputTokens: -1}
+		{"cost output", OrderCostFirst, "config.cost", func(config *StrategyConfig) {
+			config.Cost = &selection.CostConfig{DefaultOutputTokens: -1}
 		}},
-		{"rule regex", OrderRuleBased, "custom.rule", func(custom *CustomStrategy) {
-			custom.Rule = &selection.RuleConfig{Rules: []selection.Rule{{Name: "bad-regex", When: []selection.Condition{{Source: "text", Op: "regex", Value: "["}}}}}
+		{"rule regex", OrderRuleBased, "config.rule", func(config *StrategyConfig) {
+			config.Rule = &selection.RuleConfig{Rules: []selection.Rule{{Name: "bad-regex", When: []selection.Condition{{Source: "text", Op: "regex", Value: "["}}}}}
 		}},
-		{"rule unmatched", OrderRuleBased, "custom.rule", func(custom *CustomStrategy) {
-			custom.Rule = &selection.RuleConfig{Unmatched: "fallback"}
+		{"rule unmatched", OrderRuleBased, "config.rule", func(config *StrategyConfig) {
+			config.Rule = &selection.RuleConfig{Unmatched: "fallback"}
 		}},
-		{"sensitive header", OrderRuleBased, "custom.rule", func(custom *CustomStrategy) {
-			custom.Rule = &selection.RuleConfig{Rules: []selection.Rule{{Name: "secret", When: []selection.Condition{{Source: "header", Key: "Authorization", Op: "exists"}}}}}
+		{"sensitive header", OrderRuleBased, "config.rule", func(config *StrategyConfig) {
+			config.Rule = &selection.RuleConfig{Rules: []selection.Rule{{Name: "secret", When: []selection.Condition{{Source: "header", Key: "Authorization", Op: "exists"}}}}}
 		}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			input := validPolicyInput()
-			input.Mode = StrategyCustom
-			input.Custom = &CustomStrategy{Order: test.order, MaxAttempts: 1}
-			test.assign(input.Custom)
+			input.Mode = test.order
+			input.Config = &StrategyConfig{MaxAttempts: 1}
+			test.assign(input.Config)
 			requirePolicyField(t, ValidatePolicyInput(input.Normalized()), test.field)
 		})
 	}
 }
 
-func TestCustomAndRoutingReadDeepCopies(t *testing.T) {
-	custom := &CustomStrategy{Order: OrderRuleBased, MaxAttempts: 1, Rule: &selection.RuleConfig{
+func TestConfigAndRoutingReadDeepCopies(t *testing.T) {
+	config := &StrategyConfig{MaxAttempts: 1, Rule: &selection.RuleConfig{
 		Rules: []selection.Rule{{Where: selection.RuleWhere{Tags: map[string]string{"quality_tier": "declared"}}}},
 	}}
-	detail := PolicyDetail{Policy: Policy{Mode: StrategyCustom, Custom: custom}}
+	detail := PolicyDetail{Policy: Policy{Mode: OrderRuleBased, Config: config}}
 	read := detail.Read()
-	read.Custom.Rule.Rules[0].Where.Tags["quality_tier"] = "changed"
-	if custom.Rule.Rules[0].Where.Tags["quality_tier"] != "declared" {
+	read.Config.Rule.Rules[0].Where.Tags["quality_tier"] = "changed"
+	if config.Rule.Rules[0].Where.Tags["quality_tier"] != "declared" {
 		t.Fatal("PolicyDetail.Read aliased rule configuration")
 	}
 

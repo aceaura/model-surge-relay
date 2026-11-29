@@ -180,16 +180,35 @@ func checkIntegrity(ctx context.Context, db *sql.DB) error {
 }
 
 func readPolicies(ctx context.Context, db *sql.DB, snapshot *Snapshot) error {
-	rows, err := db.QueryContext(ctx, `SELECT id, name, note, enabled, created_at, updated_at FROM groups ORDER BY id`)
+	columns, err := sqliteGroupColumns(ctx, db)
+	if err != nil {
+		return err
+	}
+	selected := []string{"id", "name", "note", "enabled", "created_at", "updated_at"}
+	if columns["mode"] {
+		selected = append(selected, "mode")
+	}
+	if columns["custom"] {
+		selected = append(selected, "custom")
+	}
+	rows, err := db.QueryContext(ctx, `SELECT `+strings.Join(selected, ", ")+` FROM groups ORDER BY id`)
 	if err != nil {
 		return errors.New("read SQLite groups")
 	}
 	defer rows.Close()
 	ids, names := make(map[string]struct{}), make(map[string]struct{})
 	for rows.Next() {
-		policy := domain.Policy{Mode: domain.StrategyFailover}
+		policy := domain.Policy{Mode: domain.OrderFailover}
 		var created, updated string
-		if err := rows.Scan(&policy.ID, &policy.Name, &policy.Note, &policy.Enabled, &created, &updated); err != nil {
+		var mode, custom sql.NullString
+		destinations := []any{&policy.ID, &policy.Name, &policy.Note, &policy.Enabled, &created, &updated}
+		if columns["mode"] {
+			destinations = append(destinations, &mode)
+		}
+		if columns["custom"] {
+			destinations = append(destinations, &custom)
+		}
+		if err := rows.Scan(destinations...); err != nil {
 			return errors.New("scan SQLite group")
 		}
 		if _, exists := ids[policy.ID]; exists {
@@ -199,6 +218,37 @@ func readPolicies(ctx context.Context, db *sql.DB, snapshot *Snapshot) error {
 			return errors.New("duplicate SQLite group name")
 		}
 		ids[policy.ID], names[policy.Name] = struct{}{}, struct{}{}
+		if mode.Valid {
+			policy.Mode = domain.SelectionOrder(mode.String)
+		}
+		var legacyOrder domain.SelectionOrder
+		if custom.Valid && strings.TrimSpace(custom.String) != "" {
+			var config domain.StrategyConfig
+			if err := json.Unmarshal([]byte(custom.String), &config); err != nil {
+				return errors.New("invalid SQLite group custom JSON")
+			}
+			var legacy struct {
+				Order domain.SelectionOrder `json:"order"`
+			}
+			if err := json.Unmarshal([]byte(custom.String), &legacy); err != nil {
+				return errors.New("invalid SQLite group custom order")
+			}
+			legacyOrder = legacy.Order
+			config.RetryOn = append([]domain.RetryCondition{}, config.RetryOn...)
+			policy.Config = &config
+		}
+		if policy.Mode == domain.SelectionOrder("custom") {
+			policy.Mode = domain.OrderFailover
+			if legacyOrder != "" {
+				if !legacyOrder.Valid() {
+					return errors.New("invalid SQLite group custom order")
+				}
+				policy.Mode = legacyOrder
+			}
+		}
+		if !policy.Mode.Valid() {
+			return errors.New("invalid SQLite group mode")
+		}
 		if policy.CreatedAt, err = sqliteTime(created); err != nil {
 			return fmt.Errorf("invalid SQLite group timestamp: %w", err)
 		}
@@ -289,6 +339,30 @@ func readMembers(ctx context.Context, db *sql.DB) ([]legacyMember, error) {
 		members = append(members, member)
 	}
 	return members, rows.Err()
+}
+
+func sqliteGroupColumns(ctx context.Context, db *sql.DB) (map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(groups)`)
+	if err != nil {
+		return nil, errors.New("read SQLite group columns")
+	}
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, kind string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return nil, errors.New("scan SQLite group columns")
+		}
+		columns[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	return columns, nil
 }
 
 func sqliteMemberColumns(ctx context.Context, db *sql.DB) (map[string]bool, error) {

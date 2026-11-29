@@ -98,7 +98,7 @@ func TestBackupAndReadSnapshotAllFields(t *testing.T) {
 		t.Fatalf("snapshot counts = %+v", snapshot)
 	}
 	policy := snapshot.Policies[0]
-	if policy.ID != policyID || policy.Mode != domain.StrategyFailover || policy.Custom != nil {
+	if policy.ID != policyID || policy.Mode != domain.OrderFailover || policy.Config != nil {
 		t.Fatalf("legacy group did not become a default failover policy: %+v", policy)
 	}
 	if snapshot.PolicyUpstreams[0].Position != 7 || snapshot.PolicyUpstreams[1].Position != 19 ||
@@ -142,6 +142,42 @@ func TestReadSnapshotNormalizesSubMicroseconds(t *testing.T) {
 	}
 	if got := snapshot.Policies[0].CreatedAt.Nanosecond(); got != 123456000 {
 		t.Fatalf("created_at nanoseconds = %d, want microsecond normalization", got)
+	}
+}
+
+func TestSQLiteLegacyCustomOrderBecomesUnifiedModeConfig(t *testing.T) {
+	path, db := newSQLite(t)
+	seedSQLite(t, db)
+	if _, err := db.Exec(`ALTER TABLE groups ADD COLUMN mode TEXT NOT NULL DEFAULT 'failover';
+		ALTER TABLE groups ADD COLUMN custom TEXT;
+		UPDATE groups SET mode = 'custom', custom = '{"order":"adaptive","max_attempts":4,"retry_on":["transport","status_5xx"],"adaptive":{"min_samples":5,"explore_every":9,"default_output_tokens":512}}';`); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := ReadSnapshot(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := snapshot.Policies[0]
+	if policy.Mode != domain.OrderAdaptive || policy.Config == nil || policy.Config.MaxAttempts != 4 ||
+		len(policy.Config.RetryOn) != 2 || policy.Config.Adaptive == nil || policy.Config.Adaptive.MinSamples != 5 ||
+		policy.Config.Adaptive.ExploreEvery != 9 || policy.Config.Adaptive.DefaultOutputTokens != 512 {
+		t.Fatalf("SQLite unified policy = %+v", policy)
+	}
+	raw, err := json.Marshal(policy)
+	if err != nil || !strings.Contains(string(raw), `"mode":"adaptive"`) || !strings.Contains(string(raw), `"config":`) ||
+		strings.Contains(string(raw), `"custom":`) || strings.Contains(string(raw), `"order":`) {
+		t.Fatalf("SQLite public policy JSON = %s, %v", raw, err)
+	}
+
+	target := testenv.Store(t)
+	result, err := Migrate(context.Background(), path, testenv.DSN(t))
+	if err != nil || result.PoliciesInserted != 1 {
+		t.Fatalf("migrate unified SQLite policy = %+v, %v", result, err)
+	}
+	stored, err := target.GetPolicy(context.Background(), policyID)
+	if err != nil || stored.Mode != domain.OrderAdaptive || stored.Config == nil || stored.Config.MaxAttempts != 4 ||
+		stored.Config.Adaptive == nil || stored.Config.Adaptive.ExploreEvery != 9 {
+		t.Fatalf("migrated SQLite policy = %+v, %v", stored, err)
 	}
 }
 
@@ -196,7 +232,7 @@ func TestMigrateAllFieldsSumsAndIdempotence(t *testing.T) {
 	}
 	policy, err := target.GetPolicy(ctx, policyID)
 	if err != nil || policy.Name != "public.model" || policy.Note != "note with unicode 世界" ||
-		policy.Mode != domain.StrategyFailover || policy.Custom != nil || policy.CreatedAt.Nanosecond() != 123456000 {
+		policy.Mode != domain.OrderFailover || policy.Config != nil || policy.CreatedAt.Nanosecond() != 123456000 {
 		t.Fatalf("policy migration = %+v, %v", policy, err)
 	}
 	first, err := target.GetUpstream(ctx, memberOne)
@@ -359,7 +395,7 @@ func TestMigrateConflictAndExtraTargetRollBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		extra, err := target.CreatePolicy(context.Background(), domain.PolicyInput{
-			Name: "new-production", Note: "do not overwrite", Enabled: false, Mode: domain.StrategyFailover,
+			Name: "new-production", Note: "do not overwrite", Enabled: false, Mode: domain.OrderFailover,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -384,10 +420,16 @@ func TestMigrateInvalidatesRouteCacheAfterCommit(t *testing.T) {
 	if err := backend.Set(ctx, cache.RoutesKey(), []byte("stale"), time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if err := backend.Set(ctx, store.RoutesCacheKey, []byte("stale-v4"), time.Minute); err != nil {
+	if err := backend.Set(ctx, store.RoutesCacheKey, []byte("stale-v5"), time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = backend.Del(context.Background(), store.RoutesCacheKey) })
+	if err := backend.Set(ctx, "msr:v4:routes", []byte("stale-v4"), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = backend.Del(context.Background(), store.RoutesCacheKey)
+		_ = backend.Del(context.Background(), "msr:v4:routes")
+	})
 	if _, err := Migrate(ctx, path, testenv.DSN(t), configured); err != nil {
 		t.Fatal(err)
 	}
@@ -395,6 +437,9 @@ func TestMigrateInvalidatesRouteCacheAfterCommit(t *testing.T) {
 		t.Fatalf("legacy route cache was not invalidated after commit: %q, %v", raw, err)
 	}
 	if raw, err := backend.Get(ctx, store.RoutesCacheKey); err == nil || len(raw) != 0 {
+		t.Fatalf("v5 route cache was not invalidated after commit: %q, %v", raw, err)
+	}
+	if raw, err := backend.Get(ctx, "msr:v4:routes"); err == nil || len(raw) != 0 {
 		t.Fatalf("v4 route cache was not invalidated after commit: %q, %v", raw, err)
 	}
 	if _, err := target.GetPolicy(ctx, policyID); err != nil {

@@ -19,14 +19,14 @@ Map<String, dynamic> _policyJson({
   bool enabled = true,
   String mode = 'round_robin',
   int upstreamCount = 2,
-  Map<String, dynamic>? custom,
+  Map<String, dynamic>? config,
 }) => {
   'id': id,
   'name': name,
   'note': note,
   'enabled': enabled,
   'mode': mode,
-  'custom': ?custom,
+  'config': ?config,
   'upstreams': const [],
   'upstream_count': upstreamCount,
   'downstream_count': 1,
@@ -225,10 +225,9 @@ void main() {
           id: 'p2',
           name: 'Backup pool',
           note: 'backup note',
-          mode: 'custom',
+          mode: 'failover',
           upstreamCount: 3,
-          custom: const {
-            'order': 'failover',
+          config: const {
             'max_attempts': 4,
             'retry_on': ['transport'],
           },
@@ -265,7 +264,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Backup pool'), findsWidgets);
-    expect(find.textContaining('模式 自定义'), findsOneWidget);
+    expect(find.textContaining('模式 故障转移'), findsOneWidget);
     expect(find.textContaining('3 个上游成员'), findsWidgets);
     expect(find.textContaining('最多 4 次尝试'), findsOneWidget);
     await tester.tap(find.text('创建'));
@@ -292,10 +291,20 @@ void main() {
   });
 
   testWidgets('公开模型名沿用原字符校验且非法输入不会发请求', (tester) async {
-    final server = _Server();
+    final server = _Server(
+      policies: [
+        _policyJson(
+          config: const {
+            'max_attempts': 0,
+            'retry_on': ['transport'],
+          },
+        ),
+      ],
+    );
     await _pump(tester, server);
     await tester.tap(find.byTooltip('编辑下游'));
     await tester.pumpAndSettle();
+    expect(find.textContaining('全部有效候选'), findsOneWidget);
     await _enter(tester, const Key('downstream-name-field'), 'not valid/name');
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();

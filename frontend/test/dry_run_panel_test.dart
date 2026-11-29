@@ -11,7 +11,7 @@ import 'test_support.dart';
 Map<String, dynamic> _selection({int offset = 8, bool diagnostics = false}) => {
   'policy_id': 'p1',
   'policy_name': 'Main pool',
-  'mode': 'custom',
+  'mode': 'round_robin',
   'effective_order': 'round_robin',
   'max_attempts': 3,
   'offset': offset,
@@ -109,7 +109,7 @@ void main() {
     expect(requests.single.url.path, '/admin/downstreams/d1/dry-run');
     expect(jsonDecode(requests.single.body), {'protocol': 'openai_responses'});
     expect(find.textContaining('策略 Main pool'), findsOneWidget);
-    expect(find.text('自定义'), findsOneWidget);
+    expect(find.text('轮询'), findsOneWidget);
     expect(find.textContaining('实际顺序'), findsOneWidget);
     expect(find.textContaining('尝试上限'), findsOneWidget);
     expect(find.textContaining('3 次'), findsOneWidget);
@@ -279,7 +279,7 @@ void main() {
     expect(find.textContaining('策略 Main pool'), findsOneWidget);
   });
 
-  testWidgets('零候选和空排除数组显示明确空状态，固定策略显示全部有效候选', (tester) async {
+  testWidgets('零候选和空排除数组显示明确空状态，零上限显示全部有效候选', (tester) async {
     final client = fakeClient(
       (_) async => http.Response(
         jsonEncode({
@@ -287,7 +287,7 @@ void main() {
           'policy_name': 'Empty pool',
           'mode': 'failover',
           'effective_order': 'failover',
-          'max_attempts': 2,
+          'max_attempts': 0,
           'offset': 0,
           'candidates': const [],
           'excluded': const [],

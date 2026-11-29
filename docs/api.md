@@ -45,7 +45,7 @@ Authorization: Bearer <gateway-key>
 
 body 必须为对应协议的原生 JSON，`model` 为 Downstream 名。Relay 只展开该下游唯一 Policy 的成员，先过滤策略、成员、Upstream 启停、协议不匹配、冷却与已尝试项，再按策略顺序执行；同一 Upstream 在一次请求中至多尝试一次。
 
-固定 `failover` 按成员 `position` 故障转移；固定 `round_robin` 通过 PostgreSQL 持久化游标轮换有效候选起点。`custom` 使用 `order` 选择顺序，以 `max_attempts` 限制整次客户端请求尝试数，并仅对 `retry_on` 中的 `transport`、401、403、408、429、5xx 条件切换。单请求内重试复用首次偏移。
+`failover` 按成员 `position` 故障转移；`round_robin` 通过 PostgreSQL 持久化游标轮换有效候选起点。`mode` 直接保存全部 11 种算法，`config` 统一携带 `max_attempts` 与 `retry_on`；0 表示全部有效候选，其他值限制整次客户端请求尝试数，并仅对 `retry_on` 中的 `transport`、401、403、408、429、5xx 条件切换。单请求内重试复用首次偏移。
 
 选中 Upstream 后，Relay 将 body 中的 `model` 改为 `native_model`，随后依次应用 `defaults`（递归补缺）、推理档映射、`overrides`（递归强制压盖）与 `strip`（按点路径最后删除）。其余请求字段保持原样。
 
@@ -182,9 +182,8 @@ GET 列表返回 `{"policies":[...]}`，每项包含 Policy 本体及 `upstream_
   "name":"fast-pool",
   "note":"主模型池",
   "enabled":true,
-  "mode":"custom",
-  "custom":{
-    "order":"round_robin",
+  "mode":"round_robin",
+  "config":{
     "max_attempts":3,
     "retry_on":["transport","status_429","status_5xx"]
   },
@@ -195,11 +194,11 @@ GET 列表返回 `{"policies":[...]}`，每项包含 Policy 本体及 `upstream_
 }
 ```
 
-`mode` 为 `failover`、`round_robin` 或 `custom`。固定模式不得携带 `custom`；自定义模式必须包含 `order/max_attempts/retry_on`。`max_attempts` 为 1–32；大于 1 时 `retry_on` 不得为空，条件必须去重且只能来自 `transport/status_401/status_403/status_408/status_429/status_5xx`。
+`mode` 直接取下列 11 种算法，不再包含 `custom` 这一层；`config` 可选且不含 order。`max_attempts` 为 0–32，0 表示全部有效候选；`config` 缺省时使用 0 和全部默认切换条件。`max_attempts=1` 可空 `retry_on`，0 或大于 1 时 `retry_on` 不得为空，条件必须去重且只能来自 `transport/status_401/status_403/status_408/status_429/status_5xx`。
 
-自定义 `order` 与选择依据：
+`mode` 与选择依据：
 
-| order | 实际行为 |
+| mode | 实际行为 |
 | --- | --- |
 | `failover` | 按成员位置稳定排序 |
 | `round_robin` | 用持久化游标轮换候选起点 |
@@ -213,7 +212,7 @@ GET 列表返回 `{"policies":[...]}`，每项包含 Policy 本体及 `upstream_
 | `session_affinity` | 有会话键时一致性哈希；无键时使用 `affinity.fallback` |
 | `rule_based` | 首条规则条件命中后按上游元数据过滤；默认未匹配即拒绝 |
 
-对应可选配置分别为 `adaptive`、`affinity`、`cost`、`rule`，只允许出现在同名 order 上，保存时校验数值、回退、规则条件、RE2 正则与敏感 header。权重范围为 1–10000，缺省为 1；非加权策略不读取权重。`least_inflight` 是当前进程视图，配额是本网关观测，成本输入 token 是 body 字节数估算，均不代表远端账单或余额。
+对应可选配置分别为 `adaptive`、`affinity`、`cost`、`rule`，只允许出现在同名 mode 上，保存时校验数值、回退、规则条件、RE2 正则与敏感 header。权重范围为 1–10000，缺省为 1；非加权策略不读取权重。`least_inflight` 是当前进程视图，配额是本网关观测，成本输入 token 是 body 字节数估算，均不代表远端账单或余额。启动迁移会把旧 `mode=custom` 转为旧 `custom.order`，保留原尝试、重试和高级配置；固定 failover/round_robin 不变，路由缓存升级为 `msr:v5:routes`。
 
 启用策略至少需要一个 Upstream；同一策略内 Upstream 不可重复。成员数组顺序生成 `position`，成员 `enabled` 只影响当前策略，不改变 Upstream 全局启停。目标不存在、成员重复或任一部分校验失败时整个事务回滚。
 
@@ -253,7 +252,7 @@ POST /admin/downstreams/{id}/dry-run
 {
   "policy_id":"policy-1",
   "policy_name":"fast-pool",
-  "mode":"custom",
+  "mode":"round_robin",
   "effective_order":"round_robin",
   "max_attempts":3,
   "offset":8,

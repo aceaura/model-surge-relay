@@ -304,18 +304,23 @@ class DownstreamsPageState extends State<DownstreamsPage> {
           stats: [
             BandStat('启用', enabled, tone: BandTone.success),
             BandStat('禁用', downstreams.length - enabled),
-            for (var index = 0; index < policyModes.length; index++)
-              BandStat(
-                policyModeLabel(policyModes[index]),
-                downstreams
-                    .where((item) => item.policyMode == policyModes[index])
-                    .length,
-                tone: switch (index) {
-                  0 => BandTone.primary,
-                  1 => BandTone.violet,
-                  _ => BandTone.warn,
-                },
-              ),
+            for (var index = 0; index < selectionOrders.length; index++)
+              if (downstreams.any(
+                (item) => item.policyMode == selectionOrders[index],
+              ))
+                BandStat(
+                  policyModeLabel(selectionOrders[index]),
+                  downstreams
+                      .where(
+                        (item) => item.policyMode == selectionOrders[index],
+                      )
+                      .length,
+                  tone: switch (index) {
+                    0 => BandTone.primary,
+                    1 => BandTone.violet,
+                    _ => BandTone.warn,
+                  },
+                ),
           ],
           searchHint: '搜索公开模型、策略或备注，空格分隔多关键字取交集',
           controller: _searchController,

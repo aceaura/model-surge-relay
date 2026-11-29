@@ -193,7 +193,7 @@ class PoliciesPageState extends State<PoliciesPage> {
     note: detail.note,
     enabled: detail.enabled,
     mode: detail.mode,
-    custom: detail.custom,
+    config: detail.config,
     upstreams: detail.upstreams,
     // 详情/PUT 响应不含列表统计；启停不改变成员或下游引用。
     upstreamCount: summary.upstreamCount,
@@ -337,18 +337,21 @@ class PoliciesPageState extends State<PoliciesPage> {
           stats: [
             BandStat('启用', enabled, tone: BandTone.success),
             BandStat('禁用', policies.length - enabled),
-            for (var index = 0; index < policyModes.length; index++)
-              BandStat(
-                policyModeLabel(policyModes[index]),
-                policies
-                    .where((policy) => policy.mode == policyModes[index])
-                    .length,
-                tone: switch (index) {
-                  0 => BandTone.primary,
-                  1 => BandTone.violet,
-                  _ => BandTone.warn,
-                },
-              ),
+            for (var index = 0; index < selectionOrders.length; index++)
+              if (policies.any(
+                (policy) => policy.mode == selectionOrders[index],
+              ))
+                BandStat(
+                  policyModeLabel(selectionOrders[index]),
+                  policies
+                      .where((policy) => policy.mode == selectionOrders[index])
+                      .length,
+                  tone: switch (index) {
+                    0 => BandTone.primary,
+                    1 => BandTone.violet,
+                    _ => BandTone.warn,
+                  },
+                ),
           ],
           searchHint: '搜索名称、备注或调度模式，空格分隔多关键字取交集',
           controller: _searchController,
@@ -442,12 +445,8 @@ class PoliciesPageState extends State<PoliciesPage> {
                       const SizedBox(width: 8),
                       StatusPill(
                         label: policyModeLabel(policy.mode),
-                        color: policy.mode == 'custom'
-                            ? t.violet
-                            : t.primaryInk,
-                        background: policy.mode == 'custom'
-                            ? t.violet.withValues(alpha: .10)
-                            : t.primarySoft,
+                        color: t.primaryInk,
+                        background: t.primarySoft,
                       ),
                     ],
                   ),

@@ -69,7 +69,7 @@ void main() {
     expect(jsonDecode(requests.single.body), {'enabled': false});
   });
 
-  test('Policy CRUD 使用聚合端点并一次提交 custom 与有序成员', () async {
+  test('Policy CRUD 使用聚合端点并一次提交 config 与有序成员', () async {
     final requests = <http.Request>[];
     final client = fakeClient((request) async {
       requests.add(request);
@@ -91,8 +91,7 @@ void main() {
     final policies = await client.listPolicies();
     expect(policies.single.upstreamCount, 2);
     expect(policies.single.downstreamCount, 1);
-    const custom = CustomStrategy(
-      order: 'round_robin',
+    const config = StrategyConfig(
       maxAttempts: 3,
       retryOn: ['transport', 'status_429', 'status_5xx'],
     );
@@ -100,8 +99,8 @@ void main() {
       PolicyDraft(
         name: 'pool',
         note: 'primary pool',
-        mode: 'custom',
-        custom: custom,
+        mode: 'round_robin',
+        config: config,
         upstreams: [
           PolicyUpstreamBinding(
             upstreamId: 'u2',
@@ -122,7 +121,6 @@ void main() {
         name: 'pool',
         note: 'primary pool',
         mode: 'failover',
-        custom: custom,
       ),
     );
     await client.deletePolicy('p1');
@@ -132,9 +130,8 @@ void main() {
       'name': 'pool',
       'note': 'primary pool',
       'enabled': true,
-      'mode': 'custom',
-      'custom': {
-        'order': 'round_robin',
+      'mode': 'round_robin',
+      'config': {
         'max_attempts': 3,
         'retry_on': ['transport', 'status_429', 'status_5xx'],
       },
@@ -147,6 +144,10 @@ void main() {
     expect(requests[3].url.path, '/admin/policies/p1');
     final update = jsonDecode(requests[3].body) as Map<String, dynamic>;
     expect(update.containsKey('custom'), isFalse);
+    expect(update['config'], {
+      'max_attempts': 0,
+      'retry_on': retryConditions,
+    });
     expect(update['upstreams'], isEmpty);
     expect(requests[4].method, 'DELETE');
     expect(
@@ -164,7 +165,7 @@ void main() {
           jsonEncode({
             'policy_id': 'p1',
             'policy_name': 'pool',
-            'mode': 'custom',
+            'mode': 'round_robin',
             'effective_order': 'round_robin',
             'max_attempts': 3,
             'offset': 8,
@@ -257,7 +258,7 @@ void main() {
     });
     expect(selection.policyId, 'p1');
     expect(selection.policyName, 'pool');
-    expect(selection.mode, 'custom');
+    expect(selection.mode, 'round_robin');
     expect(selection.effectiveOrder, 'round_robin');
     expect(selection.maxAttempts, 3);
     expect(selection.offset, 8);
@@ -336,7 +337,7 @@ void main() {
           'error': {
             'code': 'invalid_request',
             'message': 'retry conditions required',
-            'field': 'custom.retry_on',
+            'field': 'config.retry_on',
             'retryable': true,
           },
         }),
@@ -347,13 +348,13 @@ void main() {
       invalid.createPolicy(
         const PolicyDraft(
           name: 'pool',
-          mode: 'custom',
-          custom: CustomStrategy(maxAttempts: 2, retryOn: []),
+          mode: 'failover',
+          config: StrategyConfig(maxAttempts: 2, retryOn: []),
         ),
       ),
       throwsA(
         isA<ValidationException>()
-            .having((error) => error.field, 'field', 'custom.retry_on')
+            .having((error) => error.field, 'field', 'config.retry_on')
             .having((error) => error.retryable, 'retryable', isTrue),
       ),
     );

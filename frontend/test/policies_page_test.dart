@@ -42,7 +42,7 @@ Map<String, dynamic> _policyJson({
   String note = '',
   bool enabled = true,
   String mode = 'failover',
-  Map<String, dynamic>? custom,
+  Map<String, dynamic>? config,
   int downstreamCount = 0,
 }) => {
   'id': id,
@@ -50,7 +50,7 @@ Map<String, dynamic> _policyJson({
   'note': note,
   'enabled': enabled,
   'mode': mode,
-  'custom': ?custom,
+  'config': ?config,
   'upstreams': [
     for (var index = 0; index < upstreamIds.length; index++)
       _bindingJson(
@@ -123,7 +123,7 @@ class _Server {
       note: write['note'] as String? ?? '',
       enabled: write['enabled'] as bool,
       mode: write['mode'] as String,
-      custom: (write['custom'] as Map?)?.cast<String, dynamic>(),
+      config: (write['config'] as Map?)?.cast<String, dynamic>(),
       upstreams: upstreams,
       upstreamIds: upstreamIds,
       disabledMembers: {
@@ -275,11 +275,10 @@ class _Server {
       .length;
 }
 
-Map<String, dynamic> _custom({
-  String order = 'round_robin',
+Map<String, dynamic> _config({
   int maxAttempts = 4,
   List<String> retryOn = const ['transport', 'status_429', 'status_5xx'],
-}) => {'order': order, 'max_attempts': maxAttempts, 'retry_on': retryOn};
+}) => {'max_attempts': maxAttempts, 'retry_on': retryOn};
 
 Future<void> _pump(
   WidgetTester tester,
@@ -306,7 +305,8 @@ Future<void> _enter(WidgetTester tester, Finder finder, String value) async {
 }
 
 Future<void> _tap(WidgetTester tester, Finder finder) async {
-  await tester.ensureVisible(finder);
+  await Scrollable.ensureVisible(tester.element(finder), alignment: 0.5);
+  await tester.pump();
   await tester.tap(finder);
   await tester.pump();
 }
@@ -362,8 +362,8 @@ void main() {
         _policyJson(
           id: 'p3',
           name: 'Adaptive',
-          mode: 'custom',
-          custom: _custom(),
+          mode: 'adaptive',
+          config: _config(),
           upstreams: upstreams,
         ),
       ],
@@ -377,7 +377,10 @@ void main() {
     expect(find.text('已配置 3 个策略'), findsOneWidget);
     expect(find.text('故障转移'), findsOneWidget);
     expect(find.text('轮询'), findsOneWidget);
-    expect(find.text('自定义'), findsOneWidget);
+    expect(find.text('自适应'), findsOneWidget);
+    expect(find.text('自定义'), findsNothing);
+    expect(find.text('自适应: 1'), findsOneWidget);
+    expect(find.text('随机: 0'), findsNothing);
     expect(find.text('上游成员 2 个 · 下游引用 2 个'), findsOneWidget);
     expect(
       tester.getSize(find.byKey(const Key('policy-p1'))).height,
@@ -442,6 +445,7 @@ void main() {
       'note': 'ordered note',
       'enabled': true,
       'mode': 'failover',
+      'config': {'max_attempts': 0, 'retry_on': retryConditions},
       'upstreams': [
         {'upstream_id': 'u2', 'enabled': true, 'weight': 1},
         {'upstream_id': 'u1', 'enabled': false, 'weight': 1},
@@ -450,21 +454,20 @@ void main() {
     expect(find.text('Ordered pool'), findsOneWidget);
   });
 
-  testWidgets('custom 下拉完整展示十一种 order 与中文标签', (tester) async {
+  testWidgets('唯一调度模式下拉完整展示十一种 mode 与中文标签', (tester) async {
     final server = _Server(policies: const []);
     await _pump(tester, server);
     await _openCreate(tester);
-    await _selectDropdown(tester, const Key('policy-mode-field'), '自定义');
     final dropdown = tester.widget<StyledDropdown>(
       find.descendant(
-        of: find.byKey(const Key('policy-custom-order-field')),
+        of: find.byKey(const Key('policy-mode-field')),
         matching: find.byType(StyledDropdown),
       ),
     );
     expect(dropdown.options, selectionOrders);
-    await _tap(tester, find.byKey(const Key('policy-custom-order-field')));
+    await _tap(tester, find.byKey(const Key('policy-mode-field')));
     for (final order in selectionOrders) {
-      expect(find.text(selectionOrderLabel(order)), findsWidgets);
+      expect(find.text(policyModeLabel(order)), findsWidgets);
     }
   });
 
@@ -474,10 +477,9 @@ void main() {
     await _openCreate(tester);
     await _enter(tester, find.byKey(const Key('policy-name-field')), 'Weighted');
     await _selectOption(tester, 'u1');
-    await _selectDropdown(tester, const Key('policy-mode-field'), '自定义');
     await _selectDropdown(
       tester,
-      const Key('policy-custom-order-field'),
+      const Key('policy-mode-field'),
       '加权随机',
     );
     final weight = find.byKey(const Key('policy-member-weight-u1'));
@@ -489,26 +491,26 @@ void main() {
     await _enter(tester, weight, '250');
     await _selectDropdown(
       tester,
-      const Key('policy-custom-order-field'),
+      const Key('policy-mode-field'),
       '加权轮询',
     );
     expect(weight, findsOneWidget);
-    await _selectDropdown(tester, const Key('policy-custom-order-field'), '轮询');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '轮询');
     expect(weight, findsNothing);
     await _save(tester);
-    expect(server.writeBody()['custom']['order'], 'round_robin');
+    expect(server.writeBody()['mode'], 'round_robin');
+    expect(server.writeBody()['config'].containsKey('order'), isFalse);
     expect(server.writeBody()['upstreams'], [
       {'upstream_id': 'u1', 'enabled': true, 'weight': 250},
     ]);
   });
 
-  testWidgets('四个高级 JSON 按 order 显示、校验并在切换后保留且只提交当前配置', (tester) async {
+  testWidgets('四个高级 JSON 按 mode 显示、校验并在切换后保留且只提交当前配置', (tester) async {
     final server = _Server(policies: const []);
     await _pump(tester, server);
     await _openCreate(tester);
     await _enter(tester, find.byKey(const Key('policy-name-field')), 'Advanced');
     await _selectOption(tester, 'u1');
-    await _selectDropdown(tester, const Key('policy-mode-field'), '自定义');
     const advanced = <String, String>{
       '自适应': 'adaptive',
       '会话亲和': 'affinity',
@@ -518,20 +520,20 @@ void main() {
     for (final entry in advanced.entries) {
       await _selectDropdown(
         tester,
-        const Key('policy-custom-order-field'),
+        const Key('policy-mode-field'),
         entry.key,
       );
       for (final name in advanced.values) {
         expect(
-          find.byKey(Key('policy-custom-$name-field')),
+          find.byKey(Key('policy-$name-field')),
           name == entry.value ? findsOneWidget : findsNothing,
         );
       }
     }
-    await _selectDropdown(tester, const Key('policy-custom-order-field'), '自适应');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '自适应');
     await _enter(
       tester,
-      _jsonInput(const Key('policy-custom-adaptive-field')),
+      _jsonInput(const Key('policy-adaptive-field')),
       '[1,2]',
     );
     expect(find.textContaining('必须是 JSON 对象'), findsOneWidget);
@@ -539,45 +541,45 @@ void main() {
     expect(server.writes, isEmpty);
     await _enter(
       tester,
-      _jsonInput(const Key('policy-custom-adaptive-field')),
+      _jsonInput(const Key('policy-adaptive-field')),
       '{"min_samples":5}',
     );
-    await _selectDropdown(tester, const Key('policy-custom-order-field'), '成本优先');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '成本优先');
     await _enter(
       tester,
-      _jsonInput(const Key('policy-custom-cost-field')),
+      _jsonInput(const Key('policy-cost-field')),
       '{"currency":"USD","default_output_tokens":512}',
     );
-    await _selectDropdown(tester, const Key('policy-custom-order-field'), '会话亲和');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '会话亲和');
     await _enter(
       tester,
-      _jsonInput(const Key('policy-custom-affinity-field')),
+      _jsonInput(const Key('policy-affinity-field')),
       '{"headers":["x-session"]}',
     );
-    await _selectDropdown(tester, const Key('policy-custom-order-field'), '规则路由');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '规则路由');
     const ruleJson =
         '{"rules":[{"name":"cn","when":[{"source":"header","key":"x-region","op":"eq","value":"cn"}],"where":{"regions":["cn"],"compliance":[],"capabilities":["tools"],"tags":{}}}],"unmatched":"all","fallback_order":"failover"}';
     await _enter(
       tester,
-      _jsonInput(const Key('policy-custom-rule-field')),
+      _jsonInput(const Key('policy-rule-field')),
       ruleJson,
     );
-    await _selectDropdown(tester, const Key('policy-custom-order-field'), '自适应');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '自适应');
     expect(
       tester.widget<TextField>(
-        _jsonInput(const Key('policy-custom-adaptive-field')),
+        _jsonInput(const Key('policy-adaptive-field')),
       ).controller!.text,
       '{"min_samples":5}',
     );
-    await _selectDropdown(tester, const Key('policy-custom-order-field'), '规则路由');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '规则路由');
     await _save(tester);
-    final custom = server.writeBody()['custom'];
-    expect(custom['order'], 'rule_based');
-    expect(custom['rule']['rules'].single['name'], 'cn');
-    expect(custom['rule']['fallback_order'], 'failover');
-    expect(custom.containsKey('adaptive'), isFalse);
-    expect(custom.containsKey('affinity'), isFalse);
-    expect(custom.containsKey('cost'), isFalse);
+    expect(server.writeBody()['mode'], 'rule_based');
+    final config = server.writeBody()['config'];
+    expect(config['rule']['rules'].single['name'], 'cn');
+    expect(config['rule']['fallback_order'], 'failover');
+    expect(config.containsKey('adaptive'), isFalse);
+    expect(config.containsKey('affinity'), isFalse);
+    expect(config.containsKey('cost'), isFalse);
   });
 
   testWidgets('高级配置保存失败保留并在成功后拷贝，成员 weight 不丢失', (tester) async {
@@ -588,9 +590,9 @@ void main() {
         _policyJson(
           id: 'p1',
           name: 'Adaptive source',
-          mode: 'custom',
-          custom: {
-            ..._custom(order: 'adaptive'),
+          mode: 'adaptive',
+          config: {
+            ..._config(),
             'adaptive': {'min_samples': 5},
           },
           upstreams: upstreams,
@@ -603,7 +605,7 @@ void main() {
     await tester.tap(find.byTooltip('编辑策略'));
     await tester.pumpAndSettle();
     final adaptiveInput = _jsonInput(
-      const Key('policy-custom-adaptive-field'),
+      const Key('policy-adaptive-field'),
     );
     expect(
       tester.widget<TextField>(adaptiveInput).controller!.text,
@@ -618,7 +620,7 @@ void main() {
     );
     server.failWrites = false;
     await _save(tester, '保存');
-    expect(server.writeBody()['custom']['adaptive'], {
+    expect(server.writeBody()['config']['adaptive'], {
       'min_samples': 9,
       'explore_every': 16,
       'default_output_tokens': 1024,
@@ -632,7 +634,7 @@ void main() {
     );
     await _selectDropdown(
       tester,
-      const Key('policy-custom-order-field'),
+      const Key('policy-mode-field'),
       '加权随机',
     );
     expect(
@@ -646,58 +648,82 @@ void main() {
     );
   });
 
-  testWidgets('custom 条件字段执行客户端边界校验，并提交去重后的有序 retry_on', (tester) async {
+  testWidgets('所有模式共享 0/1/N 尝试边界与有序 retry_on 校验', (tester) async {
     final server = _Server(policies: const []);
     await _pump(tester, server);
     await _openCreate(tester);
     await _enter(
       tester,
       find.byKey(const Key('policy-name-field')),
-      'Custom pool',
+      'Retry pool',
     );
     await _selectOption(tester, 'u1');
-    await _selectDropdown(tester, const Key('policy-mode-field'), '自定义');
 
-    expect(find.byKey(const Key('policy-custom-order-field')), findsOneWidget);
-    expect(
-      find.byKey(const Key('policy-custom-max-attempts-field')),
-      findsOneWidget,
-    );
-    await _enter(
-      tester,
-      find.byKey(const Key('policy-custom-max-attempts-field')),
-      '0',
-    );
+    final attemptsField = find.byKey(const Key('policy-max-attempts-field'));
+    expect(find.byKey(const Key('policy-mode-field')), findsOneWidget);
+    expect(attemptsField, findsOneWidget);
+    expect(tester.widget<TextFormField>(attemptsField).controller!.text, '0');
+    for (final condition in retryConditions) {
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.byKey(Key('policy-retry-$condition')),
+            )
+            .value,
+        isTrue,
+      );
+    }
+
+    await _enter(tester, attemptsField, '-1');
     await _save(tester);
-    expect(find.text('尝试次数必须是 1 至 32 的整数'), findsOneWidget);
+    expect(find.text('尝试次数必须是 0 至 32 的整数'), findsOneWidget);
+    await _enter(tester, attemptsField, '33');
+    await _save(tester);
+    expect(find.text('尝试次数必须是 0 至 32 的整数'), findsOneWidget);
     expect(server.writes, isEmpty);
 
-    await _enter(
-      tester,
-      find.byKey(const Key('policy-custom-max-attempts-field')),
-      '2',
-    );
+    await _enter(tester, attemptsField, '0');
     for (final condition in retryConditions) {
       await _tap(tester, find.byKey(Key('policy-retry-$condition')));
     }
     await _save(tester);
-    expect(find.text('多次尝试至少需要选择一个切换条件'), findsOneWidget);
+    expect(find.text('全部候选或多次尝试至少需要选择一个切换条件'), findsOneWidget);
+    await _enter(tester, attemptsField, '2');
+    await _save(tester);
+    expect(find.text('全部候选或多次尝试至少需要选择一个切换条件'), findsOneWidget);
     expect(server.writes, isEmpty);
 
     await _tap(tester, find.byKey(const Key('policy-retry-status_5xx')));
     await _tap(tester, find.byKey(const Key('policy-retry-status_429')));
-    await _selectDropdown(tester, const Key('policy-custom-order-field'), '轮询');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '轮询');
     await _save(tester);
-
     expect(server.writes, hasLength(1));
-    expect(server.writeBody()['custom'], {
-      'order': 'round_robin',
+    expect(server.writeBody()['mode'], 'round_robin');
+    expect(server.writeBody()['config'], {
       'max_attempts': 2,
       'retry_on': ['status_429', 'status_5xx'],
     });
+
+    await _openCreate(tester);
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-name-field')),
+      'Single attempt',
+    );
+    await _selectOption(tester, 'u1');
+    await _enter(tester, attemptsField, '1');
+    for (final condition in retryConditions) {
+      await _tap(tester, find.byKey(Key('policy-retry-$condition')));
+    }
+    await _save(tester);
+    expect(server.writes, hasLength(2));
+    expect(server.writeBody()['config'], {
+      'max_attempts': 1,
+      'retry_on': <String>[],
+    });
   });
 
-  testWidgets('启用策略空成员会被拦截，固定模式不发送保留的 custom 草稿', (tester) async {
+  testWidgets('启用策略空成员会被拦截，所有模式都提交完整 config', (tester) async {
     final server = _Server(policies: const []);
     await _pump(tester, server);
     await _openCreate(tester);
@@ -711,19 +737,22 @@ void main() {
     expect(server.writes, isEmpty);
 
     await _selectOption(tester, 'u1');
-    await _selectDropdown(tester, const Key('policy-mode-field'), '自定义');
     await _enter(
       tester,
-      find.byKey(const Key('policy-custom-max-attempts-field')),
+      find.byKey(const Key('policy-max-attempts-field')),
       '8',
     );
     await _selectDropdown(tester, const Key('policy-mode-field'), '故障转移');
-    expect(find.byKey(const Key('policy-custom-order-field')), findsNothing);
+    expect(find.byKey(const Key('policy-mode-field')), findsOneWidget);
     await _save(tester);
     expect(server.writeBody().containsKey('custom'), isFalse);
+    expect(server.writeBody()['config'], {
+      'max_attempts': 8,
+      'retry_on': retryConditions,
+    });
   });
 
-  testWidgets('保存失败保留名称、成员顺序启停与 custom 草稿，active 刷新不清脏表单', (tester) async {
+  testWidgets('保存失败保留名称、成员顺序启停与 config 草稿，active 刷新不清脏表单', (tester) async {
     final registry = DraftGuardRegistry();
     final upstreams = [
       upstreamJson(id: 'u1', name: 'Alpha'),
@@ -735,8 +764,8 @@ void main() {
         _policyJson(
           id: 'p1',
           name: 'Original',
-          mode: 'custom',
-          custom: _custom(),
+          mode: 'round_robin',
+          config: _config(),
           upstreams: upstreams,
           upstreamIds: const ['u1', 'u2'],
         ),
@@ -769,7 +798,7 @@ void main() {
     await _tap(tester, find.byKey(const Key('policy-member-toggle-u1')));
     await _enter(
       tester,
-      find.byKey(const Key('policy-custom-max-attempts-field')),
+      find.byKey(const Key('policy-max-attempts-field')),
       '7',
     );
     await _save(tester, '保存');
@@ -806,8 +835,7 @@ void main() {
     await _save(tester, '保存');
     expect(server.writes, hasLength(2));
     expect(server.writeBody()['name'], 'Dirty draft');
-    expect(server.writeBody()['custom'], {
-      'order': 'round_robin',
+    expect(server.writeBody()['config'], {
       'max_attempts': 7,
       'retry_on': ['transport', 'status_429', 'status_5xx'],
     });
@@ -877,8 +905,8 @@ void main() {
         _policyJson(
           id: 'p1',
           name: 'Referenced',
-          mode: 'custom',
-          custom: _custom(),
+          mode: 'round_robin',
+          config: _config(),
           downstreamCount: 2,
           upstreams: upstreams,
           upstreamIds: const ['u1', 'u2'],
@@ -892,8 +920,8 @@ void main() {
 
     expect(server.writes.single.method, 'PUT');
     expect(server.writeBody()['enabled'], isFalse);
-    expect(server.writeBody()['mode'], 'custom');
-    expect(server.writeBody()['custom'], _custom());
+    expect(server.writeBody()['mode'], 'round_robin');
+    expect(server.writeBody()['config'], _config());
     expect(server.writeBody()['upstreams'], [
       {'upstream_id': 'u1', 'enabled': true, 'weight': 1},
       {'upstream_id': 'u2', 'enabled': false, 'weight': 1},
@@ -927,8 +955,8 @@ void main() {
           name: 'Source',
           note: 'copy me',
           enabled: false,
-          mode: 'custom',
-          custom: _custom(),
+          mode: 'round_robin',
+          config: _config(),
           upstreams: upstreams,
           upstreamIds: const ['u1'],
         ),
@@ -953,6 +981,8 @@ void main() {
     expect(server.writes.single.method, 'POST');
     expect(server.writeBody()['name'], 'Source-copy');
     expect(server.writeBody()['enabled'], isFalse);
+    expect(server.writeBody()['mode'], 'round_robin');
+    expect(server.writeBody()['config'], _config());
     expect(server.writeBody().containsKey('id'), isFalse);
     expect(server.writeBody()['upstreams'], [
       {'upstream_id': 'u1', 'enabled': true, 'weight': 1},
@@ -994,7 +1024,7 @@ void main() {
     expect(find.byKey(const Key('policy-p1')), findsOneWidget);
   });
 
-  testWidgets('最小窗口下目录、custom 字段、成员按钮与提交动作均可访问且无溢出', (tester) async {
+  testWidgets('最小窗口下目录、调度配置、成员按钮与提交动作均可访问且无溢出', (tester) async {
     tester.view.physicalSize = const Size(900, 600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -1016,16 +1046,15 @@ void main() {
     );
     await _selectOption(tester, 'u1');
     await _selectOption(tester, 'u2');
-    await _selectDropdown(tester, const Key('policy-mode-field'), '自定义');
     await _selectDropdown(
       tester,
-      const Key('policy-custom-order-field'),
+      const Key('policy-mode-field'),
       '加权随机',
     );
     expect(find.byKey(const Key('policy-member-weight-u1')), findsOneWidget);
-    await _selectDropdown(tester, const Key('policy-custom-order-field'), '自适应');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '自适应');
     await tester.ensureVisible(
-      find.byKey(const Key('policy-custom-adaptive-field')),
+      find.byKey(const Key('policy-adaptive-field')),
     );
     await _tap(tester, find.byKey(const Key('policy-member-up-u2')));
     await tester.ensureVisible(find.text('创建'));

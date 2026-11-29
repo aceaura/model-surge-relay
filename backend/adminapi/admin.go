@@ -238,9 +238,9 @@ type downstreamBody struct {
 }
 
 type downstreamPolicySummary struct {
-	Name          string              `json:"name"`
-	Mode          domain.StrategyMode `json:"mode"`
-	UpstreamCount int                 `json:"upstream_count"`
+	Name          string                `json:"name"`
+	Mode          domain.SelectionOrder `json:"mode"`
+	UpstreamCount int                   `json:"upstream_count"`
 }
 
 type downstreamRead struct {
@@ -386,8 +386,8 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 	}
 	policy := route.Policy.Policy
 	var affinity *selection.AffinityConfig
-	if policy.Custom != nil {
-		affinity = policy.Custom.Affinity
+	if policy.Config != nil {
+		affinity = policy.Config.Affinity
 	}
 	facts := gateway.BuildRequestFacts(raw, input.Protocol, stream, headers, affinity)
 	states, err := s.Runtime.States(r.Context())
@@ -444,14 +444,14 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 			PolicyID: item.PolicyID, PolicyName: item.PolicyName,
 		})
 	}
-	maxAttempts := effective.MaxAttempts
+	maxAttempts := effective.Config.MaxAttempts
 	if maxAttempts == 0 {
 		maxAttempts = len(candidates)
 	}
 	excluded := append([]router.Excluded{}, selected.Excluded...)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"policy_id": policy.ID, "policy_name": policy.Name, "mode": policy.Mode,
-		"effective_order": effective.Order, "max_attempts": maxAttempts,
+		"effective_order": effective.Mode, "max_attempts": maxAttempts,
 		"offset": options.Offset, "seed": input.Seed,
 		"matched_rule": selected.MatchedRule, "session_key_found": selected.SessionKeyFound,
 		"candidates": candidates, "excluded": excluded,

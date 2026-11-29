@@ -144,8 +144,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, adapter protocol.
 
 	policy := route.Policy.Policy
 	var affinity *selection.AffinityConfig
-	if policy.Custom != nil {
-		affinity = policy.Custom.Affinity
+	if policy.Config != nil {
+		affinity = policy.Config.Affinity
 	}
 	facts := BuildRequestFacts(raw, adapter.Protocol(), stream, r.Header, affinity)
 	seed, err := newRequestSeed()
@@ -271,7 +271,7 @@ func windowTokens(usage domain.Usage) int64 {
 
 func retryPolicyFor(policy domain.Policy) proxy.RetryPolicy {
 	retry := proxy.RetryPolicy{Statuses: make(map[int]bool)}
-	for _, condition := range policy.EffectiveStrategy().RetryOn {
+	for _, condition := range policy.EffectiveStrategy().Config.RetryOn {
 		switch condition {
 		case domain.RetryTransport:
 			retry.Transport = true
@@ -291,7 +291,7 @@ func retryPolicyFor(policy domain.Policy) proxy.RetryPolicy {
 }
 
 func maxAttemptsFor(policy domain.Policy) int {
-	return policy.EffectiveStrategy().MaxAttempts
+	return policy.EffectiveStrategy().Config.MaxAttempts
 }
 
 func (s *Server) writeStoreError(w http.ResponseWriter, adapter protocol.Adapter, entry *LogEntry, err error) {

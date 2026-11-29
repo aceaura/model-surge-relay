@@ -10,13 +10,6 @@ import '../ui/form_page.dart';
 import '../ui/json_field.dart';
 import '../ui/styled_dropdown.dart';
 
-String policyModeLabel(String mode) => switch (mode) {
-  'failover' => '故障转移',
-  'round_robin' => '轮询',
-  'custom' => '自定义',
-  _ => mode,
-};
-
 String retryConditionLabel(String condition) => switch (condition) {
   'transport' => '传输错误',
   'status_401' => 'HTTP 401',
@@ -71,29 +64,26 @@ class _PolicyFormState extends State<PolicyForm> {
     text: _source?.note ?? '',
   );
   late final TextEditingController _maxAttempts = TextEditingController(
-    text: '${_source?.custom?.maxAttempts ?? 3}',
+    text: '${_source?.config?.maxAttempts ?? 0}',
   );
   late final TextEditingController _adaptive = TextEditingController(
-    text: prettyJson(_source?.custom?.adaptive?.toJson()),
+    text: prettyJson(_source?.config?.adaptive?.toJson()),
   );
   late final TextEditingController _affinity = TextEditingController(
-    text: prettyJson(_source?.custom?.affinity?.toJson()),
+    text: prettyJson(_source?.config?.affinity?.toJson()),
   );
   late final TextEditingController _cost = TextEditingController(
-    text: prettyJson(_source?.custom?.cost?.toJson()),
+    text: prettyJson(_source?.config?.cost?.toJson()),
   );
   late final TextEditingController _rule = TextEditingController(
-    text: prettyJson(_source?.custom?.rule?.toJson()),
+    text: prettyJson(_source?.config?.rule?.toJson()),
   );
   final _memberSearch = TextEditingController();
 
   late final bool _enabled = _source?.enabled ?? true;
   late String _mode = _source?.mode ?? 'failover';
-  late String _customOrder = selectionOrders.contains(_source?.custom?.order)
-      ? _source!.custom!.order
-      : 'failover';
   late final Set<String> _retryOn = {
-    ...(_source?.custom?.retryOn ?? retryConditions),
+    ...(_source?.config?.retryOn ?? retryConditions),
   };
   late final List<PolicyUpstreamBinding> _bindings = _initialBindings();
   final _weightControllers = <String, TextEditingController>{};
@@ -110,11 +100,12 @@ class _PolicyFormState extends State<PolicyForm> {
   bool _dirty = false;
   bool _busy = false;
 
-  bool get _weighted =>
-      _mode == 'custom' &&
-      const {'weighted_random', 'weighted_round_robin'}.contains(_customOrder);
+  bool get _weighted => const {
+    'weighted_random',
+    'weighted_round_robin',
+  }.contains(_mode);
 
-  String? get _advancedName => switch (_customOrder) {
+  String? get _advancedName => switch (_mode) {
     'adaptive' => 'adaptive',
     'session_affinity' => 'affinity',
     'cost_first' => 'cost',
@@ -123,9 +114,7 @@ class _PolicyFormState extends State<PolicyForm> {
   };
 
   bool get _currentAdvancedValid =>
-      _mode != 'custom' ||
-      _advancedName == null ||
-      _advancedValid[_advancedName] == true;
+      _advancedName == null || _advancedValid[_advancedName] == true;
 
   String get _initialName =>
       widget.editing?.name ??
@@ -191,7 +180,7 @@ class _PolicyFormState extends State<PolicyForm> {
   }
 
   bool _sameRetryConditions() {
-    final initial = (_source?.custom?.retryOn ?? retryConditions).toSet();
+    final initial = (_source?.config?.retryOn ?? retryConditions).toSet();
     return initial.length == _retryOn.length && initial.containsAll(_retryOn);
   }
 
@@ -214,12 +203,11 @@ class _PolicyFormState extends State<PolicyForm> {
       _name.text.trim() != _initialName ||
       _note.text.trim() != (_source?.note ?? '') ||
       _mode != (_source?.mode ?? 'failover') ||
-      _customOrder != (_source?.custom?.order ?? 'failover') ||
-      _maxAttempts.text != '${_source?.custom?.maxAttempts ?? 3}' ||
-      _adaptive.text != prettyJson(_source?.custom?.adaptive?.toJson()) ||
-      _affinity.text != prettyJson(_source?.custom?.affinity?.toJson()) ||
-      _cost.text != prettyJson(_source?.custom?.cost?.toJson()) ||
-      _rule.text != prettyJson(_source?.custom?.rule?.toJson()) ||
+      _maxAttempts.text != '${_source?.config?.maxAttempts ?? 0}' ||
+      _adaptive.text != prettyJson(_source?.config?.adaptive?.toJson()) ||
+      _affinity.text != prettyJson(_source?.config?.affinity?.toJson()) ||
+      _cost.text != prettyJson(_source?.config?.cost?.toJson()) ||
+      _rule.text != prettyJson(_source?.config?.rule?.toJson()) ||
       !_sameRetryConditions() ||
       !_sameBindings();
 
@@ -246,8 +234,8 @@ class _PolicyFormState extends State<PolicyForm> {
 
   String? _validateMaxAttempts(String? value) {
     final attempts = int.tryParse((value ?? '').trim());
-    if (attempts == null || attempts < 1 || attempts > 32) {
-      return '尝试次数必须是 1 至 32 的整数';
+    if (attempts == null || attempts < 0 || attempts > 32) {
+      return '尝试次数必须是 0 至 32 的整数';
     }
     return null;
   }
@@ -271,11 +259,9 @@ class _PolicyFormState extends State<PolicyForm> {
     final upstreamsError = _enabled && _bindings.isEmpty
         ? '启用策略至少需要一个上游成员'
         : null;
-    final retryError =
-        _mode == 'custom' &&
-            (int.tryParse(_maxAttempts.text.trim()) ?? 0) > 1 &&
-            _retryOn.isEmpty
-        ? '多次尝试至少需要选择一个切换条件'
+    final attempts = int.parse(_maxAttempts.text.trim());
+    final retryError = attempts != 1 && _retryOn.isEmpty
+        ? '全部候选或多次尝试至少需要选择一个切换条件'
         : null;
     if (upstreamsError != null || retryError != null) {
       setState(() {
@@ -293,7 +279,7 @@ class _PolicyFormState extends State<PolicyForm> {
 
     if (!_currentAdvancedValid) return;
     Map<String, dynamic>? advancedJson;
-    if (_mode == 'custom' && _advancedName != null) {
+    if (_advancedName != null) {
       final controller = switch (_advancedName!) {
         'adaptive' => _adaptive,
         'affinity' => _affinity,
@@ -313,29 +299,25 @@ class _PolicyFormState extends State<PolicyForm> {
       note: _note.text.trim(),
       enabled: _enabled,
       mode: _mode,
-      custom: _mode == 'custom'
-          ? CustomStrategy(
-              order: _customOrder,
-              maxAttempts: int.parse(_maxAttempts.text.trim()),
-              retryOn: [
-                for (final condition in retryConditions)
-                  if (_retryOn.contains(condition)) condition,
-              ],
-              adaptive: _customOrder == 'adaptive' && advancedJson != null
-                  ? AdaptiveConfig.fromJson(advancedJson)
-                  : null,
-              affinity:
-                  _customOrder == 'session_affinity' && advancedJson != null
-                  ? AffinityConfig.fromJson(advancedJson)
-                  : null,
-              cost: _customOrder == 'cost_first' && advancedJson != null
-                  ? CostConfig.fromJson(advancedJson)
-                  : null,
-              rule: _customOrder == 'rule_based' && advancedJson != null
-                  ? RuleConfig.fromJson(advancedJson)
-                  : null,
-            )
-          : null,
+      config: StrategyConfig(
+        maxAttempts: attempts,
+        retryOn: [
+          for (final condition in retryConditions)
+            if (_retryOn.contains(condition)) condition,
+        ],
+        adaptive: _mode == 'adaptive' && advancedJson != null
+            ? AdaptiveConfig.fromJson(advancedJson)
+            : null,
+        affinity: _mode == 'session_affinity' && advancedJson != null
+            ? AffinityConfig.fromJson(advancedJson)
+            : null,
+        cost: _mode == 'cost_first' && advancedJson != null
+            ? CostConfig.fromJson(advancedJson)
+            : null,
+        rule: _mode == 'rule_based' && advancedJson != null
+            ? RuleConfig.fromJson(advancedJson)
+            : null,
+      ),
       upstreams: [
         for (final binding in _bindings)
           binding.copyWith(
@@ -358,7 +340,7 @@ class _PolicyFormState extends State<PolicyForm> {
       if (!mounted) return;
       widget.onDone(true);
     } catch (error) {
-      // 不重建表单、不回填旧服务端数据，控制器、顺序与 custom 草稿全部保留。
+      // 不重建表单、不回填旧服务端数据，控制器、顺序与 config 草稿全部保留。
       if (mounted) showError(context, error);
     } finally {
       if (mounted) _setBusy(false);
@@ -507,149 +489,129 @@ class _PolicyFormState extends State<PolicyForm> {
     key: const Key('policy-strategy-section'),
     icon: Icons.route_outlined,
     title: '调度策略',
-    subtitle: _mode == 'custom'
-        ? '自定义 · 顺序、尝试上限与切换条件'
-        : '${policyModeLabel(_mode)} · 使用默认切换条件与全部可用成员',
+    subtitle: '${policyModeLabel(_mode)} · 尝试上限与切换条件',
     initiallyExpanded: true,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        LabeledField(
-          label: '调度模式',
-          hint: switch (_mode) {
-            'failover' => '严格按成员顺序尝试，前一个失败后切换到下一个',
-            'round_robin' => '每个新客户端请求轮换起点，请求内重试不再次推进游标',
-            _ => '结构化组合顺序、全局尝试上限与允许切换的错误',
-          },
-          child: StyledDropdownFormField(
-            key: const Key('policy-mode-field'),
-            value: _mode,
-            options: policyModes,
-            labelOf: policyModeLabel,
-            enabled: !_busy,
-            decoration: const InputDecoration(border: OutlineInputBorder()),
-            onChanged: (value) {
-              if (value == null) return;
-              _mutate(() => _mode = value);
-            },
-          ),
-        ),
-        if (_mode == 'custom') ...[
-          const SizedBox(height: 20),
-          FormRow2(
-            LabeledField(
-              label: '成员顺序',
-              child: StyledDropdownFormField(
-                key: const Key('policy-custom-order-field'),
-                value: _customOrder,
-                options: selectionOrders,
-                labelOf: selectionOrderLabel,
-                enabled: !_busy,
-                decoration: const InputDecoration(border: OutlineInputBorder()),
-                onChanged: (value) {
-                  if (value == null) return;
-                  _mutate(() => _customOrder = value);
-                },
-              ),
-            ),
-            LabeledField(
-              label: '最大尝试次数',
-              hint: '整次客户端请求的全局限额（1–32）',
-              child: TextFormField(
-                key: const Key('policy-custom-max-attempts-field'),
-                controller: _maxAttempts,
-                enabled: !_busy,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(border: OutlineInputBorder()),
-                validator: _validateMaxAttempts,
-              ),
-            ),
-          ),
-          const SizedBox(height: 20),
+        FormRow2(
           LabeledField(
-            label: '允许切换的条件',
-            hint: '未命中的上游响应按原生状态与 body 返回，不再尝试其他成员',
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final width = constraints.maxWidth >= 520
-                    ? (constraints.maxWidth - 12) / 2
-                    : constraints.maxWidth;
-                return Wrap(
-                  spacing: 12,
-                  children: [
-                    for (final condition in retryConditions)
-                      SizedBox(
-                        width: width,
-                        child: CheckboxListTile(
-                          key: Key('policy-retry-$condition'),
-                          value: _retryOn.contains(condition),
-                          enabled: !_busy,
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          controlAffinity: ListTileControlAffinity.leading,
-                          title: Text(retryConditionLabel(condition)),
-                          subtitle: Text(condition),
-                          onChanged: (selected) {
-                            _mutate(() {
-                              if (selected ?? false) {
-                                _retryOn.add(condition);
-                              } else {
-                                _retryOn.remove(condition);
-                              }
-                              _retryError = null;
-                            });
-                          },
-                        ),
-                      ),
-                  ],
-                );
+            label: '调度模式',
+            hint: switch (_mode) {
+              'failover' => '严格按成员顺序尝试，前一个失败后切换到下一个',
+              'round_robin' => '每个新客户端请求轮换起点，请求内重试不再次推进游标',
+              _ => '选择候选排序算法；成员数组顺序仍作为稳定的编排顺序保存',
+            },
+            child: StyledDropdownFormField(
+              key: const Key('policy-mode-field'),
+              value: _mode,
+              options: selectionOrders,
+              labelOf: policyModeLabel,
+              enabled: !_busy,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+              onChanged: (value) {
+                if (value == null) return;
+                _mutate(() => _mode = value);
               },
             ),
           ),
-          if (_retryError != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                _retryError!,
-                style: TextStyle(fontSize: 12, color: context.tokens.danger),
-              ),
+          LabeledField(
+            label: '最大尝试次数',
+            hint: '整次客户端请求的全局限额（0–32）；0 = 全部有效候选',
+            child: TextFormField(
+              key: const Key('policy-max-attempts-field'),
+              controller: _maxAttempts,
+              enabled: !_busy,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+              validator: _validateMaxAttempts,
             ),
-          if (_customOrder == 'adaptive') ...[
-            const SizedBox(height: 20),
-            _advancedEditor(
-              name: 'adaptive',
-              controller: _adaptive,
-              label: 'adaptive JSON（可选）',
-              helper: '缺省值：min_samples=3、explore_every=16、default_output_tokens=1024',
+          ),
+        ),
+        const SizedBox(height: 20),
+        LabeledField(
+          label: '允许切换的条件',
+          hint: '默认全选；0 或多次尝试至少选择一项，单次尝试可以为空。未命中的响应按原生状态与 body 返回',
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final width = constraints.maxWidth >= 520
+                  ? (constraints.maxWidth - 12) / 2
+                  : constraints.maxWidth;
+              return Wrap(
+                spacing: 12,
+                children: [
+                  for (final condition in retryConditions)
+                    SizedBox(
+                      width: width,
+                      child: CheckboxListTile(
+                        key: Key('policy-retry-$condition'),
+                        value: _retryOn.contains(condition),
+                        enabled: !_busy,
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        title: Text(retryConditionLabel(condition)),
+                        subtitle: Text(condition),
+                        onChanged: (selected) {
+                          _mutate(() {
+                            if (selected ?? false) {
+                              _retryOn.add(condition);
+                            } else {
+                              _retryOn.remove(condition);
+                            }
+                            _retryError = null;
+                          });
+                        },
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+        if (_retryError != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              _retryError!,
+              style: TextStyle(fontSize: 12, color: context.tokens.danger),
             ),
-          ],
-          if (_customOrder == 'session_affinity') ...[
-            const SizedBox(height: 20),
-            _advancedEditor(
-              name: 'affinity',
-              controller: _affinity,
-              label: 'affinity JSON（可选）',
-              helper: '配置 headers、body_paths 与 fallback；fallback 缺省为 failover',
-            ),
-          ],
-          if (_customOrder == 'cost_first') ...[
-            const SizedBox(height: 20),
-            _advancedEditor(
-              name: 'cost',
-              controller: _cost,
-              label: 'cost JSON（可选）',
-              helper: '配置 currency 与 default_output_tokens，用于候选成本估算',
-            ),
-          ],
-          if (_customOrder == 'rule_based') ...[
-            const SizedBox(height: 20),
-            _advancedEditor(
-              name: 'rule',
-              controller: _rule,
-              label: 'rule JSON（可选）',
-              helper: '配置 rules、unmatched（reject/all）与 fallback_order；规则条件与过滤条件保持后端 JSON 结构',
-            ),
-          ],
+          ),
+        if (_mode == 'adaptive') ...[
+          const SizedBox(height: 20),
+          _advancedEditor(
+            name: 'adaptive',
+            controller: _adaptive,
+            label: 'adaptive JSON（可选）',
+            helper: '缺省值：min_samples=3、explore_every=16、default_output_tokens=1024',
+          ),
+        ],
+        if (_mode == 'session_affinity') ...[
+          const SizedBox(height: 20),
+          _advancedEditor(
+            name: 'affinity',
+            controller: _affinity,
+            label: 'affinity JSON（可选）',
+            helper: '配置 headers、body_paths 与 fallback；fallback 缺省为 failover',
+          ),
+        ],
+        if (_mode == 'cost_first') ...[
+          const SizedBox(height: 20),
+          _advancedEditor(
+            name: 'cost',
+            controller: _cost,
+            label: 'cost JSON（可选）',
+            helper: '配置 currency 与 default_output_tokens，用于候选成本估算',
+          ),
+        ],
+        if (_mode == 'rule_based') ...[
+          const SizedBox(height: 20),
+          _advancedEditor(
+            name: 'rule',
+            controller: _rule,
+            label: 'rule JSON（可选）',
+            helper: '配置 rules、unmatched（reject/all）与 fallback_order；规则条件与过滤条件保持后端 JSON 结构',
+          ),
         ],
       ],
     ),
@@ -662,9 +624,9 @@ class _PolicyFormState extends State<PolicyForm> {
     required String helper,
   }) => LabeledField(
     label: '高级调度配置',
-    hint: '只随当前 order 提交；切换到其他顺序会保留草稿但不会发送此配置',
+    hint: '只随当前调度模式提交；切换到其他模式会保留草稿但不会发送此配置',
     child: JsonField(
-      key: Key('policy-custom-$name-field'),
+      key: Key('policy-$name-field'),
       label: label,
       helper: helper,
       controller: controller,

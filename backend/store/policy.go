@@ -39,7 +39,7 @@ func (e *PolicyReferenceError) Unwrap() error {
 	return apperr.New(apperr.Conflict, e.Error())
 }
 
-// CreatePolicy atomically persists the policy body, custom strategy and all
+// CreatePolicy atomically persists the policy body, strategy config and all
 // ordered member edges. There is intentionally no separate binding write API.
 func (s *Store) CreatePolicy(ctx context.Context, input domain.PolicyInput) (domain.PolicyDetail, error) {
 	input = input.Normalized()
@@ -56,7 +56,7 @@ func (s *Store) CreatePolicy(ctx context.Context, input domain.PolicyInput) (dom
 	}
 	defer tx.Rollback(ctx)
 	now := pgTime(time.Now())
-	custom, err := marshalCustom(input.Custom)
+	custom, err := marshalConfig(input.Config)
 	if err != nil {
 		return domain.PolicyDetail{}, err
 	}
@@ -140,7 +140,7 @@ func (s *Store) UpdatePolicy(ctx context.Context, id string, input domain.Policy
 		return domain.PolicyDetail{}, err
 	}
 	defer tx.Rollback(ctx)
-	custom, err := marshalCustom(input.Custom)
+	custom, err := marshalConfig(input.Config)
 	if err != nil {
 		return domain.PolicyDetail{}, err
 	}
@@ -289,25 +289,25 @@ func scanPolicy(row scanner) (domain.Policy, error) {
 }
 
 func decodePolicy(policy *domain.Policy, custom []byte) error {
-	policy.Custom = nil
+	policy.Config = nil
 	if len(custom) > 0 {
-		var value domain.CustomStrategy
+		var value domain.StrategyConfig
 		if err := json.Unmarshal(custom, &value); err != nil {
-			return errors.New("decode policy custom strategy")
+			return errors.New("decode policy strategy config")
 		}
 		value.RetryOn = append([]domain.RetryCondition{}, value.RetryOn...)
-		policy.Custom = &value
+		policy.Config = &value
 	}
 	policy.CreatedAt = policy.CreatedAt.UTC()
 	policy.UpdatedAt = policy.UpdatedAt.UTC()
 	return nil
 }
 
-func marshalCustom(custom *domain.CustomStrategy) (any, error) {
-	if custom == nil {
+func marshalConfig(config *domain.StrategyConfig) (any, error) {
+	if config == nil {
 		return nil, nil
 	}
-	raw, err := json.Marshal(custom)
+	raw, err := json.Marshal(config)
 	if err != nil {
 		return nil, err
 	}

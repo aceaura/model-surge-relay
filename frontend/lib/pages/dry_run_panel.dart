@@ -8,7 +8,6 @@ import '../ui/feedback.dart';
 import '../ui/json_field.dart';
 import '../ui/styled_dropdown.dart';
 import '../ui/summary_band.dart';
-import 'downstream_form.dart';
 
 /// 当前已保存下游配置的无副作用路由预览。面板只调用管理 API，不在本地
 /// 旋转候选、累加 offset 或把上次候选作为 tried_ids 传回服务端。
@@ -291,12 +290,12 @@ class _DryRunPanelState extends State<DryRunPanel> {
             spacing: 14,
             runSpacing: 5,
             children: [
-              _metric('实际顺序', selectionOrderLabel(selection.effectiveOrder)),
+              _metric('实际顺序', policyModeLabel(selection.effectiveOrder)),
               _metric(
                 '尝试上限',
-                selection.mode == 'custom' && selection.maxAttempts > 0
-                    ? '${selection.maxAttempts} 次'
-                    : '全部有效候选',
+                selection.maxAttempts == 0
+                    ? '全部有效候选'
+                    : '${selection.maxAttempts} 次',
               ),
               _metric('本次偏移', '${selection.offset}'),
               _metric('随机 seed', selection.seed?.toString() ?? '—'),

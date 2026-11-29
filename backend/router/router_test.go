@@ -17,7 +17,7 @@ func testRouteUpstream(id string, position int) domain.RouteUpstream {
 	return domain.RouteUpstream{Upstream: testUpstream(id, domain.OpenAIChat), Enabled: true, Position: position}
 }
 
-func testRoute(mode domain.StrategyMode, upstreams ...domain.RouteUpstream) domain.Route {
+func testRoute(mode domain.SelectionOrder, upstreams ...domain.RouteUpstream) domain.Route {
 	return domain.Route{
 		Downstream: domain.Downstream{Enabled: true},
 		Policy: domain.RoutePolicy{
@@ -36,7 +36,7 @@ func candidateIDs(selection Selection) []string {
 }
 
 func TestSelectAtFailoverSortsByMemberPosition(t *testing.T) {
-	route := testRoute(domain.StrategyFailover,
+	route := testRoute(domain.OrderFailover,
 		testRouteUpstream("z", 9), testRouteUpstream("y", 3), testRouteUpstream("a", 1))
 
 	got := SelectAt(route, nil, domain.OpenAIChat, nil, SelectionOptions{Offset: 99}, time.Now())
@@ -51,7 +51,7 @@ func TestSelectAtFailoverSortsByMemberPosition(t *testing.T) {
 }
 
 func TestSelectAtRoundRobinRotatesAfterFiltering(t *testing.T) {
-	route := testRoute(domain.StrategyRoundRobin,
+	route := testRoute(domain.OrderRoundRobin,
 		testRouteUpstream("a", 0), testRouteUpstream("b", 1),
 		testRouteUpstream("c", 2), testRouteUpstream("d", 3))
 	disabled := route.Policy.Upstreams[1].Upstream
@@ -69,33 +69,33 @@ func TestSelectAtRoundRobinRotatesAfterFiltering(t *testing.T) {
 	}
 }
 
-func TestSelectAtCustomOrderControlsRotation(t *testing.T) {
-	route := testRoute(domain.StrategyCustom,
+func TestSelectAtModeControlsRotationWithSharedConfig(t *testing.T) {
+	route := testRoute(domain.OrderRoundRobin,
 		testRouteUpstream("a", 0), testRouteUpstream("b", 1), testRouteUpstream("c", 2))
-	route.Policy.Policy.Custom = &domain.CustomStrategy{
-		Order: domain.OrderRoundRobin, MaxAttempts: 2,
-		RetryOn: []domain.RetryCondition{domain.RetryTransport},
+	route.Policy.Policy.Config = &domain.StrategyConfig{
+		MaxAttempts: 2,
+		RetryOn:     []domain.RetryCondition{domain.RetryTransport},
 	}
 	got := SelectAt(route, nil, domain.OpenAIChat, nil, SelectionOptions{Offset: 2}, time.Now())
 	if ids := candidateIDs(got); !reflect.DeepEqual(ids, []string{"c", "a", "b"}) {
-		t.Fatalf("custom round-robin IDs = %v", ids)
+		t.Fatalf("configured round-robin IDs = %v", ids)
 	}
 
-	route.Policy.Policy.Custom.Order = domain.OrderFailover
+	route.Policy.Policy.Mode = domain.OrderFailover
 	got = SelectAt(route, nil, domain.OpenAIChat, nil, SelectionOptions{Offset: 2}, time.Now())
 	if ids := candidateIDs(got); !reflect.DeepEqual(ids, []string{"a", "b", "c"}) {
-		t.Fatalf("custom failover IDs = %v", ids)
+		t.Fatalf("configured failover IDs = %v", ids)
 	}
 }
 
 func TestSelectAtRoundRobinEmptySingleAndNegativeOffsetsAreSafe(t *testing.T) {
-	empty := testRoute(domain.StrategyRoundRobin)
+	empty := testRoute(domain.OrderRoundRobin)
 	got := SelectAt(empty, nil, domain.OpenAIChat, nil, SelectionOptions{Offset: 8}, time.Now())
 	if got.Candidates == nil || got.Excluded == nil || len(got.Candidates) != 0 {
 		t.Fatalf("empty selection = %+v", got)
 	}
 
-	single := testRoute(domain.StrategyRoundRobin, testRouteUpstream("only", 0))
+	single := testRoute(domain.OrderRoundRobin, testRouteUpstream("only", 0))
 	for _, offset := range []int64{0, 1, -1} {
 		got = SelectAt(single, nil, domain.OpenAIChat, nil, SelectionOptions{Offset: offset}, time.Now())
 		if ids := candidateIDs(got); !reflect.DeepEqual(ids, []string{"only"}) {
@@ -126,7 +126,7 @@ func TestSelectAtExclusions(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			route := testRoute(domain.StrategyFailover, testRouteUpstream("upstream", 11))
+			route := testRoute(domain.OrderFailover, testRouteUpstream("upstream", 11))
 			if test.mutate != nil {
 				test.mutate(&route)
 			}
@@ -155,7 +155,7 @@ func TestSelectAtStableTieBreak(t *testing.T) {
 	first.Upstream.Name = "same"
 	second := testRouteUpstream("1", 0)
 	second.Upstream.Name = "same"
-	route := testRoute(domain.StrategyFailover, first, second)
+	route := testRoute(domain.OrderFailover, first, second)
 	got := SelectAt(route, nil, domain.OpenAIChat, nil, SelectionOptions{}, time.Now())
 	if ids := candidateIDs(got); !reflect.DeepEqual(ids, []string{"1", "2"}) {
 		t.Fatalf("unstable upstream order: %v", ids)
@@ -163,8 +163,8 @@ func TestSelectAtStableTieBreak(t *testing.T) {
 }
 
 func TestSelectionWindowTokensExcludeCacheReads(t *testing.T) {
-	route := testRoute(domain.StrategyCustom, testRouteUpstream("a", 0))
-	route.Policy.Policy.Custom = &domain.CustomStrategy{Order: domain.OrderQuotaAware, MaxAttempts: 1}
+	route := testRoute(domain.OrderQuotaAware, testRouteUpstream("a", 0))
+	route.Policy.Policy.Config = &domain.StrategyConfig{MaxAttempts: 1}
 	route.Policy.Upstreams[0].Upstream.Routing.Quota.TokensPerMinute = 10
 	states := map[string]domain.Runtime{
 		"a": {WindowUsage: &domain.Usage{InputTokens: 3, OutputTokens: 2, CacheReadTokens: 100}},
@@ -190,16 +190,10 @@ func TestSelectAtIntegratesEverySelectionOrder(t *testing.T) {
 			second.Weight = 3
 			third := testRouteUpstream("c", 2)
 			third.Weight = 2
-			route := testRoute(domain.StrategyCustom, first, second, third)
-			if order == domain.OrderFailover {
-				route.Policy.Policy = domain.Policy{ID: "policy", Name: "policy", Enabled: true, Mode: domain.StrategyFailover}
-			} else if order == domain.OrderRoundRobin {
-				route.Policy.Policy = domain.Policy{ID: "policy", Name: "policy", Enabled: true, Mode: domain.StrategyRoundRobin}
-			} else {
-				route.Policy.Policy.Custom = &domain.CustomStrategy{Order: order, MaxAttempts: 1}
-				if order == domain.OrderRuleBased {
-					route.Policy.Policy.Custom.Rule = &selection.RuleConfig{Rules: []selection.Rule{{Name: "all"}}}
-				}
+			route := testRoute(order, first, second, third)
+			route.Policy.Policy.Config = &domain.StrategyConfig{MaxAttempts: 1}
+			if order == domain.OrderRuleBased {
+				route.Policy.Policy.Config.Rule = &selection.RuleConfig{Rules: []selection.Rule{{Name: "all"}}}
 			}
 			options := SelectionOptions{
 				Seed: 42, Request: selection.RequestFacts{SessionKey: "session"},
@@ -230,9 +224,9 @@ func TestSelectAtIntegratesEverySelectionOrder(t *testing.T) {
 }
 
 func TestSelectAtRandomSeedIsStableAcrossRetries(t *testing.T) {
-	route := testRoute(domain.StrategyCustom,
+	route := testRoute(domain.OrderRandom,
 		testRouteUpstream("a", 0), testRouteUpstream("b", 1), testRouteUpstream("c", 2))
-	route.Policy.Policy.Custom = &domain.CustomStrategy{Order: domain.OrderRandom, MaxAttempts: 3}
+	route.Policy.Policy.Config = &domain.StrategyConfig{MaxAttempts: 3}
 	options := SelectionOptions{Seed: 987654321, Request: selection.RequestFacts{Protocol: string(domain.OpenAIChat)}}
 	first := SelectAt(route, nil, domain.OpenAIChat, nil, options, time.Now())
 	second := SelectAt(route, nil, domain.OpenAIChat, map[string]bool{first.Candidates[0].Upstream.ID: true}, options, time.Now())
@@ -251,9 +245,9 @@ func TestSelectAtRandomSeedIsStableAcrossRetries(t *testing.T) {
 }
 
 func TestSelectAtLeastInflightRefreshesAfterTriedFiltering(t *testing.T) {
-	route := testRoute(domain.StrategyCustom,
+	route := testRoute(domain.OrderLeastInflight,
 		testRouteUpstream("a", 0), testRouteUpstream("b", 1), testRouteUpstream("c", 2))
-	route.Policy.Policy.Custom = &domain.CustomStrategy{Order: domain.OrderLeastInflight, MaxAttempts: 3}
+	route.Policy.Policy.Config = &domain.StrategyConfig{MaxAttempts: 3}
 	options := SelectionOptions{Inflight: map[string]int64{"a": 4, "b": 1, "c": 2}}
 	first := SelectAt(route, nil, domain.OpenAIChat, nil, options, time.Now())
 	if first.Err != nil || candidateIDs(first)[0] != "b" {
@@ -270,13 +264,13 @@ func TestSelectAtLeastInflightRefreshesAfterTriedFiltering(t *testing.T) {
 }
 
 func TestSelectAtQuotaCostAndRuleExclusions(t *testing.T) {
-	newCustomRoute := func(order domain.SelectionOrder) domain.Route {
-		route := testRoute(domain.StrategyCustom,
+	newConfiguredRoute := func(order domain.SelectionOrder) domain.Route {
+		route := testRoute(order,
 			testRouteUpstream("a", 0), testRouteUpstream("b", 1), testRouteUpstream("c", 2))
-		route.Policy.Policy.Custom = &domain.CustomStrategy{Order: order, MaxAttempts: 1}
+		route.Policy.Policy.Config = &domain.StrategyConfig{MaxAttempts: 1}
 		return route
 	}
-	quota := newCustomRoute(domain.OrderQuotaAware)
+	quota := newConfiguredRoute(domain.OrderQuotaAware)
 	for index := range quota.Policy.Upstreams {
 		quota.Policy.Upstreams[index].Upstream.Routing.Quota.RequestsPerMinute = 10
 	}
@@ -287,7 +281,7 @@ func TestSelectAtQuotaCostAndRuleExclusions(t *testing.T) {
 		t.Fatalf("quota selection = %+v, err=%v", got, got.Err)
 	}
 
-	cost := newCustomRoute(domain.OrderCostFirst)
+	cost := newConfiguredRoute(domain.OrderCostFirst)
 	for index, micros := range []uint64{30, 10, 20} {
 		cost.Policy.Upstreams[index].Upstream.Routing.Pricing = selection.Pricing{Currency: "USD", RequestMicros: micros}
 	}
@@ -296,8 +290,8 @@ func TestSelectAtQuotaCostAndRuleExclusions(t *testing.T) {
 		t.Fatalf("cost selection = %+v, err=%v", candidateIDs(got), got.Err)
 	}
 
-	rule := newCustomRoute(domain.OrderRuleBased)
-	rule.Policy.Policy.Custom.Rule = &selection.RuleConfig{Rules: []selection.Rule{{
+	rule := newConfiguredRoute(domain.OrderRuleBased)
+	rule.Policy.Policy.Config.Rule = &selection.RuleConfig{Rules: []selection.Rule{{
 		Name: "us-only", Where: selection.RuleWhere{Regions: []string{"us"}},
 	}}}
 	rule.Policy.Upstreams[1].Upstream.Routing.Region = "us"
@@ -311,8 +305,8 @@ func TestSelectAtQuotaCostAndRuleExclusions(t *testing.T) {
 		}
 	}
 
-	unmatched := newCustomRoute(domain.OrderRuleBased)
-	unmatched.Policy.Policy.Custom.Rule = &selection.RuleConfig{}
+	unmatched := newConfiguredRoute(domain.OrderRuleBased)
+	unmatched.Policy.Policy.Config.Rule = &selection.RuleConfig{}
 	got = SelectAt(unmatched, nil, domain.OpenAIChat, nil, SelectionOptions{}, time.Now())
 	if got.Err != nil || len(got.Candidates) != 0 || len(got.Excluded) != 3 {
 		t.Fatalf("unmatched rule selection = %+v, err=%v", got, got.Err)
@@ -325,11 +319,11 @@ func TestSelectAtQuotaCostAndRuleExclusions(t *testing.T) {
 }
 
 func TestSelectAtAdaptiveUsesRuntimePerformanceSnapshot(t *testing.T) {
-	route := testRoute(domain.StrategyCustom,
+	route := testRoute(domain.OrderAdaptive,
 		testRouteUpstream("a", 0), testRouteUpstream("b", 1), testRouteUpstream("c", 2))
-	route.Policy.Policy.Custom = &domain.CustomStrategy{
-		Order: domain.OrderAdaptive, MaxAttempts: 1,
-		Adaptive: &selection.AdaptiveConfig{MinSamples: 1, ExploreEvery: 100, DefaultOutputTokens: 100},
+	route.Policy.Policy.Config = &domain.StrategyConfig{
+		MaxAttempts: 1,
+		Adaptive:    &selection.AdaptiveConfig{MinSamples: 1, ExploreEvery: 100, DefaultOutputTokens: 100},
 	}
 	ttft := func(milliseconds int) *time.Duration {
 		value := time.Duration(milliseconds) * time.Millisecond
@@ -349,24 +343,24 @@ func TestSelectAtAdaptiveUsesRuntimePerformanceSnapshot(t *testing.T) {
 
 func TestNeedsOffsetIncludesFallbacksWithoutRuleRecursion(t *testing.T) {
 	for _, order := range []domain.SelectionOrder{domain.OrderRoundRobin, domain.OrderWeightedRoundRobin, domain.OrderAdaptive} {
-		policy := domain.Policy{Mode: domain.StrategyCustom, Custom: &domain.CustomStrategy{Order: order}}
+		policy := domain.Policy{Mode: order}
 		if !NeedsOffset(policy, selection.RequestFacts{}) {
 			t.Errorf("%s did not request an offset", order)
 		}
 	}
-	affinity := domain.Policy{Mode: domain.StrategyCustom, Custom: &domain.CustomStrategy{
-		Order: domain.OrderSessionAffinity, Affinity: &selection.AffinityConfig{Fallback: selection.OrderRoundRobin},
+	affinity := domain.Policy{Mode: domain.OrderSessionAffinity, Config: &domain.StrategyConfig{
+		Affinity: &selection.AffinityConfig{Fallback: selection.OrderRoundRobin},
 	}}
 	if !NeedsOffset(affinity, selection.RequestFacts{}) || NeedsOffset(affinity, selection.RequestFacts{SessionKey: "present"}) {
 		t.Fatal("session fallback offset did not depend on a session key")
 	}
-	rule := domain.Policy{Mode: domain.StrategyCustom, Custom: &domain.CustomStrategy{
-		Order: domain.OrderRuleBased, Rule: &selection.RuleConfig{Unmatched: "all", FallbackOrder: selection.OrderAdaptive},
+	rule := domain.Policy{Mode: domain.OrderRuleBased, Config: &domain.StrategyConfig{
+		Rule: &selection.RuleConfig{Unmatched: "all", FallbackOrder: selection.OrderAdaptive},
 	}}
 	if !NeedsOffset(rule, selection.RequestFacts{}) {
 		t.Fatal("rule fallback did not request an offset")
 	}
-	rule.Custom.Rule.FallbackOrder = selection.OrderRuleBased
+	rule.Config.Rule.FallbackOrder = selection.OrderRuleBased
 	if NeedsOffset(rule, selection.RequestFacts{}) {
 		t.Fatal("recursive rule fallback requested an offset")
 	}
@@ -379,7 +373,7 @@ func TestSupportedProtocolsDerivesEffectivePolicyMembers(t *testing.T) {
 		disabledUpstream := testRouteUpstream("disabled-upstream", 4)
 		disabledUpstream.Upstream.Enabled = false
 		disabledUpstream.Upstream.Protocol = domain.Anthropic
-		return testRoute(domain.StrategyFailover,
+		return testRoute(domain.OrderFailover,
 			domain.RouteUpstream{Upstream: testUpstream("responses", domain.OpenAIResponses), Enabled: true, Position: 0},
 			testRouteUpstream("chat", 1),
 			domain.RouteUpstream{Upstream: testUpstream("anthropic", domain.Anthropic), Enabled: true, Position: 2},

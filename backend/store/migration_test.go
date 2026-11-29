@@ -2,6 +2,8 @@ package store_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -170,6 +172,119 @@ func TestMigrationRejectsZeroOrMultipleGroupsWithoutSchemaChanges(t *testing.T) 
 	}
 }
 
+func TestMigrationPromotesFixedAndEveryLegacyCustomOrder(t *testing.T) {
+	ctx := context.Background()
+	admin, dsn, _ := legacySchema(t, "unified_modes")
+	if _, err := admin.Exec(ctx, `
+CREATE TABLE policies (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT NOT NULL DEFAULT '',
+    enabled BOOLEAN NOT NULL, mode TEXT NOT NULL DEFAULT 'failover', custom JSONB,
+    created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
+    CONSTRAINT policies_mode_check CHECK (mode IN ('failover', 'round_robin', 'custom')),
+    CONSTRAINT policies_custom_check CHECK ((mode = 'custom') = (custom IS NOT NULL))
+);
+CREATE TABLE downstreams (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, note TEXT NOT NULL DEFAULT '',
+    enabled BOOLEAN NOT NULL, policy_id TEXT, created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL
+);`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, mode := range []string{"failover", "round_robin"} {
+		if _, err := admin.Exec(ctx, `INSERT INTO policies (id, name, enabled, mode, custom, created_at, updated_at)
+			VALUES ($1, $2, TRUE, $3, NULL, $4, $4)`, "fixed-"+mode, mode, mode, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	orders := []domain.SelectionOrder{
+		domain.OrderFailover, domain.OrderRoundRobin, domain.OrderRandom,
+		domain.OrderWeightedRandom, domain.OrderWeightedRoundRobin, domain.OrderLeastInflight,
+		domain.OrderAdaptive, domain.OrderQuotaAware, domain.OrderCostFirst,
+		domain.OrderSessionAffinity, domain.OrderRuleBased,
+	}
+	for index, order := range orders {
+		config := map[string]any{"order": order, "max_attempts": 1, "retry_on": []string{}}
+		switch order {
+		case domain.OrderAdaptive:
+			config["adaptive"] = map[string]any{"min_samples": 5, "explore_every": 7, "default_output_tokens": 512}
+		case domain.OrderSessionAffinity:
+			config["affinity"] = map[string]any{"headers": []string{"X-Session-ID"}, "body_paths": []string{"/session"}, "fallback": "round_robin"}
+		case domain.OrderCostFirst:
+			config["cost"] = map[string]any{"currency": "USD", "default_output_tokens": 256}
+		case domain.OrderRuleBased:
+			config["rule"] = map[string]any{"rules": []any{map[string]any{"name": "all", "when": []any{}, "where": map[string]any{"regions": []string{}}}}, "unmatched": "all", "fallback_order": "round_robin"}
+		}
+		raw, err := json.Marshal(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := fmt.Sprintf("legacy-%02d", index)
+		if _, err := admin.Exec(ctx, `INSERT INTO policies (id, name, enabled, mode, custom, created_at, updated_at)
+			VALUES ($1, $2, TRUE, 'custom', $3::jsonb, $4, $4)`, id, "legacy-"+string(order), raw, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open legacy fixed/custom schema: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	for _, order := range []domain.SelectionOrder{domain.OrderFailover, domain.OrderRoundRobin} {
+		policy, err := st.GetPolicy(ctx, "fixed-"+string(order))
+		if err != nil || policy.Mode != order || policy.Config != nil {
+			t.Fatalf("fixed migration %s = %+v, %v", order, policy, err)
+		}
+	}
+	for index, order := range orders {
+		policy, err := st.GetPolicy(ctx, fmt.Sprintf("legacy-%02d", index))
+		if err != nil || policy.Mode != order || policy.Config == nil || policy.Config.MaxAttempts != 1 || len(policy.Config.RetryOn) != 0 {
+			t.Fatalf("legacy order migration %s = %+v, %v", order, policy, err)
+		}
+		switch order {
+		case domain.OrderAdaptive:
+			if policy.Config.Adaptive == nil || policy.Config.Adaptive.MinSamples != 5 || policy.Config.Adaptive.ExploreEvery != 7 || policy.Config.Adaptive.DefaultOutputTokens != 512 {
+				t.Fatalf("adaptive config lost: %+v", policy.Config)
+			}
+		case domain.OrderSessionAffinity:
+			if policy.Config.Affinity == nil || len(policy.Config.Affinity.Headers) != 1 || len(policy.Config.Affinity.BodyPaths) != 1 || policy.Config.Affinity.Fallback != "round_robin" {
+				t.Fatalf("affinity config lost: %+v", policy.Config)
+			}
+		case domain.OrderCostFirst:
+			if policy.Config.Cost == nil || policy.Config.Cost.Currency != "USD" || policy.Config.Cost.DefaultOutputTokens != 256 {
+				t.Fatalf("cost config lost: %+v", policy.Config)
+			}
+		case domain.OrderRuleBased:
+			if policy.Config.Rule == nil || len(policy.Config.Rule.Rules) != 1 || policy.Config.Rule.Rules[0].Name != "all" || policy.Config.Rule.FallbackOrder != "round_robin" {
+				t.Fatalf("rule config lost: %+v", policy.Config)
+			}
+		}
+		raw, err := json.Marshal(policy)
+		if err != nil || !strings.Contains(string(raw), `"config":`) || strings.Contains(string(raw), `"custom":`) || strings.Contains(string(raw), `"order":`) {
+			t.Fatalf("migrated public policy JSON = %s, %v", raw, err)
+		}
+	}
+	var legacyChecks int
+	if err := st.Pool().QueryRow(ctx, `SELECT count(*) FROM pg_constraint
+		WHERE conrelid = 'policies'::regclass AND conname = 'policies_custom_check'`).Scan(&legacyChecks); err != nil || legacyChecks != 0 {
+		t.Fatalf("legacy custom CHECK survived: %d, %v", legacyChecks, err)
+	}
+	if _, err := st.Pool().Exec(ctx, `INSERT INTO policies (id, name, enabled, mode, custom, created_at, updated_at)
+		VALUES ('invalid-custom', 'invalid-custom', TRUE, 'custom', NULL, $1, $1)`, now); err == nil {
+		t.Fatal("rebuilt mode CHECK accepted custom")
+	}
+	if _, err := st.Pool().Exec(ctx, `INSERT INTO policies (id, name, enabled, mode, custom, created_at, updated_at)
+		VALUES ('nullable-config', 'nullable-config', TRUE, 'random', NULL, $1, $1),
+		('nonnull-config', 'nonnull-config', TRUE, 'failover', '{"max_attempts":0,"retry_on":["transport"]}', $1, $1)`, now); err != nil {
+		t.Fatalf("unified CHECK restricted config nullability: %v", err)
+	}
+	again, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("idempotent unified migration: %v", err)
+	}
+	t.Cleanup(func() { _ = again.Close() })
+}
+
 func TestMigrationPreservesSingleGroupIdentityOrderAndRuntime(t *testing.T) {
 	ctx := context.Background()
 	admin, dsn, _ := legacySchema(t, "single")
@@ -219,8 +334,8 @@ func TestMigrationPreservesSingleGroupIdentityOrderAndRuntime(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	policy, err := st.GetPolicy(ctx, "group-id")
-	if err != nil || policy.ID != "group-id" || policy.Name != "internal policy" || policy.Mode != domain.StrategyFailover ||
-		policy.Custom != nil || !policy.CreatedAt.Equal(createdAt) || !policy.UpdatedAt.Equal(updatedAt) {
+	if err != nil || policy.ID != "group-id" || policy.Name != "internal policy" || policy.Mode != domain.OrderFailover ||
+		policy.Config != nil || !policy.CreatedAt.Equal(createdAt) || !policy.UpdatedAt.Equal(updatedAt) {
 		t.Fatalf("migrated policy = %+v, %v", policy, err)
 	}
 	if len(policy.Upstreams) != 2 || policy.Upstreams[0].UpstreamID != "upstream-early" || policy.Upstreams[0].Position != 2 ||

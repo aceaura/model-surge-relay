@@ -62,9 +62,9 @@ type SelectionOptions struct {
 	Usage    map[string]selection.UsageWindows
 }
 
-// EffectiveOrder resolves the actual ordering behavior of a stored policy.
+// EffectiveOrder returns the policy's unified selection mode.
 func EffectiveOrder(policy domain.Policy) domain.SelectionOrder {
-	return policy.EffectiveStrategy().Order
+	return policy.Mode
 }
 
 // NeedsOffset reports whether this particular request can consume a persistent
@@ -76,15 +76,15 @@ func NeedsOffset(policy domain.Policy, request selection.RequestFacts) bool {
 	case domain.OrderRoundRobin, domain.OrderWeightedRoundRobin, domain.OrderAdaptive:
 		return true
 	case domain.OrderSessionAffinity:
-		if request.SessionKey != "" || policy.Custom == nil || policy.Custom.Affinity == nil {
+		if request.SessionKey != "" || policy.Config == nil || policy.Config.Affinity == nil {
 			return false
 		}
-		return fallbackNeedsOffset(policy.Custom.Affinity.Normalize().Fallback)
+		return fallbackNeedsOffset(policy.Config.Affinity.Normalize().Fallback)
 	case domain.OrderRuleBased:
-		if policy.Custom == nil || policy.Custom.Rule == nil {
+		if policy.Config == nil || policy.Config.Rule == nil {
 			return false
 		}
-		return fallbackNeedsOffset(policy.Custom.Rule.Normalize().FallbackOrder)
+		return fallbackNeedsOffset(policy.Config.Rule.Normalize().FallbackOrder)
 	default:
 		return false
 	}
@@ -168,11 +168,11 @@ func SelectAt(route domain.Route, states map[string]domain.Runtime, protocol dom
 	}
 
 	strategyOptions := selection.Options{}
-	if policy.Custom != nil {
-		strategyOptions.Adaptive = policy.Custom.Adaptive
-		strategyOptions.Affinity = policy.Custom.Affinity
-		strategyOptions.Cost = policy.Custom.Cost
-		strategyOptions.Rule = policy.Custom.Rule
+	if policy.Config != nil {
+		strategyOptions.Adaptive = policy.Config.Adaptive
+		strategyOptions.Affinity = policy.Config.Affinity
+		strategyOptions.Cost = policy.Config.Cost
+		strategyOptions.Rule = policy.Config.Rule
 	}
 	request := options.Request
 	if request.Protocol == "" {

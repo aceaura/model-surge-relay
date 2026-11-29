@@ -99,9 +99,9 @@ func importRows(ctx context.Context, tx pgx.Tx, source, target *Snapshot) (Resul
 			result.PoliciesSkipped++
 			continue
 		}
-		custom, err := encodePolicyCustom(policy.Custom)
+		custom, err := encodePolicyConfig(policy.Config)
 		if err != nil {
-			return Result{}, errors.New("encode policy custom strategy for migration")
+			return Result{}, errors.New("encode policy strategy config for migration")
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO policies (id, name, note, enabled, mode, custom, created_at, updated_at)
 			VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)`, policy.ID, policy.Name, policy.Note, policy.Enabled,
@@ -353,7 +353,7 @@ func add(a, b domain.Usage) domain.Usage {
 
 func equalPolicy(a, b domain.Policy) bool {
 	return a.ID == b.ID && a.Name == b.Name && a.Note == b.Note && a.Enabled == b.Enabled &&
-		a.Mode == b.Mode && reflect.DeepEqual(a.Custom, b.Custom) &&
+		a.Mode == b.Mode && reflect.DeepEqual(a.Config, b.Config) &&
 		a.CreatedAt.Equal(b.CreatedAt) && a.UpdatedAt.Equal(b.UpdatedAt)
 }
 
@@ -402,11 +402,11 @@ func nonNilStrip(strip []string) []string {
 	return strip
 }
 
-func encodePolicyCustom(custom *domain.CustomStrategy) (any, error) {
-	if custom == nil {
+func encodePolicyConfig(config *domain.StrategyConfig) (any, error) {
+	if config == nil {
 		return nil, nil
 	}
-	raw, err := json.Marshal(custom)
+	raw, err := json.Marshal(config)
 	if err != nil {
 		return nil, err
 	}
@@ -428,13 +428,13 @@ func readTarget(ctx context.Context, tx pgx.Tx) (*Snapshot, error) {
 			return nil, err
 		}
 		if len(custom) > 0 {
-			var value domain.CustomStrategy
+			var value domain.StrategyConfig
 			if err := json.Unmarshal(custom, &value); err != nil {
 				rows.Close()
-				return nil, errors.New("decode PostgreSQL policy custom strategy")
+				return nil, errors.New("decode PostgreSQL policy strategy config")
 			}
 			value.RetryOn = append([]domain.RetryCondition{}, value.RetryOn...)
-			policy.Custom = &value
+			policy.Config = &value
 		}
 		policy.CreatedAt, policy.UpdatedAt = policy.CreatedAt.UTC(), policy.UpdatedAt.UTC()
 		target.Policies = append(target.Policies, policy)
@@ -567,8 +567,9 @@ func invalidate(ctx context.Context, c *cache.Cache) {
 		return
 	}
 	c.Invalidate(ctx, store.RoutesCacheKey)
-	// Keep invalidating the legacy key so an offline upgrade cannot leave a
-	// pre-v4 snapshot behind for an older process during a coordinated rollout.
+	// Invalidate every readable legacy snapshot during a coordinated offline
+	// upgrade; current processes use v5 while older processes may still use v4/v3.
+	c.Invalidate(ctx, "msr:v4:routes")
 	c.Invalidate(ctx, cache.RoutesKey())
 }
 

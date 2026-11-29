@@ -218,6 +218,19 @@ CREATE TABLE IF NOT EXISTS policies (
 ALTER TABLE policies ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'failover';
 ALTER TABLE policies ADD COLUMN IF NOT EXISTS custom JSONB;
 
+-- The physical custom column remains to avoid a costly rename. Drop the legacy
+-- checks before promoting custom.order, because the old mode CHECK rejects all
+-- newly unified modes. The JSON configuration itself is preserved unchanged.
+ALTER TABLE policies DROP CONSTRAINT IF EXISTS policies_custom_check;
+ALTER TABLE policies DROP CONSTRAINT IF EXISTS policies_mode_check;
+UPDATE policies
+SET mode = COALESCE(custom->>'order', 'failover')
+WHERE mode = 'custom';
+ALTER TABLE policies ADD CONSTRAINT policies_mode_check
+    CHECK (mode IN ('failover', 'round_robin', 'random', 'weighted_random',
+        'weighted_round_robin', 'least_inflight', 'adaptive', 'quota_aware',
+        'cost_first', 'session_affinity', 'rule_based'));
+
 CREATE TABLE IF NOT EXISTS policy_upstreams (
     policy_id   TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
     upstream_id TEXT NOT NULL REFERENCES upstreams(id) ON DELETE CASCADE,
@@ -253,20 +266,6 @@ BEGIN
         ALTER TABLE downstreams
             ADD CONSTRAINT downstreams_policy_id_fkey
             FOREIGN KEY (policy_id) REFERENCES policies(id) ON DELETE RESTRICT;
-    END IF;
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-        WHERE conrelid = 'policies'::regclass AND conname = 'policies_mode_check'
-    ) THEN
-        ALTER TABLE policies ADD CONSTRAINT policies_mode_check
-            CHECK (mode IN ('failover', 'round_robin', 'custom'));
-    END IF;
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-        WHERE conrelid = 'policies'::regclass AND conname = 'policies_custom_check'
-    ) THEN
-        ALTER TABLE policies ADD CONSTRAINT policies_custom_check
-            CHECK ((mode = 'custom') = (custom IS NOT NULL));
     END IF;
 END
 $$;

@@ -101,7 +101,7 @@ func clearRedis(t *testing.T, addr string, db int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	// Only Relay versioned test prefixes are removed, never an entire Redis DB.
-	for _, pattern := range []string{"msr:v2:*", "msr:v3:*", "msr:v4:*"} {
+	for _, pattern := range []string{"msr:v2:*", "msr:v3:*", "msr:v4:*", "msr:v5:*"} {
 		iter := client.Scan(ctx, 0, pattern, 100).Iterator()
 		for iter.Next(ctx) {
 			if err := client.Del(ctx, iter.Val()).Err(); err != nil {

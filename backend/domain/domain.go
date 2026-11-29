@@ -49,16 +49,8 @@ func Protocols() []Protocol {
 	return []Protocol{OpenAIChat, OpenAIResponses, Anthropic}
 }
 
-// StrategyMode selects either a fixed relay strategy or a structured custom one.
-type StrategyMode string
-
-const (
-	StrategyFailover   StrategyMode = "failover"
-	StrategyRoundRobin StrategyMode = "round_robin"
-	StrategyCustom     StrategyMode = "custom"
-)
-
-// SelectionOrder controls the order in which effective candidates are attempted.
+// SelectionOrder is the policy mode and controls the order in which effective
+// candidates are attempted.
 type SelectionOrder string
 
 const (
@@ -87,9 +79,9 @@ const (
 	RetryStatus5xx RetryCondition = "status_5xx"
 )
 
-// CustomStrategy is the complete, non-scripted custom policy configuration.
-type CustomStrategy struct {
-	Order       SelectionOrder            `json:"order"`
+// StrategyConfig customizes attempts, retries and mode-specific behavior for
+// any selection order.
+type StrategyConfig struct {
 	MaxAttempts int                       `json:"max_attempts"`
 	RetryOn     []RetryCondition          `json:"retry_on"`
 	Adaptive    *selection.AdaptiveConfig `json:"adaptive,omitempty"`
@@ -104,8 +96,8 @@ type Policy struct {
 	Name      string          `json:"name"`
 	Note      string          `json:"note"`
 	Enabled   bool            `json:"enabled"`
-	Mode      StrategyMode    `json:"mode"`
-	Custom    *CustomStrategy `json:"custom,omitempty"`
+	Mode      SelectionOrder  `json:"mode"`
+	Config    *StrategyConfig `json:"config,omitempty"`
 	CreatedAt time.Time       `json:"created_at"`
 	UpdatedAt time.Time       `json:"updated_at"`
 }
@@ -122,13 +114,12 @@ type PolicyInput struct {
 	Name      string                       `json:"name"`
 	Note      string                       `json:"note"`
 	Enabled   bool                         `json:"enabled"`
-	Mode      StrategyMode                 `json:"mode"`
-	Custom    *CustomStrategy              `json:"custom,omitempty"`
+	Mode      SelectionOrder               `json:"mode"`
+	Config    *StrategyConfig              `json:"config,omitempty"`
 	Upstreams []PolicyUpstreamBindingInput `json:"upstreams"`
 }
 
 // Normalized returns a detached input with stable array and whitespace semantics.
-// It does not silently discard custom on fixed modes: validation must reject it.
 func (input PolicyInput) Normalized() PolicyInput {
 	input.Name = strings.TrimSpace(input.Name)
 	upstreams := make([]PolicyUpstreamBindingInput, len(input.Upstreams))
@@ -140,7 +131,26 @@ func (input PolicyInput) Normalized() PolicyInput {
 		}
 	}
 	input.Upstreams = upstreams
-	input.Custom = CloneCustomStrategy(input.Custom)
+	input.Config = CloneStrategyConfig(input.Config)
+	if input.Config != nil {
+		input.Config.RetryOn = append([]RetryCondition{}, input.Config.RetryOn...)
+		if input.Config.Adaptive != nil {
+			value := input.Config.Adaptive.Normalize()
+			input.Config.Adaptive = &value
+		}
+		if input.Config.Affinity != nil {
+			value := input.Config.Affinity.Normalize()
+			input.Config.Affinity = &value
+		}
+		if input.Config.Cost != nil {
+			value := input.Config.Cost.Normalize()
+			input.Config.Cost = &value
+		}
+		if input.Config.Rule != nil {
+			value := input.Config.Rule.Normalize()
+			input.Config.Rule = &value
+		}
+	}
 	return input
 }
 
@@ -149,17 +159,11 @@ func ValidatePolicyInput(input PolicyInput) error {
 	if strings.TrimSpace(input.Name) == "" {
 		return apperr.Field(apperr.InvalidRequest, "name", "name is required")
 	}
-	switch input.Mode {
-	case StrategyFailover, StrategyRoundRobin:
-		if input.Custom != nil {
-			return apperr.Field(apperr.InvalidRequest, "custom", "custom must be omitted for a fixed strategy")
-		}
-	case StrategyCustom:
-		if err := validateCustomStrategy(input.Custom); err != nil {
-			return err
-		}
-	default:
-		return apperr.Field(apperr.InvalidRequest, "mode", "mode must be failover, round_robin or custom")
+	if !input.Mode.Valid() {
+		return apperr.Field(apperr.InvalidRequest, "mode", "mode contains an unknown selection strategy")
+	}
+	if err := validateStrategyConfig(input.Mode, input.Config); err != nil {
+		return err
 	}
 	if input.Enabled && len(input.Upstreams) == 0 {
 		return apperr.Field(apperr.InvalidRequest, "upstreams", "an enabled policy requires at least one upstream")
@@ -182,58 +186,55 @@ func ValidatePolicyInput(input PolicyInput) error {
 	return nil
 }
 
-func validateCustomStrategy(custom *CustomStrategy) error {
-	if custom == nil {
-		return apperr.Field(apperr.InvalidRequest, "custom", "custom is required for a custom strategy")
+func validateStrategyConfig(mode SelectionOrder, config *StrategyConfig) error {
+	if config == nil {
+		return nil
 	}
-	if !custom.Order.Valid() {
-		return apperr.Field(apperr.InvalidRequest, "custom.order", "order contains an unknown selection strategy")
+	if config.Adaptive != nil && mode != OrderAdaptive {
+		return apperr.Field(apperr.InvalidRequest, "config.adaptive", "adaptive config is only valid for adaptive mode")
 	}
-	if custom.Adaptive != nil && custom.Order != OrderAdaptive {
-		return apperr.Field(apperr.InvalidRequest, "custom.adaptive", "adaptive config is only valid for adaptive order")
+	if config.Affinity != nil && mode != OrderSessionAffinity {
+		return apperr.Field(apperr.InvalidRequest, "config.affinity", "affinity config is only valid for session_affinity mode")
 	}
-	if custom.Affinity != nil && custom.Order != OrderSessionAffinity {
-		return apperr.Field(apperr.InvalidRequest, "custom.affinity", "affinity config is only valid for session_affinity order")
+	if config.Cost != nil && mode != OrderCostFirst {
+		return apperr.Field(apperr.InvalidRequest, "config.cost", "cost config is only valid for cost_first mode")
 	}
-	if custom.Cost != nil && custom.Order != OrderCostFirst {
-		return apperr.Field(apperr.InvalidRequest, "custom.cost", "cost config is only valid for cost_first order")
+	if config.Rule != nil && mode != OrderRuleBased {
+		return apperr.Field(apperr.InvalidRequest, "config.rule", "rule config is only valid for rule_based mode")
 	}
-	if custom.Rule != nil && custom.Order != OrderRuleBased {
-		return apperr.Field(apperr.InvalidRequest, "custom.rule", "rule config is only valid for rule_based order")
-	}
-	if custom.Adaptive != nil {
-		if err := custom.Adaptive.Normalize().Validate(); err != nil {
-			return apperr.Field(apperr.InvalidRequest, "custom.adaptive", err.Error())
+	if config.Adaptive != nil {
+		if err := config.Adaptive.Normalize().Validate(); err != nil {
+			return apperr.Field(apperr.InvalidRequest, "config.adaptive", err.Error())
 		}
 	}
-	if custom.Affinity != nil {
-		if err := custom.Affinity.Normalize().Validate(); err != nil {
-			return apperr.Field(apperr.InvalidRequest, "custom.affinity", err.Error())
+	if config.Affinity != nil {
+		if err := config.Affinity.Normalize().Validate(); err != nil {
+			return apperr.Field(apperr.InvalidRequest, "config.affinity", err.Error())
 		}
 	}
-	if custom.Cost != nil {
-		if err := custom.Cost.Normalize().Validate(); err != nil {
-			return apperr.Field(apperr.InvalidRequest, "custom.cost", err.Error())
+	if config.Cost != nil {
+		if err := config.Cost.Normalize().Validate(); err != nil {
+			return apperr.Field(apperr.InvalidRequest, "config.cost", err.Error())
 		}
 	}
-	if custom.Rule != nil {
-		if err := custom.Rule.Normalize().Validate(); err != nil {
-			return apperr.Field(apperr.InvalidRequest, "custom.rule", err.Error())
+	if config.Rule != nil {
+		if err := config.Rule.Normalize().Validate(); err != nil {
+			return apperr.Field(apperr.InvalidRequest, "config.rule", err.Error())
 		}
 	}
-	if custom.MaxAttempts < 1 || custom.MaxAttempts > 32 {
-		return apperr.Field(apperr.InvalidRequest, "custom.max_attempts", "max_attempts must be between 1 and 32")
+	if config.MaxAttempts < 0 || config.MaxAttempts > 32 {
+		return apperr.Field(apperr.InvalidRequest, "config.max_attempts", "max_attempts must be between 0 and 32")
 	}
-	if custom.MaxAttempts > 1 && len(custom.RetryOn) == 0 {
-		return apperr.Field(apperr.InvalidRequest, "custom.retry_on", "retry_on is required when max_attempts is greater than 1")
+	if config.MaxAttempts != 1 && len(config.RetryOn) == 0 {
+		return apperr.Field(apperr.InvalidRequest, "config.retry_on", "retry_on is required when max_attempts is zero or greater than 1")
 	}
-	seen := make(map[RetryCondition]bool, len(custom.RetryOn))
-	for _, condition := range custom.RetryOn {
+	seen := make(map[RetryCondition]bool, len(config.RetryOn))
+	for _, condition := range config.RetryOn {
 		if !condition.Valid() {
-			return apperr.Field(apperr.InvalidRequest, "custom.retry_on", "retry_on contains an unknown condition")
+			return apperr.Field(apperr.InvalidRequest, "config.retry_on", "retry_on contains an unknown condition")
 		}
 		if seen[condition] {
-			return apperr.Field(apperr.InvalidRequest, "custom.retry_on", "retry_on conditions must be unique")
+			return apperr.Field(apperr.InvalidRequest, "config.retry_on", "retry_on conditions must be unique")
 		}
 		seen[condition] = true
 	}
@@ -250,42 +251,43 @@ func (order SelectionOrder) Valid() bool {
 	}
 }
 
-// CloneCustomStrategy returns a fully detached strategy, including rule values.
-func CloneCustomStrategy(custom *CustomStrategy) *CustomStrategy {
-	if custom == nil {
+// CloneStrategyConfig returns a fully detached strategy without changing nil
+// versus explicitly empty JSON collections.
+func CloneStrategyConfig(config *StrategyConfig) *StrategyConfig {
+	if config == nil {
 		return nil
 	}
-	cloned := *custom
-	cloned.RetryOn = append([]RetryCondition{}, custom.RetryOn...)
-	if custom.Adaptive != nil {
-		value := *custom.Adaptive
+	cloned := *config
+	cloned.RetryOn = cloneSlice(config.RetryOn)
+	if config.Adaptive != nil {
+		value := *config.Adaptive
 		cloned.Adaptive = &value
 	}
-	if custom.Affinity != nil {
-		value := *custom.Affinity
-		value.Headers = append([]string{}, custom.Affinity.Headers...)
-		value.BodyPaths = append([]string{}, custom.Affinity.BodyPaths...)
+	if config.Affinity != nil {
+		value := *config.Affinity
+		value.Headers = cloneSlice(config.Affinity.Headers)
+		value.BodyPaths = cloneSlice(config.Affinity.BodyPaths)
 		cloned.Affinity = &value
 	}
-	if custom.Cost != nil {
-		value := *custom.Cost
+	if config.Cost != nil {
+		value := *config.Cost
 		cloned.Cost = &value
 	}
-	if custom.Rule != nil {
-		value := *custom.Rule
-		value.Rules = make([]selection.Rule, len(custom.Rule.Rules))
-		for index, rule := range custom.Rule.Rules {
+	if config.Rule != nil {
+		value := *config.Rule
+		value.Rules = cloneSlice(config.Rule.Rules)
+		for index, rule := range config.Rule.Rules {
 			clonedRule := rule
-			clonedRule.When = make([]selection.Condition, len(rule.When))
+			clonedRule.When = cloneSlice(rule.When)
 			for conditionIndex, condition := range rule.When {
 				clonedCondition := condition
 				clonedCondition.Value = cloneJSONValue(condition.Value)
 				clonedCondition.Values = cloneJSONValues(condition.Values)
 				clonedRule.When[conditionIndex] = clonedCondition
 			}
-			clonedRule.Where.Regions = append([]string{}, rule.Where.Regions...)
-			clonedRule.Where.Compliance = append([]string{}, rule.Where.Compliance...)
-			clonedRule.Where.Capabilities = append([]string{}, rule.Where.Capabilities...)
+			clonedRule.Where.Regions = cloneSlice(rule.Where.Regions)
+			clonedRule.Where.Compliance = cloneSlice(rule.Where.Compliance)
+			clonedRule.Where.Capabilities = cloneSlice(rule.Where.Capabilities)
 			clonedRule.Where.Tags = cloneStringMap(rule.Where.Tags)
 			value.Rules[index] = clonedRule
 		}
@@ -311,21 +313,16 @@ func DefaultRetryConditions() []RetryCondition {
 }
 
 type EffectiveStrategy struct {
-	Order       SelectionOrder   `json:"order"`
-	MaxAttempts int              `json:"max_attempts"`
-	RetryOn     []RetryCondition `json:"retry_on"`
+	Mode   SelectionOrder `json:"mode"`
+	Config StrategyConfig `json:"config"`
 }
 
 func (p Policy) EffectiveStrategy() EffectiveStrategy {
-	if p.Mode == StrategyCustom && p.Custom != nil {
-		return EffectiveStrategy{Order: p.Custom.Order, MaxAttempts: p.Custom.MaxAttempts,
-			RetryOn: append([]RetryCondition{}, p.Custom.RetryOn...)}
+	config := CloneStrategyConfig(p.Config)
+	if config == nil {
+		config = &StrategyConfig{MaxAttempts: 0, RetryOn: DefaultRetryConditions()}
 	}
-	order := OrderFailover
-	if p.Mode == StrategyRoundRobin {
-		order = OrderRoundRobin
-	}
-	return EffectiveStrategy{Order: order, MaxAttempts: 0, RetryOn: DefaultRetryConditions()}
+	return EffectiveStrategy{Mode: p.Mode, Config: *config}
 }
 
 // PolicyUpstreamBinding is one ordered edge in a Policy aggregate.
@@ -366,7 +363,7 @@ func (d PolicyDetail) Read() PolicyDetailRead {
 		upstreams = append(upstreams, binding.Read())
 	}
 	policy := d.Policy
-	policy.Custom = CloneCustomStrategy(d.Policy.Custom)
+	policy.Config = CloneStrategyConfig(d.Policy.Config)
 	return PolicyDetailRead{Policy: policy, Upstreams: upstreams}
 }
 
@@ -590,7 +587,17 @@ type RouteUpstream struct {
 	Position int      `json:"position"`
 }
 
+func cloneSlice[T any](values []T) []T {
+	if values == nil {
+		return nil
+	}
+	return append([]T{}, values...)
+}
+
 func cloneStringMap(values map[string]string) map[string]string {
+	if values == nil {
+		return nil
+	}
 	cloned := make(map[string]string, len(values))
 	for key, value := range values {
 		cloned[key] = value
@@ -599,6 +606,9 @@ func cloneStringMap(values map[string]string) map[string]string {
 }
 
 func cloneJSONValues(values []any) []any {
+	if values == nil {
+		return nil
+	}
 	cloned := make([]any, len(values))
 	for index, value := range values {
 		cloned[index] = cloneJSONValue(value)

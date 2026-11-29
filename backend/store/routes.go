@@ -13,13 +13,13 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/domain"
 )
 
-// RoutesCacheKey is deliberately disjoint from the old two-level N:N snapshot.
-// Store never calls the legacy v2/v3 key, so old snapshot JSON can never be
-// deserialized as the current Policy route contract.
-const RoutesCacheKey = "msr:v4:routes"
+// RoutesCacheKey is deliberately disjoint from every legacy route snapshot.
+// Store never reads old versioned keys, so previous JSON cannot be decoded as
+// the unified Policy mode/config contract.
+const RoutesCacheKey = "msr:v5:routes"
 
-// routeCacheLockKey coordinates every v4 cache SET and DEL across processes.
-const routeCacheLockKey int64 = 0x4d53525f56345254
+// routeCacheLockKey coordinates every v5 cache SET and DEL across processes.
+const routeCacheLockKey int64 = 0x4d53525f56355254
 
 // Private cached route DTOs retain credentials inside the trusted PG/Redis
 // boundary. Public admin DTOs always use domain.UpstreamRead.
@@ -286,6 +286,6 @@ func publicRoute(route routeDownstream) domain.Route {
 }
 
 func clonePolicy(policy domain.Policy) domain.Policy {
-	policy.Custom = domain.CloneCustomStrategy(policy.Custom)
+	policy.Config = domain.CloneStrategyConfig(policy.Config)
 	return policy
 }
