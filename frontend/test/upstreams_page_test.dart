@@ -270,9 +270,8 @@ Future<void> _select(
   await tester.pumpAndSettle();
 }
 
-String? _dropdownValue(WidgetTester tester, Key key) => tester
-    .widget<StyledDropdownFormField>(find.byKey(key))
-    .initialValue;
+String? _dropdownValue(WidgetTester tester, Key key) =>
+    tester.widget<StyledDropdownFormField>(find.byKey(key)).initialValue;
 
 void main() {
   testWidgets('空列表无需 Group 即可新建，独立 POST 携带全部参数契约', (tester) async {
@@ -289,7 +288,9 @@ void main() {
     expect(find.text('API Key'), findsOneWidget);
     expect(find.text('API Key（必填）'), findsNothing);
     expect(
-      tester.widget<Switch>(find.byKey(const Key('upstream-effort-enabled'))).value,
+      tester
+          .widget<Switch>(find.byKey(const Key('upstream-effort-enabled')))
+          .value,
       isTrue,
     );
     expect(
@@ -377,9 +378,7 @@ void main() {
 
     expect(
       tester
-          .widget<UpstreamAvatar>(
-            find.byKey(const Key('upstream-form-avatar')),
-          )
+          .widget<UpstreamAvatar>(find.byKey(const Key('upstream-form-avatar')))
           .logo
           .kind,
       'default',
@@ -395,9 +394,7 @@ void main() {
     const selectedLogo = Logo(kind: 'builtin', vendor: 'deepseek');
     expect(
       tester
-          .widget<UpstreamAvatar>(
-            find.byKey(const Key('upstream-form-avatar')),
-          )
+          .widget<UpstreamAvatar>(find.byKey(const Key('upstream-form-avatar')))
           .logo,
       selectedLogo,
     );
@@ -502,9 +499,7 @@ void main() {
 
     expect(
       tester
-          .widget<UpstreamAvatar>(
-            find.byKey(const Key('upstream-form-avatar')),
-          )
+          .widget<UpstreamAvatar>(find.byKey(const Key('upstream-form-avatar')))
           .logo,
       const Logo(kind: 'builtin', vendor: 'openai'),
     );
@@ -516,17 +511,19 @@ void main() {
       _dropdownValue(tester, const Key('upstream-effort-in')),
       'openai_responses',
     );
-    expect(_dropdownValue(tester, const Key('upstream-effort-off-policy')), 'omit');
     expect(
-      _dropdownValue(tester, const Key('upstream-effort-name-0')),
-      'low',
+      _dropdownValue(tester, const Key('upstream-effort-off-policy')),
+      'omit',
     );
+    expect(_dropdownValue(tester, const Key('upstream-effort-name-0')), 'low');
     expect(
       _dropdownValue(tester, const Key('upstream-effort-value-0')),
       'medium',
     );
     expect(
-      tester.widget<Switch>(find.byKey(const Key('upstream-effort-enabled'))).value,
+      tester
+          .widget<Switch>(find.byKey(const Key('upstream-effort-enabled')))
+          .value,
       isFalse,
     );
     final keyInput = find.descendant(
@@ -621,9 +618,11 @@ void main() {
     await tester.tap(find.byTooltip('编辑上游'));
     await tester.pumpAndSettle();
     expect(
-      tester.widget<CollapsibleSection>(
-        find.byKey(const Key('upstream-routing-section')),
-      ).initiallyExpanded,
+      tester
+          .widget<CollapsibleSection>(
+            find.byKey(const Key('upstream-routing-section')),
+          )
+          .initiallyExpanded,
       isTrue,
     );
     await _enter(
@@ -631,20 +630,44 @@ void main() {
       find.byKey(const Key('upstream-api-key-field')),
       'routing-secret',
     );
+    const routingValues = <String, String>{
+      'upstream-pricing-currency-field': 'EUR',
+      'upstream-pricing-input-field': '110',
+      'upstream-pricing-output-field': '220',
+      'upstream-pricing-cache-read-field': '22',
+      'upstream-pricing-request-field': '4',
+      'upstream-quota-minute-requests-field': '30',
+      'upstream-quota-minute-tokens-field': '50000',
+      'upstream-quota-day-requests-field': '500',
+      'upstream-quota-day-tokens-field': '1000000',
+    };
+    for (final entry in routingValues.entries) {
+      await _enter(tester, find.byKey(Key(entry.key)), entry.value);
+    }
     await _enter(
       tester,
-      _jsonInput(const Key('upstream-pricing-field')),
-      '{"currency":"EUR","input_micros_per_million":110,"output_micros_per_million":220,"cache_read_micros_per_million":22,"request_micros":4}',
+      find.byKey(const Key('upstream-routing-tag-key-0')),
+      'tier',
     );
     await _enter(
       tester,
-      _jsonInput(const Key('upstream-quota-field')),
-      '{"requests_per_minute":30,"tokens_per_minute":50000,"requests_per_day":500,"tokens_per_day":1000000}',
+      find.byKey(const Key('upstream-routing-tag-value-0')),
+      'gold',
+    );
+    await tester.ensureVisible(
+      find.byKey(const Key('upstream-routing-tag-add')),
+    );
+    await tester.tap(find.byKey(const Key('upstream-routing-tag-add')));
+    await tester.pump();
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-routing-tag-key-1')),
+      'team',
     );
     await _enter(
       tester,
-      _jsonInput(const Key('upstream-tags-field')),
-      '{"tier":"gold","team":"core"}',
+      find.byKey(const Key('upstream-routing-tag-value-1')),
+      'core',
     );
     await _enter(
       tester,
@@ -739,9 +762,12 @@ void main() {
       'retry-secret',
     );
     expect(
-      tester.widget<TextFormField>(
-        find.byKey(const Key('upstream-routing-region-field')),
-      ).controller!.text,
+      tester
+          .widget<TextFormField>(
+            find.byKey(const Key('upstream-routing-region-field')),
+          )
+          .controller!
+          .text,
       'retry-region',
     );
     expect(find.byKey(const Key('upstream-effort-row-0')), findsOneWidget);
@@ -802,9 +828,7 @@ void main() {
 
     expect(
       tester
-          .widget<UpstreamAvatar>(
-            find.byKey(const Key('upstream-form-avatar')),
-          )
+          .widget<UpstreamAvatar>(find.byKey(const Key('upstream-form-avatar')))
           .logo,
       const Logo(kind: 'custom', data: _pngBase64, mime: 'image/png'),
     );
@@ -901,7 +925,10 @@ void main() {
 
     await _tapKey(tester, const Key('upstream-effort-add'));
     expect(find.byKey(const Key('upstream-effort-row-0')), findsOneWidget);
-    expect(_dropdownValue(tester, const Key('upstream-effort-name-0')), 'minimal');
+    expect(
+      _dropdownValue(tester, const Key('upstream-effort-name-0')),
+      'minimal',
+    );
     expect(
       _dropdownValue(tester, const Key('upstream-effort-value-0')),
       'minimal',
@@ -940,10 +967,7 @@ void main() {
       'anthropic_effort',
     );
     expect(find.byKey(const Key('upstream-effort-off-policy')), findsOneWidget);
-    expect(
-      _dropdownValue(tester, const Key('upstream-effort-value-0')),
-      'low',
-    );
+    expect(_dropdownValue(tester, const Key('upstream-effort-value-0')), 'low');
     await _select(
       tester,
       const Key('upstream-effort-off-policy'),
@@ -955,11 +979,7 @@ void main() {
       'between_tools',
     );
 
-    await _select(
-      tester,
-      const Key('upstream-effort-format'),
-      'anthropic_off',
-    );
+    await _select(tester, const Key('upstream-effort-format'), 'anthropic_off');
     expect(find.byKey(const Key('upstream-effort-off-policy')), findsNothing);
     expect(find.byKey(const Key('upstream-effort-mode-field')), findsNothing);
     expect(find.byKey(const Key('upstream-effort-row-0')), findsNothing);
@@ -1000,8 +1020,16 @@ void main() {
           .text,
       '4096',
     );
-    await _enter(tester, find.byKey(const Key('upstream-effort-name-0')), '8192');
-    await _enter(tester, find.byKey(const Key('upstream-effort-value-0')), 'none');
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-effort-name-0')),
+      '8192',
+    );
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-effort-value-0')),
+      'none',
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -1250,7 +1278,7 @@ void main() {
     expect(find.text('没有符合当前搜索与过滤条件的上游。'), findsOneWidget);
   });
 
-  testWidgets('JSON 对象、header 字符串值与 strip 点路径在发请求前校验', (tester) async {
+  testWidgets('JSON 对象、路由非负整数、header 值与 strip 点路径在发请求前校验', (tester) async {
     final server = _Server(upstreams: const []);
     await _pump(tester, server);
     await _openCreate(tester);
@@ -1288,17 +1316,17 @@ void main() {
     await _expandSection(tester, '路由元数据');
     await _enter(
       tester,
-      _jsonInput(const Key('upstream-pricing-field')),
-      '[1,2]',
+      find.byKey(const Key('upstream-pricing-input-field')),
+      '-1',
     );
-    expect(find.textContaining('必须是 JSON 对象'), findsWidgets);
     await tester.tap(find.text('创建'));
     await tester.pumpAndSettle();
+    expect(find.text('必须是大于或等于 0 的整数'), findsWidgets);
     expect(server.writes, isEmpty);
     await _enter(
       tester,
-      _jsonInput(const Key('upstream-pricing-field')),
-      '{}',
+      find.byKey(const Key('upstream-pricing-input-field')),
+      '0',
     );
     await tester.ensureVisible(find.byKey(const Key('upstream-strip-add')));
     await tester.tap(find.byKey(const Key('upstream-strip-add')));

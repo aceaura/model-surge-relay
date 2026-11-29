@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../api_client.dart';
@@ -7,8 +9,11 @@ import '../ui/collapsible_section.dart';
 import '../ui/draft_guard.dart';
 import '../ui/feedback.dart';
 import '../ui/form_page.dart';
-import '../ui/json_field.dart';
 import '../ui/styled_dropdown.dart';
+import 'policy_rule_editor.dart';
+
+int _costOutputEstimate(int? value) =>
+    value == null || value == 0 ? 1024 : value;
 
 String retryConditionLabel(String condition) => switch (condition) {
   'transport' => '传输错误',
@@ -66,18 +71,34 @@ class _PolicyFormState extends State<PolicyForm> {
   late final TextEditingController _maxAttempts = TextEditingController(
     text: '${_source?.config?.maxAttempts ?? 0}',
   );
-  late final TextEditingController _adaptive = TextEditingController(
-    text: prettyJson(_source?.config?.adaptive?.toJson()),
+  late final TextEditingController _adaptiveMinSamples = TextEditingController(
+    text: '${_source?.config?.adaptive?.minSamples ?? 3}',
   );
-  late final TextEditingController _affinity = TextEditingController(
-    text: prettyJson(_source?.config?.affinity?.toJson()),
+  late final TextEditingController _adaptiveExploreEvery =
+      TextEditingController(
+        text: '${_source?.config?.adaptive?.exploreEvery ?? 16}',
+      );
+  late final TextEditingController _adaptiveOutputTokens =
+      TextEditingController(
+        text: '${_source?.config?.adaptive?.defaultOutputTokens ?? 1024}',
+      );
+  late final TextEditingController _affinityHeaders = TextEditingController(
+    text: _source?.config?.affinity?.headers.join(', ') ?? '',
   );
-  late final TextEditingController _cost = TextEditingController(
-    text: prettyJson(_source?.config?.cost?.toJson()),
+  late final TextEditingController _affinityBodyPaths = TextEditingController(
+    text: _source?.config?.affinity?.bodyPaths.join(', ') ?? '',
   );
-  late final TextEditingController _rule = TextEditingController(
-    text: prettyJson(_source?.config?.rule?.toJson()),
+  late String _affinityFallback =
+      _source?.config?.affinity?.fallback ?? 'failover';
+  late final TextEditingController _costCurrency = TextEditingController(
+    text: _source?.config?.cost?.currency ?? '',
   );
+  late final TextEditingController _costOutputTokens = TextEditingController(
+    text: '${_costOutputEstimate(_source?.config?.cost?.defaultOutputTokens)}',
+  );
+  late RuleConfig _ruleConfig =
+      _source?.config?.rule ??
+      const RuleConfig(unmatched: 'reject', fallbackOrder: 'failover');
   final _memberSearch = TextEditingController();
 
   late final bool _enabled = _source?.enabled ?? true;
@@ -87,32 +108,16 @@ class _PolicyFormState extends State<PolicyForm> {
   };
   late final List<PolicyUpstreamBinding> _bindings = _initialBindings();
   final _weightControllers = <String, TextEditingController>{};
-  final _advancedValid = <String, bool>{
-    'adaptive': true,
-    'affinity': true,
-    'cost': true,
-    'rule': true,
-  };
 
   String _memberQuery = '';
   String? _upstreamsError;
   String? _retryError;
+  String? _ruleError;
   bool _dirty = false;
   bool _busy = false;
 
   bool get _weighted =>
       const {'weighted_random', 'weighted_round_robin'}.contains(_mode);
-
-  String? get _advancedName => switch (_mode) {
-    'adaptive' => 'adaptive',
-    'session_affinity' => 'affinity',
-    'cost_first' => 'cost',
-    'rule_based' => 'rule',
-    _ => null,
-  };
-
-  bool get _currentAdvancedValid =>
-      _advancedName == null || _advancedValid[_advancedName] == true;
 
   String get _initialName =>
       widget.editing?.name ??
@@ -139,10 +144,13 @@ class _PolicyFormState extends State<PolicyForm> {
       _name,
       _note,
       _maxAttempts,
-      _adaptive,
-      _affinity,
-      _cost,
-      _rule,
+      _adaptiveMinSamples,
+      _adaptiveExploreEvery,
+      _adaptiveOutputTokens,
+      _affinityHeaders,
+      _affinityBodyPaths,
+      _costCurrency,
+      _costOutputTokens,
     ]) {
       controller.addListener(_changed);
     }
@@ -159,10 +167,13 @@ class _PolicyFormState extends State<PolicyForm> {
       _name,
       _note,
       _maxAttempts,
-      _adaptive,
-      _affinity,
-      _cost,
-      _rule,
+      _adaptiveMinSamples,
+      _adaptiveExploreEvery,
+      _adaptiveOutputTokens,
+      _affinityHeaders,
+      _affinityBodyPaths,
+      _costCurrency,
+      _costOutputTokens,
     ]) {
       controller
         ..removeListener(_changed)
@@ -197,15 +208,44 @@ class _PolicyFormState extends State<PolicyForm> {
     return true;
   }
 
+  String _ruleSnapshot(RuleConfig config) => jsonEncode(
+    RuleConfig(
+      rules: config.rules,
+      unmatched: config.unmatched.isEmpty ? 'reject' : config.unmatched,
+      fallbackOrder: config.fallbackOrder.isEmpty
+          ? 'failover'
+          : config.fallbackOrder,
+    ).toJson(),
+  );
+
   bool _computeDirty() =>
       _name.text.trim() != _initialName ||
       _note.text.trim() != (_source?.note ?? '') ||
       _mode != (_source?.mode ?? 'failover') ||
       _maxAttempts.text != '${_source?.config?.maxAttempts ?? 0}' ||
-      _adaptive.text != prettyJson(_source?.config?.adaptive?.toJson()) ||
-      _affinity.text != prettyJson(_source?.config?.affinity?.toJson()) ||
-      _cost.text != prettyJson(_source?.config?.cost?.toJson()) ||
-      _rule.text != prettyJson(_source?.config?.rule?.toJson()) ||
+      _adaptiveMinSamples.text !=
+          '${_source?.config?.adaptive?.minSamples ?? 3}' ||
+      _adaptiveExploreEvery.text !=
+          '${_source?.config?.adaptive?.exploreEvery ?? 16}' ||
+      _adaptiveOutputTokens.text !=
+          '${_source?.config?.adaptive?.defaultOutputTokens ?? 1024}' ||
+      _affinityHeaders.text !=
+          (_source?.config?.affinity?.headers.join(', ') ?? '') ||
+      _affinityBodyPaths.text !=
+          (_source?.config?.affinity?.bodyPaths.join(', ') ?? '') ||
+      _affinityFallback !=
+          (_source?.config?.affinity?.fallback ?? 'failover') ||
+      _costCurrency.text.trim() != (_source?.config?.cost?.currency ?? '') ||
+      _costOutputTokens.text !=
+          '${_costOutputEstimate(_source?.config?.cost?.defaultOutputTokens)}' ||
+      _ruleSnapshot(_ruleConfig) !=
+          _ruleSnapshot(
+            _source?.config?.rule ??
+                const RuleConfig(
+                  unmatched: 'reject',
+                  fallbackOrder: 'failover',
+                ),
+          ) ||
       !_sameRetryConditions() ||
       !_sameBindings();
 
@@ -246,6 +286,45 @@ class _PolicyFormState extends State<PolicyForm> {
     return null;
   }
 
+  String? _validatePositiveInt(String? value) {
+    final number = int.tryParse((value ?? '').trim());
+    return number == null || number < 1 ? '必须是大于或等于 1 的整数' : null;
+  }
+
+  List<String> _csvValues(TextEditingController controller) => [
+    for (final value in controller.text.split(','))
+      if (value.trim().isNotEmpty) value.trim(),
+  ];
+
+  String? _validateAffinityHeaders(String? value) {
+    const sensitive = {
+      'authorization',
+      'proxy-authorization',
+      'cookie',
+      'set-cookie',
+      'x-api-key',
+      'api-key',
+      'x-auth-token',
+      'x-access-token',
+    };
+    for (final header in (value ?? '').split(',')) {
+      if (sensitive.contains(header.trim().toLowerCase())) {
+        return '不能使用认证或 Cookie 请求头作为会话键';
+      }
+    }
+    return null;
+  }
+
+  String? _validateAffinityBodyPaths(String? value) {
+    for (final path in (value ?? '').split(',')) {
+      final trimmed = path.trim();
+      if (trimmed.isNotEmpty && !trimmed.startsWith('/')) {
+        return 'Body 路径必须是以 / 开头的 JSON Pointer';
+      }
+    }
+    return null;
+  }
+
   Future<void> _cancel() async {
     if (_busy) return;
     if (_dirty && !await confirmDiscard(context, action: '取消编辑')) return;
@@ -275,21 +354,21 @@ class _PolicyFormState extends State<PolicyForm> {
       });
     }
 
-    if (!_currentAdvancedValid) return;
-    Map<String, dynamic>? advancedJson;
-    if (_advancedName != null) {
-      final controller = switch (_advancedName!) {
-        'adaptive' => _adaptive,
-        'affinity' => _affinity,
-        'cost' => _cost,
-        _ => _rule,
-      };
-      if (controller.text.trim().isNotEmpty) {
-        final (parsed, error) = parseJsonObject(controller.text);
-        if (error != null) return;
-        advancedJson = parsed;
+    if (_mode == 'rule_based') {
+      final names = _ruleConfig.rules.map((rule) => rule.name.trim()).toList();
+      final ruleError = names.toSet().length != names.length
+          ? '规则名称不能重复'
+          : _ruleConfig.rules.length > 64
+          ? '规则最多支持 64 条'
+          : _ruleConfig.rules.any((rule) => rule.when.length > 32)
+          ? '每条规则最多支持 32 个条件'
+          : null;
+      if (ruleError != null) {
+        setState(() => _ruleError = ruleError);
+        return;
       }
     }
+    if (_ruleError != null) setState(() => _ruleError = null);
 
     final draft = PolicyDraft(
       id: widget.editing?.id ?? '',
@@ -303,18 +382,29 @@ class _PolicyFormState extends State<PolicyForm> {
           for (final condition in retryConditions)
             if (_retryOn.contains(condition)) condition,
         ],
-        adaptive: _mode == 'adaptive' && advancedJson != null
-            ? AdaptiveConfig.fromJson(advancedJson)
+        adaptive: _mode == 'adaptive'
+            ? AdaptiveConfig(
+                minSamples: int.parse(_adaptiveMinSamples.text.trim()),
+                exploreEvery: int.parse(_adaptiveExploreEvery.text.trim()),
+                defaultOutputTokens: int.parse(
+                  _adaptiveOutputTokens.text.trim(),
+                ),
+              )
             : null,
-        affinity: _mode == 'session_affinity' && advancedJson != null
-            ? AffinityConfig.fromJson(advancedJson)
+        affinity: _mode == 'session_affinity'
+            ? AffinityConfig(
+                headers: _csvValues(_affinityHeaders),
+                bodyPaths: _csvValues(_affinityBodyPaths),
+                fallback: _affinityFallback,
+              )
             : null,
-        cost: _mode == 'cost_first' && advancedJson != null
-            ? CostConfig.fromJson(advancedJson)
+        cost: _mode == 'cost_first'
+            ? CostConfig(
+                currency: _costCurrency.text.trim(),
+                defaultOutputTokens: int.parse(_costOutputTokens.text.trim()),
+              )
             : null,
-        rule: _mode == 'rule_based' && advancedJson != null
-            ? RuleConfig.fromJson(advancedJson)
-            : null,
+        rule: _mode == 'rule_based' ? _ruleConfig : null,
       ),
       upstreams: [
         for (final binding in _bindings)
@@ -414,7 +504,7 @@ class _PolicyFormState extends State<PolicyForm> {
       avatar: const ModelConfigAvatar(),
       onCancel: _cancel,
       onSubmit: _submit,
-      submitEnabled: _currentAdvancedValid,
+      submitEnabled: true,
       submitLabel: _isEdit ? '保存' : '创建',
       busy: _busy,
       child: FocusScope(
@@ -577,69 +667,260 @@ class _PolicyFormState extends State<PolicyForm> {
               style: TextStyle(fontSize: 12, color: context.tokens.danger),
             ),
           ),
-        if (_mode == 'adaptive') ...[
-          const SizedBox(height: 20),
-          _advancedEditor(
-            name: 'adaptive',
-            controller: _adaptive,
-            label: 'adaptive JSON（可选）',
-            helper:
-                '缺省值：min_samples=3、explore_every=16、default_output_tokens=1024',
+        ...?_modeSpecificConfiguration(),
+        if (_mode == 'rule_based' && _ruleError != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              _ruleError!,
+              style: TextStyle(fontSize: 12, color: context.tokens.danger),
+            ),
           ),
-        ],
-        if (_mode == 'session_affinity') ...[
-          const SizedBox(height: 20),
-          _advancedEditor(
-            name: 'affinity',
-            controller: _affinity,
-            label: 'affinity JSON（可选）',
-            helper: '配置 headers、body_paths 与 fallback；fallback 缺省为 failover',
-          ),
-        ],
-        if (_mode == 'cost_first') ...[
-          const SizedBox(height: 20),
-          _advancedEditor(
-            name: 'cost',
-            controller: _cost,
-            label: 'cost JSON（可选）',
-            helper: '配置 currency 与 default_output_tokens，用于候选成本估算',
-          ),
-        ],
-        if (_mode == 'rule_based') ...[
-          const SizedBox(height: 20),
-          _advancedEditor(
-            name: 'rule',
-            controller: _rule,
-            label: 'rule JSON（可选）',
-            helper:
-                '配置 rules、unmatched（reject/all）与 fallback_order；规则条件与过滤条件保持后端 JSON 结构',
-          ),
-        ],
       ],
     ),
   );
 
-  Widget _advancedEditor({
-    required String name,
-    required TextEditingController controller,
+  List<Widget>? _modeSpecificConfiguration() {
+    final content = switch (_mode) {
+      'weighted_random' || 'weighted_round_robin' => _modeInfo(
+        '成员权重',
+        '在下方上游成员列表逐行设置权重，范围 1–10000；权重只影响当前策略。',
+      ),
+      'adaptive' => FormSection(
+        title: '自适应参数',
+        desc: '冷启动采样后按预计完成时间排序，并保留周期探索。',
+        child: Column(
+          children: [
+            FormRow2(
+              _positiveIntField(
+                key: const Key('policy-adaptive-min-samples-field'),
+                label: '最少性能样本数',
+                controller: _adaptiveMinSamples,
+              ),
+              _positiveIntField(
+                key: const Key('policy-adaptive-explore-every-field'),
+                label: '每隔多少次请求探索',
+                controller: _adaptiveExploreEvery,
+              ),
+            ),
+            const SizedBox(height: 16),
+            _positiveIntField(
+              key: const Key('policy-adaptive-output-tokens-field'),
+              label: '默认输出 Token 估算',
+              controller: _adaptiveOutputTokens,
+            ),
+          ],
+        ),
+      ),
+      'quota_aware' => FormSection(
+        title: '上游配额',
+        desc: '每分钟和每日限额按上游分别设置，0 表示不限制；已耗尽的成员会被排除。',
+        child: _memberMetadataSummary(),
+      ),
+      'cost_first' => FormSection(
+        title: '成本估算',
+        desc: '货币代码需与上游定价一致；价格在上游的路由元数据中设置。',
+        child: Column(
+          children: [
+            FormRow2(
+              LabeledField(
+                label: '货币代码',
+                hint: '留空则接受任意已配置货币',
+                child: TextFormField(
+                  key: const Key('policy-cost-currency-field'),
+                  controller: _costCurrency,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(
+                    hintText: '例如 USD',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+              _positiveIntField(
+                key: const Key('policy-cost-output-tokens-field'),
+                label: '默认输出 Token 估算',
+                controller: _costOutputTokens,
+              ),
+            ),
+            const SizedBox(height: 14),
+            _memberMetadataSummary(),
+          ],
+        ),
+      ),
+      'session_affinity' => FormSection(
+        title: '会话键与后备调度',
+        desc: '按顺序从 Header、Body JSON Pointer 提取会话键；找不到时使用后备模式。',
+        child: Column(
+          children: [
+            FormRow2(
+              LabeledField(
+                label: '会话 Header',
+                hint: '逗号分隔；禁止认证与 Cookie 请求头',
+                child: TextFormField(
+                  key: const Key('policy-affinity-headers-field'),
+                  controller: _affinityHeaders,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(
+                    hintText: '例如 x-session-id, x-tenant-id',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: _validateAffinityHeaders,
+                ),
+              ),
+              LabeledField(
+                label: 'Body 路径',
+                hint: '逗号分隔的 JSON Pointer',
+                child: TextFormField(
+                  key: const Key('policy-affinity-body-paths-field'),
+                  controller: _affinityBodyPaths,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(
+                    hintText: '例如 /metadata/session, /user/id',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: _validateAffinityBodyPaths,
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            LabeledField(
+              label: '缺少会话键时的后备模式',
+              child: StyledDropdown(
+                key: const Key('policy-affinity-fallback-field'),
+                value: _affinityFallback,
+                options: const [
+                  'failover',
+                  'round_robin',
+                  'random',
+                  'weighted_random',
+                  'weighted_round_robin',
+                  'least_inflight',
+                  'adaptive',
+                  'quota_aware',
+                  'cost_first',
+                ],
+                labelOf: policyModeLabel,
+                tooltipOf: policyModeDescription,
+                enabled: !_busy,
+                decoration: const InputDecoration(border: OutlineInputBorder()),
+                onChanged: (value) {
+                  if (value == null) return;
+                  _mutate(() => _affinityFallback = value);
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      'rule_based' => FormSection(
+        title: '规则与未匹配行为',
+        desc: '按顺序使用第一条命中规则；规则可筛选上游区域、合规、能力和标签。',
+        child: PolicyRuleEditor(
+          key: const Key('policy-rule-editor'),
+          initialValue: _ruleConfig,
+          enabled: !_busy,
+          onChanged: (value) {
+            _mutate(() {
+              _ruleConfig = value;
+              _ruleError = null;
+            });
+          },
+        ),
+      ),
+      _ => null,
+    };
+    if (content == null) return null;
+    return [const SizedBox(height: 20), content];
+  }
+
+  Widget _positiveIntField({
+    required Key key,
     required String label,
-    required String helper,
+    required TextEditingController controller,
   }) => LabeledField(
-    label: '高级调度配置',
-    hint: '只随当前调度模式提交；切换到其他模式会保留草稿但不会发送此配置',
-    child: JsonField(
-      key: Key('policy-$name-field'),
-      label: label,
-      helper: helper,
+    label: label,
+    child: TextFormField(
+      key: key,
       controller: controller,
-      minLines: 4,
-      maxLines: 10,
-      onValidityChanged: (valid) {
-        _advancedValid[name] = valid;
-        if (mounted) setState(() {});
-      },
+      enabled: !_busy,
+      keyboardType: TextInputType.number,
+      decoration: const InputDecoration(border: OutlineInputBorder()),
+      validator: _validatePositiveInt,
     ),
   );
+
+  Widget _modeInfo(String title, String description) => FormSection(
+    title: title,
+    desc: description,
+    child: const SizedBox.shrink(),
+  );
+
+  Widget _memberMetadataSummary() {
+    if (_bindings.isEmpty) {
+      return Text(
+        '尚未选择上游成员；保存启用策略前请先选择成员。',
+        style: TextStyle(fontSize: 12, color: context.tokens.faint),
+      );
+    }
+    return Column(
+      children: [
+        for (final binding in _bindings)
+          Container(
+            margin: const EdgeInsets.only(bottom: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: context.tokens.bg,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    binding.upstream.name,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Flexible(
+                  flex: 2,
+                  child: Text(
+                    _mode == 'quota_aware'
+                        ? _quotaSummary(binding.upstream)
+                        : _pricingSummary(binding.upstream),
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: context.tokens.faint,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Text(
+            '修改位置：上游管理 → 编辑上游 → 路由元数据',
+            style: TextStyle(fontSize: 11.5, color: context.tokens.faint),
+          ),
+        ),
+      ],
+    );
+  }
+
+  String _quotaSummary(Upstream upstream) {
+    final quota = upstream.routing.quota;
+    return '${quota.requestsPerMinute} 请求/分 · ${quota.tokensPerMinute} Token/分\n'
+        '${quota.requestsPerDay} 请求/日 · ${quota.tokensPerDay} Token/日';
+  }
+
+  String _pricingSummary(Upstream upstream) {
+    final pricing = upstream.routing.pricing;
+    if (pricing.isEmpty) return '未配置价格';
+    return '${pricing.currency} · 输入 ${pricing.inputMicrosPerMillion} · 输出 '
+        '${pricing.outputMicrosPerMillion} 微单位/百万 Token';
+  }
 
   Widget _upstreamsSection() => CollapsibleSection(
     key: const Key('policy-upstreams-section'),

@@ -99,11 +99,14 @@ class _CollapsibleSectionState extends State<CollapsibleSection>
           ),
           AnimatedBuilder(
             animation: _controller,
-            builder: (context, child) => ClipRect(
-              child: Align(
-                alignment: Alignment.topCenter,
-                heightFactor: _controller.value,
-                child: child,
+            builder: (context, child) => ExcludeSemantics(
+              excluding: _controller.value == 0,
+              child: ClipRect(
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  heightFactor: _controller.value,
+                  child: child,
+                ),
               ),
             ),
             child: Column(

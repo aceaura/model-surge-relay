@@ -558,19 +558,39 @@ class _UpstreamFormState extends State<UpstreamForm> {
   late final TextEditingController _overrides = TextEditingController(
     text: prettyJson(_source?.overrides),
   );
-  late final TextEditingController _pricing = TextEditingController(
-    text: (_source?.routing.pricing.isEmpty ?? true)
-        ? ''
-        : prettyJson(_source!.routing.pricing.toJson()),
+  late final TextEditingController _pricingCurrency = TextEditingController(
+    text: _source?.routing.pricing.currency ?? '',
   );
-  late final TextEditingController _quota = TextEditingController(
-    text: (_source?.routing.quota.isEmpty ?? true)
-        ? ''
-        : prettyJson(_source!.routing.quota.toJson()),
+  late final TextEditingController _pricingInput = TextEditingController(
+    text: '${_source?.routing.pricing.inputMicrosPerMillion ?? 0}',
   );
-  late final TextEditingController _tags = TextEditingController(
-    text: prettyJson(_source?.routing.tags),
+  late final TextEditingController _pricingOutput = TextEditingController(
+    text: '${_source?.routing.pricing.outputMicrosPerMillion ?? 0}',
   );
+  late final TextEditingController _pricingCacheRead = TextEditingController(
+    text: '${_source?.routing.pricing.cacheReadMicrosPerMillion ?? 0}',
+  );
+  late final TextEditingController _pricingRequest = TextEditingController(
+    text: '${_source?.routing.pricing.requestMicros ?? 0}',
+  );
+  late final TextEditingController _quotaMinuteRequests = TextEditingController(
+    text: '${_source?.routing.quota.requestsPerMinute ?? 0}',
+  );
+  late final TextEditingController _quotaMinuteTokens = TextEditingController(
+    text: '${_source?.routing.quota.tokensPerMinute ?? 0}',
+  );
+  late final TextEditingController _quotaDayRequests = TextEditingController(
+    text: '${_source?.routing.quota.requestsPerDay ?? 0}',
+  );
+  late final TextEditingController _quotaDayTokens = TextEditingController(
+    text: '${_source?.routing.quota.tokensPerDay ?? 0}',
+  );
+  int _nextRoutingTagRowId = 0;
+  late final List<_RoutingTagRow> _routingTagRows = [
+    for (final entry
+        in _source?.routing.tags.entries ?? const <MapEntry<String, dynamic>>[])
+      _makeRoutingTagRow(entry.key, '${entry.value}'),
+  ];
   late final TextEditingController _region = TextEditingController(
     text: _source?.routing.region ?? '',
   );
@@ -609,9 +629,6 @@ class _UpstreamFormState extends State<UpstreamForm> {
   bool _headersValid = true;
   bool _defaultsValid = true;
   bool _overridesValid = true;
-  bool _pricingValid = true;
-  bool _quotaValid = true;
-  bool _tagsValid = true;
   bool _dirty = false;
   bool _busy = false;
   String? _headersSemanticError;
@@ -620,12 +637,26 @@ class _UpstreamFormState extends State<UpstreamForm> {
       widget.editing?.name ??
       (widget.copyFrom == null ? '' : '${widget.copyFrom!.name}-copy');
 
-  String get _initialPricing => (_source?.routing.pricing.isEmpty ?? true)
-      ? ''
-      : prettyJson(_source!.routing.pricing.toJson());
-  String get _initialQuota => (_source?.routing.quota.isEmpty ?? true)
-      ? ''
-      : prettyJson(_source!.routing.quota.toJson());
+  _RoutingTagRow _makeRoutingTagRow([String key = '', String value = '']) =>
+      _RoutingTagRow(_nextRoutingTagRowId++, key, value);
+
+  Map<String, String> get _routingTagValues => {
+    for (final row in _routingTagRows)
+      if (row.key.text.trim().isNotEmpty)
+        row.key.text.trim(): row.value.text.trim(),
+  };
+
+  bool _sameRoutingTags() {
+    final initial = <String, String>{
+      for (final entry
+          in _source?.routing.tags.entries ??
+              const <MapEntry<String, dynamic>>[])
+        entry.key: '${entry.value}',
+    };
+    if (_routingTagRows.any((row) => row.key.text.trim().isEmpty)) return false;
+    if (_routingTagValues.length != _routingTagRows.length) return false;
+    return mapEquals(initial, _routingTagValues);
+  }
 
   List<String> get _complianceValues => [
     for (final value in _compliance.text.split(','))
@@ -672,15 +703,24 @@ class _UpstreamFormState extends State<UpstreamForm> {
       _headers,
       _defaults,
       _overrides,
-      _pricing,
-      _quota,
-      _tags,
+      _pricingCurrency,
+      _pricingInput,
+      _pricingOutput,
+      _pricingCacheRead,
+      _pricingRequest,
+      _quotaMinuteRequests,
+      _quotaMinuteTokens,
+      _quotaDayRequests,
+      _quotaDayTokens,
       _region,
       _compliance,
       _capabilities,
       _apiKey,
     ]) {
       controller.addListener(_changed);
+    }
+    for (final row in _routingTagRows) {
+      row.addListener(_changed);
     }
     for (final row in _stripRows) {
       row.controller.addListener(_changed);
@@ -696,9 +736,15 @@ class _UpstreamFormState extends State<UpstreamForm> {
       _headers,
       _defaults,
       _overrides,
-      _pricing,
-      _quota,
-      _tags,
+      _pricingCurrency,
+      _pricingInput,
+      _pricingOutput,
+      _pricingCacheRead,
+      _pricingRequest,
+      _quotaMinuteRequests,
+      _quotaMinuteTokens,
+      _quotaDayRequests,
+      _quotaDayTokens,
       _region,
       _compliance,
       _capabilities,
@@ -707,6 +753,9 @@ class _UpstreamFormState extends State<UpstreamForm> {
       controller
         ..removeListener(_changed)
         ..dispose();
+    }
+    for (final row in _routingTagRows) {
+      row.dispose(_changed);
     }
     for (final row in _stripRows) {
       row.dispose(_changed);
@@ -743,9 +792,25 @@ class _UpstreamFormState extends State<UpstreamForm> {
       _headers.text != prettyJson(_source?.headers) ||
       _defaults.text != prettyJson(_source?.defaults) ||
       _overrides.text != prettyJson(_source?.overrides) ||
-      _pricing.text != _initialPricing ||
-      _quota.text != _initialQuota ||
-      _tags.text != prettyJson(_source?.routing.tags) ||
+      _pricingCurrency.text.trim() !=
+          (_source?.routing.pricing.currency ?? '') ||
+      _pricingInput.text.trim() !=
+          '${_source?.routing.pricing.inputMicrosPerMillion ?? 0}' ||
+      _pricingOutput.text.trim() !=
+          '${_source?.routing.pricing.outputMicrosPerMillion ?? 0}' ||
+      _pricingCacheRead.text.trim() !=
+          '${_source?.routing.pricing.cacheReadMicrosPerMillion ?? 0}' ||
+      _pricingRequest.text.trim() !=
+          '${_source?.routing.pricing.requestMicros ?? 0}' ||
+      _quotaMinuteRequests.text.trim() !=
+          '${_source?.routing.quota.requestsPerMinute ?? 0}' ||
+      _quotaMinuteTokens.text.trim() !=
+          '${_source?.routing.quota.tokensPerMinute ?? 0}' ||
+      _quotaDayRequests.text.trim() !=
+          '${_source?.routing.quota.requestsPerDay ?? 0}' ||
+      _quotaDayTokens.text.trim() !=
+          '${_source?.routing.quota.tokensPerDay ?? 0}' ||
+      !_sameRoutingTags() ||
       _region.text.trim() != (_source?.routing.region ?? '') ||
       _compliance.text != (_source?.routing.compliance.join(', ') ?? '') ||
       _capabilities.text != (_source?.routing.capabilities.join(', ') ?? '') ||
@@ -781,6 +846,20 @@ class _UpstreamFormState extends State<UpstreamForm> {
     return null;
   }
 
+  String? _validateNonNegativeInt(String? value) {
+    final number = int.tryParse((value ?? '').trim());
+    return number == null || number < 0 ? '必须是大于或等于 0 的整数' : null;
+  }
+
+  String? _validateTagKey(String? value) {
+    final key = (value ?? '').trim();
+    if (key.isEmpty) return '标签名不能为空';
+    final duplicates = _routingTagRows.where(
+      (row) => row.key.text.trim() == key,
+    );
+    return duplicates.length > 1 ? '标签名不能重复' : null;
+  }
+
   String? _validateStrip(String? value) {
     final path = (value ?? '').trim();
     if (path.isEmpty) return null;
@@ -803,26 +882,13 @@ class _UpstreamFormState extends State<UpstreamForm> {
 
   Future<void> _submit() async {
     if (_busy || !(_formKey.currentState?.validate() ?? false)) return;
-    if (!_headersValid ||
-        !_defaultsValid ||
-        !_overridesValid ||
-        !_pricingValid ||
-        !_quotaValid ||
-        !_tagsValid) {
-      return;
-    }
+    if (!_headersValid || !_defaultsValid || !_overridesValid) return;
     final (headerJson, headersError) = parseJsonObject(_headers.text);
     final (defaults, defaultsError) = parseJsonObject(_defaults.text);
     final (overrides, overridesError) = parseJsonObject(_overrides.text);
-    final (pricing, pricingError) = parseJsonObject(_pricing.text);
-    final (quota, quotaError) = parseJsonObject(_quota.text);
-    final (tags, tagsError) = parseJsonObject(_tags.text);
     if (headersError != null ||
         defaultsError != null ||
-        overridesError != null ||
-        pricingError != null ||
-        quotaError != null ||
-        tagsError != null) {
+        overridesError != null) {
       return;
     }
 
@@ -855,12 +921,23 @@ class _UpstreamFormState extends State<UpstreamForm> {
       apiKey: _apiKey.text.trim(),
       logo: _logo,
       routing: UpstreamRouting(
-        pricing: RoutingPricing.fromJson(pricing!),
-        quota: RoutingQuota.fromJson(quota!),
+        pricing: RoutingPricing(
+          currency: _pricingCurrency.text.trim(),
+          inputMicrosPerMillion: int.parse(_pricingInput.text.trim()),
+          outputMicrosPerMillion: int.parse(_pricingOutput.text.trim()),
+          cacheReadMicrosPerMillion: int.parse(_pricingCacheRead.text.trim()),
+          requestMicros: int.parse(_pricingRequest.text.trim()),
+        ),
+        quota: RoutingQuota(
+          requestsPerMinute: int.parse(_quotaMinuteRequests.text.trim()),
+          tokensPerMinute: int.parse(_quotaMinuteTokens.text.trim()),
+          requestsPerDay: int.parse(_quotaDayRequests.text.trim()),
+          tokensPerDay: int.parse(_quotaDayTokens.text.trim()),
+        ),
         region: _region.text.trim(),
         compliance: _complianceValues,
         capabilities: _capabilityValues,
-        tags: tags!,
+        tags: _routingTagValues,
       ),
       headers: headers,
       defaults: defaults!,
@@ -927,13 +1004,7 @@ class _UpstreamFormState extends State<UpstreamForm> {
       ),
       onCancel: _cancel,
       onSubmit: _submit,
-      submitEnabled:
-          _headersValid &&
-          _defaultsValid &&
-          _overridesValid &&
-          _pricingValid &&
-          _quotaValid &&
-          _tagsValid,
+      submitEnabled: _headersValid && _defaultsValid && _overridesValid,
       submitLabel: _isEdit ? '保存' : '创建',
       busy: _busy,
       child: FocusScope(
@@ -1215,9 +1286,8 @@ class _UpstreamFormState extends State<UpstreamForm> {
   }
 
   _EffortRow _newRow() {
-    String firstTier(List<String> levels) => levels.length > 1
-        ? levels[1]
-        : (levels.isNotEmpty ? levels[0] : '');
+    String firstTier(List<String> levels) =>
+        levels.length > 1 ? levels[1] : (levels.isNotEmpty ? levels[0] : '');
     return _makeEffortRow(
       _entryCategory == 'budget' ? '2048' : firstTier(_levelsFor(_effortIn)),
       _upstreamCategory == 'budget'
@@ -1562,6 +1632,26 @@ class _UpstreamFormState extends State<UpstreamForm> {
     ),
   );
 
+  void _mutateRouting() {
+    setState(() {});
+    _changed();
+  }
+
+  Widget _routingNumberField({
+    required Key key,
+    required String label,
+    required TextEditingController controller,
+  }) => LabeledField(
+    label: label,
+    child: TextFormField(
+      key: key,
+      controller: controller,
+      keyboardType: TextInputType.number,
+      decoration: const InputDecoration(border: OutlineInputBorder()),
+      validator: _validateNonNegativeInt,
+    ),
+  );
+
   Widget _routingSection() => CollapsibleSection(
     key: const Key('upstream-routing-section'),
     icon: Icons.alt_route,
@@ -1572,45 +1662,157 @@ class _UpstreamFormState extends State<UpstreamForm> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          '供成本、配额与规则调度读取；空 JSON 按空对象处理，数值单位与后端契约一致。',
+          '供成本、配额与规则调度读取；定价使用货币微单位，配额为 0 表示不限制。',
           style: TextStyle(fontSize: 12, color: context.tokens.faint),
         ),
         const SizedBox(height: 16),
-        JsonField(
-          key: const Key('upstream-pricing-field'),
-          label: 'pricing JSON（可空）',
-          helper: 'currency、input/output/cache_read_micros_per_million、request_micros',
-          controller: _pricing,
-          minLines: 4,
-          maxLines: 9,
-          onValidityChanged: (valid) {
-            _pricingValid = valid;
-            if (mounted) setState(() {});
-          },
+        FormSection(
+          title: '定价',
+          desc: '货币代码需与成本策略一致；每百万 Token 价格和单次请求价格均使用微单位。',
+          child: Column(
+            children: [
+              FormRow2(
+                LabeledField(
+                  label: '货币代码',
+                  hint: '例如 USD、EUR；留空表示未配置价格',
+                  child: TextFormField(
+                    key: const Key('upstream-pricing-currency-field'),
+                    controller: _pricingCurrency,
+                    decoration: const InputDecoration(
+                      hintText: 'USD',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                _routingNumberField(
+                  key: const Key('upstream-pricing-request-field'),
+                  label: '单次请求价格（微单位）',
+                  controller: _pricingRequest,
+                ),
+              ),
+              const SizedBox(height: 16),
+              FormRow2(
+                _routingNumberField(
+                  key: const Key('upstream-pricing-input-field'),
+                  label: '输入 / 百万 Token（微单位）',
+                  controller: _pricingInput,
+                ),
+                _routingNumberField(
+                  key: const Key('upstream-pricing-output-field'),
+                  label: '输出 / 百万 Token（微单位）',
+                  controller: _pricingOutput,
+                ),
+              ),
+              const SizedBox(height: 16),
+              _routingNumberField(
+                key: const Key('upstream-pricing-cache-read-field'),
+                label: '缓存读取 / 百万 Token（微单位）',
+                controller: _pricingCacheRead,
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 22),
-        JsonField(
-          key: const Key('upstream-quota-field'),
-          label: 'quota JSON（可空）',
-          helper: 'requests/tokens_per_minute 与 requests/tokens_per_day',
-          controller: _quota,
-          minLines: 4,
-          maxLines: 8,
-          onValidityChanged: (valid) {
-            _quotaValid = valid;
-            if (mounted) setState(() {});
-          },
+        FormSection(
+          title: '配额',
+          desc: '仅统计本网关观测到的请求与 Token；0 表示对应窗口不限制。',
+          child: Column(
+            children: [
+              FormRow2(
+                _routingNumberField(
+                  key: const Key('upstream-quota-minute-requests-field'),
+                  label: '每分钟请求数',
+                  controller: _quotaMinuteRequests,
+                ),
+                _routingNumberField(
+                  key: const Key('upstream-quota-minute-tokens-field'),
+                  label: '每分钟 Token 数',
+                  controller: _quotaMinuteTokens,
+                ),
+              ),
+              const SizedBox(height: 16),
+              FormRow2(
+                _routingNumberField(
+                  key: const Key('upstream-quota-day-requests-field'),
+                  label: '每日请求数（UTC）',
+                  controller: _quotaDayRequests,
+                ),
+                _routingNumberField(
+                  key: const Key('upstream-quota-day-tokens-field'),
+                  label: '每日 Token 数（UTC）',
+                  controller: _quotaDayTokens,
+                ),
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 22),
-        JsonField(
-          key: const Key('upstream-tags-field'),
-          label: 'tags JSON（可空）',
-          helper: '任意字符串键标签对象，例如 {"tier":"gold","team":"core"}',
-          controller: _tags,
-          onValidityChanged: (valid) {
-            _tagsValid = valid;
-            if (mounted) setState(() {});
-          },
+        FormSection(
+          title: '自定义标签',
+          desc: '供规则路由的 tags 条件进行精确匹配。',
+          child: Column(
+            children: [
+              for (final row in _routingTagRows)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          key: row.keyFieldKey,
+                          controller: row.key,
+                          decoration: const InputDecoration(
+                            labelText: '标签名',
+                            hintText: '例如 tier',
+                            border: OutlineInputBorder(),
+                          ),
+                          validator: _validateTagKey,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextFormField(
+                          key: row.valueFieldKey,
+                          controller: row.value,
+                          decoration: const InputDecoration(
+                            labelText: '标签值',
+                            hintText: '例如 gold',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        key: row.deleteFieldKey,
+                        tooltip: '删除标签',
+                        onPressed: () {
+                          final removed = _routingTagRows.removeAt(
+                            _routingTagRows.indexOf(row),
+                          );
+                          removed.dispose(_changed);
+                          _mutateRouting();
+                        },
+                        icon: const Icon(Icons.remove_circle_outline),
+                      ),
+                    ],
+                  ),
+                ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  key: const Key('upstream-routing-tag-add'),
+                  onPressed: () {
+                    final row = _makeRoutingTagRow();
+                    row.addListener(_changed);
+                    _routingTagRows.add(row);
+                    _mutateRouting();
+                  },
+                  icon: const Icon(Icons.add, size: 16),
+                  label: const Text('添加标签'),
+                ),
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 20),
         FormRow2(
@@ -1735,6 +1937,34 @@ class _EffortRow {
   Key get nameKey => ValueKey('upstream-effort-name-$id');
   Key get valueKey => ValueKey('upstream-effort-value-$id');
   Key get deleteKey => ValueKey('upstream-effort-del-$id');
+}
+
+class _RoutingTagRow {
+  _RoutingTagRow(this.id, String key, String value)
+    : key = TextEditingController(text: key),
+      value = TextEditingController(text: value);
+
+  final int id;
+  final TextEditingController key;
+  final TextEditingController value;
+
+  Key get keyFieldKey => ValueKey('upstream-routing-tag-key-$id');
+  Key get valueFieldKey => ValueKey('upstream-routing-tag-value-$id');
+  Key get deleteFieldKey => ValueKey('upstream-routing-tag-del-$id');
+
+  void addListener(VoidCallback listener) {
+    key.addListener(listener);
+    value.addListener(listener);
+  }
+
+  void dispose(VoidCallback listener) {
+    key
+      ..removeListener(listener)
+      ..dispose();
+    value
+      ..removeListener(listener)
+      ..dispose();
+  }
 }
 
 class _StripRow {
