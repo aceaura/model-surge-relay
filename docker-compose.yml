@@ -2,6 +2,8 @@ services:
   postgres:
     container_name: model-surge-relay-postgres
     image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "/usr/local/bin/msr-postgres-entrypoint.sh"]
+    restart: unless-stopped
     environment:
       POSTGRES_USER: msr
       POSTGRES_PASSWORD: ${MSR_PG_PASSWORD:-msr}
@@ -9,7 +11,9 @@ services:
     ports:
       - "127.0.0.1:5433:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres-entrypoint.sh:/usr/local/bin/msr-postgres-entrypoint.sh:ro
+      - pgsql-config:/etc/postgresql
+      - pgsql-data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U msr -d msr"]
       interval: 5s
@@ -19,7 +23,8 @@ services:
   redis:
     container_name: model-surge-relay-redis
     image: redis:7-alpine
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    entrypoint: ["/bin/sh", "/usr/local/bin/msr-redis-entrypoint.sh"]
+    restart: unless-stopped
     ports:
       - "127.0.0.1:6380:6379"
     healthcheck:
@@ -27,6 +32,10 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    volumes:
+      - ./deploy/redis-entrypoint.sh:/usr/local/bin/msr-redis-entrypoint.sh:ro
+      - redis-config:/usr/local/etc/redis
+      - redis-data:/data
 
   backend:
     container_name: model-surge-relay-backend
@@ -55,7 +64,20 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
-  pgdata:
+  pgsql-config:
+    name: model-surge-relay-pgsql-config
+    external: true
+  pgsql-data:
+    name: model-surge-relay-pgsql-data
+    external: true
+  redis-config:
+    name: model-surge-relay-redis-config
+    external: true
+  redis-data:
+    name: model-surge-relay-redis-data
+    external: true

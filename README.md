@@ -25,10 +25,16 @@ PostgreSQL 保存全部实体、策略配置、绑定、运行态和轮询游标
 ```bash
 export MSR_GATEWAY_KEY='替换为客户端调用密钥'
 export MSR_ADMIN_KEY='替换为独立管理密钥'
+docker volume create model-surge-relay-pgsql-config
+docker volume create model-surge-relay-pgsql-data
+docker volume create model-surge-relay-redis-config
+docker volume create model-surge-relay-redis-data
 docker compose up -d --build
 ```
 
 Compose 提供 PostgreSQL 16、Redis 7 和后端。管理面绑定 `127.0.0.1:12346`，公共协议面绑定 `127.0.0.1:12347`，两个监听仅挂载各自接口和 `GET /healthz`。开发环境的 PG/Redis 分别映射到本机 `5433/6380`，生产部署不应公开这些端口。
+
+存储与 Upstream 一致使用四个外部命名卷：`pgsql-config` 保存 PG 主配置，`pgsql-data` 保存数据目录，`redis-config` 保存 redis.conf，`redis-data` 保存 Redis 数据。配置卷只在缺失时初始化，重建不覆盖管理员修改；四个卷在 `docker compose down` 后仍保留。容器固定命名为 `model-surge-relay-postgres/redis/backend`，不使用 Compose 默认数字后缀。
 
 启动 `frontend/` 下的 Flutter Windows 管理端，在「连接设置」填写 `http://127.0.0.1:12346` 和 `MSR_ADMIN_KEY`，然后依次：
 
@@ -59,7 +65,7 @@ curl http://127.0.0.1:12347/v1/chat/completions \
 
 路由先过滤策略、成员和 Upstream 的启停、协议与冷却状态，再按策略生成候选。`failover` 按成员 `position` 依次执行；`round_robin` 使用 PostgreSQL 持久化游标轮换起点；`custom` 可配置顺序、全局尝试上限及传输、401、403、408、429、5xx 切换条件。同一 Upstream 在一次请求中至多尝试一次，单请求重试不会重复推进轮询游标。
 
-Relay 改写上游地址、认证头和真实 `model`，再按 defaults（缺失才填）→ overrides（强制覆盖）→ strip（点路径最后删除）处理参数。`stream=true` 时逐块转发原生 SSE。`GET /v1/models` 返回已启用 Downstream，并根据当前有效两级绑定动态推导协议数组。
+Relay 改写上游地址、认证头和真实 `model`，再按 defaults（缺失才填）→ overrides（强制覆盖）→ strip（点路径最后删除）处理参数。`stream=true` 时逐块转发原生 SSE。`GET /v1/models` 返回已启用 Downstream，并根据其唯一策略的有效成员动态推导协议数组。
 
 ## 故障切换与缓存
 
