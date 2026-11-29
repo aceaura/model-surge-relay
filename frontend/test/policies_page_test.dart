@@ -434,6 +434,33 @@ void main() {
     expect(find.byKey(const Key('policy-upstream-option-u1')), findsOneWidget);
     expect(find.byKey(const Key('policy-member-u1')), findsOneWidget);
     expect(
+      tester.getRect(find.byKey(const Key('policy-upstreams-section'))).top,
+      lessThan(
+        tester.getRect(find.byKey(const Key('policy-strategy-section'))).top,
+      ),
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('policy-upstreams-section')),
+        matching: find.byKey(const Key('policy-member-u1')),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('policy-strategy-section')),
+        matching: find.byKey(const Key('policy-member-u1')),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('policy-member-order-section')),
+        matching: find.byKey(const Key('policy-member-u1')),
+      ),
+      findsOneWidget,
+    );
+    expect(
       tester
           .widget<CheckboxListTile>(
             find.byKey(const Key('policy-upstream-option-u1')),

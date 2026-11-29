@@ -530,9 +530,9 @@ class _PolicyFormState extends State<PolicyForm> {
               children: [
                 _basicSection(),
                 const SizedBox(height: 26),
-                _strategySection(),
-                const SizedBox(height: 26),
                 _upstreamsSection(),
+                const SizedBox(height: 26),
+                _strategySection(),
               ],
             ),
           ),
@@ -688,15 +688,40 @@ class _PolicyFormState extends State<PolicyForm> {
               style: TextStyle(fontSize: 12, color: context.tokens.danger),
             ),
           ),
+        const SizedBox(height: 20),
+        _memberOrderSection(),
       ],
     ),
+  );
+
+  Widget _memberOrderSection() => FormSection(
+    key: const Key('policy-member-order-section'),
+    title: '成员顺序',
+    desc: _dragOrder
+        ? '${_bindings.length} 个已选成员 · 拖动排序图标，或使用上下按钮'
+        : '${_bindings.length} 个已选成员 · 使用上下按钮调整顺序',
+    child: _bindings.isEmpty
+        ? Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+            decoration: BoxDecoration(
+              color: context.tokens.bg,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: context.tokens.border),
+            ),
+            child: Text(
+              widget.upstreams.isEmpty ? '还没有上游，请先到上游页创建。' : '尚未选择上游。',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12.5, color: context.tokens.faint),
+            ),
+          )
+        : _selectedMembers(),
   );
 
   List<Widget>? _modeSpecificConfiguration() {
     final content = switch (_mode) {
       'weighted_random' || 'weighted_round_robin' => _modeInfo(
         '成员权重',
-        '在下方上游成员列表逐行设置权重，范围 1–10000；权重只影响当前策略。',
+        '在下方成员顺序列表逐行设置权重，范围 1–10000；权重只影响当前策略。',
       ),
       'adaptive' => FormSection(
         title: '自适应参数',
@@ -938,7 +963,7 @@ class _PolicyFormState extends State<PolicyForm> {
     key: const Key('policy-upstreams-section'),
     icon: Icons.dns_outlined,
     title: '上游成员',
-    subtitle: '${_bindings.length} 个已选成员 · 数组顺序即故障转移顺序',
+    subtitle: '${_bindings.length} 个已选成员 · 只管理上游目录与数量',
     initiallyExpanded: true,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -965,39 +990,6 @@ class _PolicyFormState extends State<PolicyForm> {
             ],
           ),
         ),
-        const SizedBox(height: 22),
-        Text(
-          '已选成员（按顺序执行）',
-          style: TextStyle(
-            fontSize: 13.5,
-            fontWeight: FontWeight.w600,
-            color: context.tokens.ink,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          _dragOrder
-              ? '拖动排序图标，或使用上下按钮；成员启停只影响当前策略。'
-              : '使用上下按钮排序；成员启停只影响当前策略，不修改上游全局状态。',
-          style: TextStyle(fontSize: 12, color: context.tokens.faint),
-        ),
-        const SizedBox(height: 10),
-        if (_bindings.isEmpty)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
-            decoration: BoxDecoration(
-              color: context.tokens.bg,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: context.tokens.border),
-            ),
-            child: Text(
-              widget.upstreams.isEmpty ? '还没有上游，请先到上游页创建。' : '尚未选择上游。',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12.5, color: context.tokens.faint),
-            ),
-          )
-        else
-          _selectedMembers(),
         if (_upstreamsError != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
