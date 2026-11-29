@@ -558,6 +558,28 @@ class _UpstreamFormState extends State<UpstreamForm> {
   late final TextEditingController _overrides = TextEditingController(
     text: prettyJson(_source?.overrides),
   );
+  late final TextEditingController _pricing = TextEditingController(
+    text: (_source?.routing.pricing.isEmpty ?? true)
+        ? ''
+        : prettyJson(_source!.routing.pricing.toJson()),
+  );
+  late final TextEditingController _quota = TextEditingController(
+    text: (_source?.routing.quota.isEmpty ?? true)
+        ? ''
+        : prettyJson(_source!.routing.quota.toJson()),
+  );
+  late final TextEditingController _tags = TextEditingController(
+    text: prettyJson(_source?.routing.tags),
+  );
+  late final TextEditingController _region = TextEditingController(
+    text: _source?.routing.region ?? '',
+  );
+  late final TextEditingController _compliance = TextEditingController(
+    text: _source?.routing.compliance.join(', ') ?? '',
+  );
+  late final TextEditingController _capabilities = TextEditingController(
+    text: _source?.routing.capabilities.join(', ') ?? '',
+  );
   final _apiKey = TextEditingController();
 
   late String _protocol = _source?.protocol ?? protocols.first;
@@ -587,6 +609,9 @@ class _UpstreamFormState extends State<UpstreamForm> {
   bool _headersValid = true;
   bool _defaultsValid = true;
   bool _overridesValid = true;
+  bool _pricingValid = true;
+  bool _quotaValid = true;
+  bool _tagsValid = true;
   bool _dirty = false;
   bool _busy = false;
   String? _headersSemanticError;
@@ -594,6 +619,23 @@ class _UpstreamFormState extends State<UpstreamForm> {
   String get _initialName =>
       widget.editing?.name ??
       (widget.copyFrom == null ? '' : '${widget.copyFrom!.name}-copy');
+
+  String get _initialPricing => (_source?.routing.pricing.isEmpty ?? true)
+      ? ''
+      : prettyJson(_source!.routing.pricing.toJson());
+  String get _initialQuota => (_source?.routing.quota.isEmpty ?? true)
+      ? ''
+      : prettyJson(_source!.routing.quota.toJson());
+
+  List<String> get _complianceValues => [
+    for (final value in _compliance.text.split(','))
+      if (value.trim().isNotEmpty) value.trim(),
+  ];
+
+  List<String> get _capabilityValues => [
+    for (final value in _capabilities.text.split(','))
+      if (value.trim().isNotEmpty) value.trim(),
+  ];
 
   _EffortRow _makeEffortRow([String name = '', String value = '']) =>
       _EffortRow(_nextEffortRowId++, name, value);
@@ -630,6 +672,12 @@ class _UpstreamFormState extends State<UpstreamForm> {
       _headers,
       _defaults,
       _overrides,
+      _pricing,
+      _quota,
+      _tags,
+      _region,
+      _compliance,
+      _capabilities,
       _apiKey,
     ]) {
       controller.addListener(_changed);
@@ -648,6 +696,12 @@ class _UpstreamFormState extends State<UpstreamForm> {
       _headers,
       _defaults,
       _overrides,
+      _pricing,
+      _quota,
+      _tags,
+      _region,
+      _compliance,
+      _capabilities,
       _apiKey,
     ]) {
       controller
@@ -689,6 +743,12 @@ class _UpstreamFormState extends State<UpstreamForm> {
       _headers.text != prettyJson(_source?.headers) ||
       _defaults.text != prettyJson(_source?.defaults) ||
       _overrides.text != prettyJson(_source?.overrides) ||
+      _pricing.text != _initialPricing ||
+      _quota.text != _initialQuota ||
+      _tags.text != prettyJson(_source?.routing.tags) ||
+      _region.text.trim() != (_source?.routing.region ?? '') ||
+      _compliance.text != (_source?.routing.compliance.join(', ') ?? '') ||
+      _capabilities.text != (_source?.routing.capabilities.join(', ') ?? '') ||
       !_sameEfforts() ||
       _effortFormat != _upstreamInit(_source?.effortFormat ?? '') ||
       _effortIn != _entryInit(_source?.effortIn ?? '') ||
@@ -743,13 +803,26 @@ class _UpstreamFormState extends State<UpstreamForm> {
 
   Future<void> _submit() async {
     if (_busy || !(_formKey.currentState?.validate() ?? false)) return;
-    if (!_headersValid || !_defaultsValid || !_overridesValid) return;
+    if (!_headersValid ||
+        !_defaultsValid ||
+        !_overridesValid ||
+        !_pricingValid ||
+        !_quotaValid ||
+        !_tagsValid) {
+      return;
+    }
     final (headerJson, headersError) = parseJsonObject(_headers.text);
     final (defaults, defaultsError) = parseJsonObject(_defaults.text);
     final (overrides, overridesError) = parseJsonObject(_overrides.text);
+    final (pricing, pricingError) = parseJsonObject(_pricing.text);
+    final (quota, quotaError) = parseJsonObject(_quota.text);
+    final (tags, tagsError) = parseJsonObject(_tags.text);
     if (headersError != null ||
         defaultsError != null ||
-        overridesError != null) {
+        overridesError != null ||
+        pricingError != null ||
+        quotaError != null ||
+        tagsError != null) {
       return;
     }
 
@@ -781,6 +854,14 @@ class _UpstreamFormState extends State<UpstreamForm> {
       nativeModel: _nativeModel.text.trim(),
       apiKey: _apiKey.text.trim(),
       logo: _logo,
+      routing: UpstreamRouting(
+        pricing: RoutingPricing.fromJson(pricing!),
+        quota: RoutingQuota.fromJson(quota!),
+        region: _region.text.trim(),
+        compliance: _complianceValues,
+        capabilities: _capabilityValues,
+        tags: tags!,
+      ),
       headers: headers,
       defaults: defaults!,
       overrides: overrides!,
@@ -846,7 +927,13 @@ class _UpstreamFormState extends State<UpstreamForm> {
       ),
       onCancel: _cancel,
       onSubmit: _submit,
-      submitEnabled: _headersValid && _defaultsValid && _overridesValid,
+      submitEnabled:
+          _headersValid &&
+          _defaultsValid &&
+          _overridesValid &&
+          _pricingValid &&
+          _quotaValid &&
+          _tagsValid,
       submitLabel: _isEdit ? '保存' : '创建',
       busy: _busy,
       child: FocusScope(
@@ -865,6 +952,8 @@ class _UpstreamFormState extends State<UpstreamForm> {
                 _headersSection(),
                 const SizedBox(height: 26),
                 _paramsSection(),
+                const SizedBox(height: 26),
+                _routingSection(),
                 const SizedBox(height: 26),
                 _stripSection(),
               ],
@@ -1468,6 +1557,99 @@ class _UpstreamFormState extends State<UpstreamForm> {
             _overridesValid = valid;
             if (mounted) setState(() {});
           },
+        ),
+      ],
+    ),
+  );
+
+  Widget _routingSection() => CollapsibleSection(
+    key: const Key('upstream-routing-section'),
+    icon: Icons.alt_route,
+    title: '路由元数据',
+    subtitle: '定价 · 配额 · 区域 · 合规与能力标签',
+    initiallyExpanded: !(_source?.routing.isEmpty ?? true),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          '供成本、配额与规则调度读取；空 JSON 按空对象处理，数值单位与后端契约一致。',
+          style: TextStyle(fontSize: 12, color: context.tokens.faint),
+        ),
+        const SizedBox(height: 16),
+        JsonField(
+          key: const Key('upstream-pricing-field'),
+          label: 'pricing JSON（可空）',
+          helper: 'currency、input/output/cache_read_micros_per_million、request_micros',
+          controller: _pricing,
+          minLines: 4,
+          maxLines: 9,
+          onValidityChanged: (valid) {
+            _pricingValid = valid;
+            if (mounted) setState(() {});
+          },
+        ),
+        const SizedBox(height: 22),
+        JsonField(
+          key: const Key('upstream-quota-field'),
+          label: 'quota JSON（可空）',
+          helper: 'requests/tokens_per_minute 与 requests/tokens_per_day',
+          controller: _quota,
+          minLines: 4,
+          maxLines: 8,
+          onValidityChanged: (valid) {
+            _quotaValid = valid;
+            if (mounted) setState(() {});
+          },
+        ),
+        const SizedBox(height: 22),
+        JsonField(
+          key: const Key('upstream-tags-field'),
+          label: 'tags JSON（可空）',
+          helper: '任意字符串键标签对象，例如 {"tier":"gold","team":"core"}',
+          controller: _tags,
+          onValidityChanged: (valid) {
+            _tagsValid = valid;
+            if (mounted) setState(() {});
+          },
+        ),
+        const SizedBox(height: 20),
+        FormRow2(
+          LabeledField(
+            label: '区域',
+            child: TextFormField(
+              key: const Key('upstream-routing-region-field'),
+              controller: _region,
+              decoration: const InputDecoration(
+                hintText: '例如 cn-east-1',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ),
+          LabeledField(
+            label: '合规标签',
+            hint: '逗号分隔',
+            child: TextFormField(
+              key: const Key('upstream-routing-compliance-field'),
+              controller: _compliance,
+              decoration: const InputDecoration(
+                hintText: '例如 gdpr, pci',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 20),
+        LabeledField(
+          label: '能力标签',
+          hint: '逗号分隔；供 rule_based 的 where.capabilities 匹配',
+          child: TextFormField(
+            key: const Key('upstream-routing-capabilities-field'),
+            controller: _capabilities,
+            decoration: const InputDecoration(
+              hintText: '例如 tools, vision, json',
+              border: OutlineInputBorder(),
+            ),
+          ),
         ),
       ],
     ),

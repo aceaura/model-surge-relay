@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS upstreams (
     api_key      TEXT NOT NULL DEFAULT '',
     native_model TEXT NOT NULL,
     logo         JSONB NOT NULL DEFAULT '{"kind":"default"}'::jsonb,
+    routing      JSONB NOT NULL DEFAULT '{}'::jsonb,
     headers_json JSONB NOT NULL DEFAULT '{}'::jsonb,
     defaults       JSONB NOT NULL DEFAULT '{}'::jsonb,
     overrides      JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -46,6 +47,7 @@ CREATE TABLE IF NOT EXISTS upstreams (
 );
 
 ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS logo JSONB NOT NULL DEFAULT '{"kind":"default"}'::jsonb;
+ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS routing JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS efforts JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS effort_format TEXT NOT NULL DEFAULT '';
 ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS effort_in TEXT NOT NULL DEFAULT '';
@@ -61,8 +63,39 @@ CREATE TABLE IF NOT EXISTS upstream_runtime (
     output_tokens        BIGINT NOT NULL DEFAULT 0,
     cache_read_tokens    BIGINT NOT NULL DEFAULT 0,
     request_count        BIGINT NOT NULL DEFAULT 0,
+    ttft_ewma_ms         DOUBLE PRECISION,
+    throughput_ewma_tps  DOUBLE PRECISION,
+    last_ttft_ms         DOUBLE PRECISION,
+    last_throughput_tps  DOUBLE PRECISION,
+    latency_samples      BIGINT NOT NULL DEFAULT 0,
+    throughput_samples   BIGINT NOT NULL DEFAULT 0,
+    performance_updated_at TIMESTAMPTZ,
     updated_at           TIMESTAMPTZ NOT NULL
 );
+
+ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS ttft_ewma_ms DOUBLE PRECISION;
+ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS throughput_ewma_tps DOUBLE PRECISION;
+ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS last_ttft_ms DOUBLE PRECISION;
+ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS last_throughput_tps DOUBLE PRECISION;
+ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS latency_samples BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS throughput_samples BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS performance_updated_at TIMESTAMPTZ;
+
+-- Windowed usage starts empty on upgrade. Historical cumulative counters are
+-- intentionally not backfilled because their window boundaries are unknowable.
+CREATE TABLE IF NOT EXISTS upstream_usage_windows (
+    upstream_id      TEXT NOT NULL REFERENCES upstreams(id) ON DELETE CASCADE,
+    window_kind      TEXT NOT NULL CHECK (window_kind IN ('minute', 'day')),
+    window_start     TIMESTAMPTZ NOT NULL,
+    input_tokens     BIGINT NOT NULL DEFAULT 0,
+    output_tokens    BIGINT NOT NULL DEFAULT 0,
+    cache_read_tokens BIGINT NOT NULL DEFAULT 0,
+    request_count    BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (upstream_id, window_kind, window_start)
+);
+
+CREATE INDEX IF NOT EXISTS upstream_usage_windows_start_idx
+    ON upstream_usage_windows(window_kind, window_start);
 
 -- Build the previous N:N shape only when it is needed for a fresh database or
 -- the original Group 1:N Member upgrade. It is renamed to Policy below in the
@@ -189,9 +222,24 @@ CREATE TABLE IF NOT EXISTS policy_upstreams (
     policy_id   TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
     upstream_id TEXT NOT NULL REFERENCES upstreams(id) ON DELETE CASCADE,
     enabled     BOOLEAN NOT NULL,
+    weight      INTEGER NOT NULL DEFAULT 1,
     position    INTEGER NOT NULL,
     PRIMARY KEY (policy_id, upstream_id)
 );
+
+ALTER TABLE policy_upstreams ADD COLUMN IF NOT EXISTS weight INTEGER NOT NULL DEFAULT 1;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'policy_upstreams'::regclass AND conname = 'policy_upstreams_weight_check'
+    ) THEN
+        ALTER TABLE policy_upstreams ADD CONSTRAINT policy_upstreams_weight_check
+            CHECK (weight BETWEEN 1 AND 10000);
+    END IF;
+END
+$$;
 
 ALTER TABLE IF EXISTS downstreams ADD COLUMN IF NOT EXISTS policy_id TEXT;
 ALTER TABLE downstreams ALTER COLUMN policy_id SET NOT NULL;

@@ -96,6 +96,7 @@ Upstream 读字段：
 | `effort_budgets` | object<string,int> | 档名到正整数预算的覆盖表；显式映射行中的数字预算优先 |
 | `effort_enabled` | bool | 是否读取、转换并重写推理档；旧数据迁移默认为 `false` |
 | `strip` | array<string> | 最后执行的点路径清除列表；实际删除后回收变空的中层对象 |
+| `routing` | object | 调度元数据：`pricing`、`quota`、`region`、`compliance`、`capabilities`、`tags` |
 | `enabled` | bool | 上游全局启停 |
 | `created_at` / `updated_at` | time | 时间戳 |
 
@@ -122,6 +123,11 @@ Upstream 读字段：
   "effort_budgets":{"low":1024,"high":10000},
   "effort_enabled":true,
   "strip":["metadata.internal_trace"],
+  "routing":{
+    "pricing":{"currency":"USD","input_micros_per_million":100,"output_micros_per_million":500,"cache_read_micros_per_million":10,"request_micros":0},
+    "quota":{"requests_per_minute":600,"tokens_per_minute":1000000,"requests_per_day":10000,"tokens_per_day":20000000},
+    "region":"cn","compliance":[],"capabilities":["tools"],"tags":{"quality_tier":"declared"}
+  },
   "enabled":true
 }
 ```
@@ -131,6 +137,8 @@ POST 返回 201 + UpstreamRead。GET 返回 `{"upstreams":[...]}`。`api_key` �
 Logo 使用统一对象 `{kind,vendor?,data?,mime?}`。`default` 不携带其他字段；`builtin.vendor` 支持 `anthropic/openai/gemini/kimi/kiro/deepseek/opencode/ark/bailian`；`custom` 使用原始 base64 `data` 和 `mime`，仅支持 PNG/JPEG/WebP 且解码后不超过 256 KiB。缺省 Logo 按 `{"kind":"default"}` 处理，旧数据启动迁移后同样使用默认标识。
 
 推理档与参数定稿顺序为 **defaults → effort → overrides → strip**。显式 `effort_in` 先读取客户端字段；未命中时可回退到网关扩展字段 `reasoning_level` 数字档。命中后按 `efforts` 矫正或映射，清除已知推理档残留键，再按 `effort_format` 写入。`reasoning_level` 无论是否启用转换都会消费即删，不会发给上游。`effort_enabled=false` 时不读取、不剥离、不重写其他推理档字段。显式格式下映射档名和预算值按对应词表校验；`anthropic_off` 是无档位格式，要求 `efforts=[]`。旧写请求省略这些字段时保存为空配置并关闭转换，存量行升级也保持关闭。
+
+`routing.pricing` 使用每百万 token 的整数 micros 和请求级 micros，零值表示未知价格；`routing.quota` 的分钟/日请求与 token 限额零值表示不限。配额 token 只计算输入与输出，cache-read 不重复累加。地域、合规、能力和 tags 是管理员声明的静态事实，`quality_tier` 等标签不代表系统执行过 AI 质量评估。旧数据 `routing={}`。
 
 ### 查询、修改或删除
 
@@ -181,13 +189,31 @@ GET 列表返回 `{"policies":[...]}`，每项包含 Policy 本体及 `upstream_
     "retry_on":["transport","status_429","status_5xx"]
   },
   "upstreams":[
-    {"upstream_id":"upstream-2","enabled":true},
-    {"upstream_id":"upstream-1","enabled":false}
+    {"upstream_id":"upstream-2","enabled":true,"weight":1},
+    {"upstream_id":"upstream-1","enabled":false,"weight":3}
   ]
 }
 ```
 
 `mode` 为 `failover`、`round_robin` 或 `custom`。固定模式不得携带 `custom`；自定义模式必须包含 `order/max_attempts/retry_on`。`max_attempts` 为 1–32；大于 1 时 `retry_on` 不得为空，条件必须去重且只能来自 `transport/status_401/status_403/status_408/status_429/status_5xx`。
+
+自定义 `order` 与选择依据：
+
+| order | 实际行为 |
+| --- | --- |
+| `failover` | 按成员位置稳定排序 |
+| `round_robin` | 用持久化游标轮换候选起点 |
+| `random` | 按请求级随机种子无放回排序 |
+| `weighted_random` | 按成员 weight 加权无放回排序 |
+| `weighted_round_robin` | 按 weight 构造公平循环序列并复用游标 |
+| `least_inflight` | 每次尝试选择当前进程内在途最少的上游，并列保持成员基序 |
+| `adaptive` | 冷启动轮换，采样充足后按 TTFT 与吞吐 EWMA 排序，并周期探索 |
+| `quota_aware` | 达到分钟/日请求或 token 限额即排除，其余按配额利用率排序 |
+| `cost_first` | 按请求、估算输入和输出 token 的整数 micros 成本排序，未知价格置后 |
+| `session_affinity` | 有会话键时一致性哈希；无键时使用 `affinity.fallback` |
+| `rule_based` | 首条规则条件命中后按上游元数据过滤；默认未匹配即拒绝 |
+
+对应可选配置分别为 `adaptive`、`affinity`、`cost`、`rule`，只允许出现在同名 order 上，保存时校验数值、回退、规则条件、RE2 正则与敏感 header。权重范围为 1–10000，缺省为 1；非加权策略不读取权重。`least_inflight` 是当前进程视图，配额是本网关观测，成本输入 token 是 body 字节数估算，均不代表远端账单或余额。
 
 启用策略至少需要一个 Upstream；同一策略内 Upstream 不可重复。成员数组顺序生成 `position`，成员 `enabled` 只影响当前策略，不改变 Upstream 全局启停。目标不存在、成员重复或任一部分校验失败时整个事务回滚。
 
@@ -218,7 +244,7 @@ POST /admin/downstreams/{id}/dry-run
 ```
 
 ```json
-{"protocol":"openai_chat","tried_ids":["upstream-uuid"]}
+{"protocol":"openai_chat","tried_ids":["upstream-uuid"],"headers":{"x-session-id":"example-session"},"body":{"model":"fast","messages":[],"max_tokens":1024},"seed":42}
 ```
 
 返回唯一策略的实际执行预览：
@@ -231,12 +257,17 @@ POST /admin/downstreams/{id}/dry-run
   "effective_order":"round_robin",
   "max_attempts":3,
   "offset":8,
+  "seed":42,
+  "matched_rule":"",
+  "session_key_found":true,
   "candidates":[{
     "id":"upstream-2",
     "name":"backup",
     "protocol":"openai_chat",
     "native_model":"gpt-5.2",
     "position":1,
+    "weight":1,
+    "inflight":0,
     "policy_id":"policy-1",
     "policy_name":"fast-pool"
   }],
@@ -250,7 +281,7 @@ POST /admin/downstreams/{id}/dry-run
 }
 ```
 
-`max_attempts=0` 表示不额外限制尝试次数，固定策略也可能返回当前有效候选数作为实际上限。排除原因包括 `disabled`、`policy_disabled`、`binding_disabled`、`protocol_mismatch`、`cooling`、`already_tried`。Dry-run 不访问上游、不写运行态；轮询只读 `CurrentOffset`，不推进 PostgreSQL 游标。
+`max_attempts=0` 表示不额外限制尝试次数，固定策略也可能返回当前有效候选数作为实际上限。排除原因包括 `disabled`、`policy_disabled`、`binding_disabled`、`protocol_mismatch`、`cooling`、`already_tried`、`quota_exhausted`、`rule_unmatched`、`upstream_metadata_mismatch`。Dry-run 不访问上游、不写运行态或在途计数；所有需要游标的策略只读 `CurrentOffset`，不推进 PostgreSQL 游标。示例 headers/body 和会话原值不会出现在响应中，也不得用认证密钥作为示例会话标识。
 
 ## 运行态
 
@@ -275,12 +306,16 @@ GET /admin/runtime
     "cooling_until":"2026-11-28T01:00:00Z",
     "consecutive_failures":3,
     "usage":{"input_tokens":1200,"output_tokens":300,"cache_read_tokens":0,"request_count":1},
+    "inflight":2,
+    "ttft_ms":123.4,
+    "throughput_tps":50.2,
+    "window_usage":{"input_tokens":100,"output_tokens":20,"cache_read_tokens":0,"request_count":1},
     "updated_at":"2026-11-28T00:30:00Z"
   }]
 }
 ```
 
-`has_record=false` 时 UI 显示“无记录”。成功请求清失败计数并解除冷却；可信 Retry-After 可立即冷却。共享 Upstream 的健康与用量在所有绑定间共享。
+`has_record=false` 时 UI 显示“无记录”。成功请求清失败计数并解除冷却；可信 Retry-After 可立即冷却。共享 Upstream 的健康与用量在所有绑定间共享。`inflight` 是当前进程在途数；`ttft_ms` 和 `throughput_tps` 来自真实样本的 EWMA，未采样时为 null；`window_usage` 是当前 UTC 分钟窗口，日窗口另由调度读取。
 
 ### 重置健康状态
 
@@ -288,7 +323,7 @@ GET /admin/runtime
 DELETE /admin/runtime/{upstream_id}
 ```
 
-返回 204。清除冷却与连续失败，保留全部用量。
+返回 204。清除冷却与连续失败，保留全部用量、性能样本和配额窗口。
 
 ## 健康检查
 

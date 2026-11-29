@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../api_client.dart';
@@ -349,6 +351,10 @@ class _RuntimePageState extends State<RuntimePage> {
         DataColumn(label: Text('输出 tokens'), numeric: true),
         DataColumn(label: Text('缓存读取 tokens'), numeric: true),
         DataColumn(label: Text('请求数'), numeric: true),
+        DataColumn(label: Text('在途请求'), numeric: true),
+        DataColumn(label: Text('TTFT (ms)'), numeric: true),
+        DataColumn(label: Text('吞吐 (tokens/s)'), numeric: true),
+        DataColumn(label: Text('窗口用量')),
         DataColumn(label: Text('更新时间')),
         DataColumn(label: Text('操作')),
       ],
@@ -396,6 +402,32 @@ class _RuntimePageState extends State<RuntimePage> {
               DataCell(Text('${state.usage.outputTokens}')),
               DataCell(Text('${state.usage.cacheReadTokens}')),
               DataCell(Text('${state.usage.requestCount}')),
+              DataCell(
+                Text(
+                  state.inflight?.toString() ?? '—',
+                  key: Key('runtime-inflight-${state.upstreamId}'),
+                ),
+              ),
+              DataCell(
+                Text(
+                  state.ttftMs?.toString() ?? '—',
+                  key: Key('runtime-ttft-${state.upstreamId}'),
+                ),
+              ),
+              DataCell(
+                Text(
+                  state.throughputTps?.toString() ?? '—',
+                  key: Key('runtime-throughput-${state.upstreamId}'),
+                ),
+              ),
+              DataCell(
+                Text(
+                  state.windowUsage == null || state.windowUsage!.isEmpty
+                      ? '—'
+                      : jsonEncode(state.windowUsage),
+                  key: Key('runtime-window-${state.upstreamId}'),
+                ),
+              ),
               DataCell(
                 Text(state.updatedAt == null ? '—' : _stamp(state.updatedAt!)),
               ),

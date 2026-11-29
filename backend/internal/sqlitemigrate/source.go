@@ -35,6 +35,7 @@ type PolicyUpstreamBinding struct {
 	PolicyID   string
 	UpstreamID string
 	Enabled    bool
+	Weight     int
 	Position   int
 }
 
@@ -107,7 +108,7 @@ func ReadSnapshot(ctx context.Context, path string) (*Snapshot, error) {
 	for _, member := range members {
 		snapshot.Upstreams = append(snapshot.Upstreams, member.Upstream)
 		snapshot.PolicyUpstreams = append(snapshot.PolicyUpstreams, PolicyUpstreamBinding{
-			PolicyID: member.GroupID, UpstreamID: member.ID, Enabled: true, Position: member.Position,
+			PolicyID: member.GroupID, UpstreamID: member.ID, Enabled: true, Weight: 1, Position: member.Position,
 		})
 	}
 	if err := readRuntime(ctx, db, snapshot); err != nil {

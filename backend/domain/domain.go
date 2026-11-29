@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aceaura/model-surge-relay/backend/apperr"
+	"github.com/aceaura/model-surge-relay/backend/selection"
 )
 
 // Protocol identifies a native client/upstream wire protocol.
@@ -61,8 +62,17 @@ const (
 type SelectionOrder string
 
 const (
-	OrderFailover   SelectionOrder = "failover"
-	OrderRoundRobin SelectionOrder = "round_robin"
+	OrderFailover           SelectionOrder = "failover"
+	OrderRoundRobin         SelectionOrder = "round_robin"
+	OrderRandom             SelectionOrder = "random"
+	OrderWeightedRandom     SelectionOrder = "weighted_random"
+	OrderWeightedRoundRobin SelectionOrder = "weighted_round_robin"
+	OrderLeastInflight      SelectionOrder = "least_inflight"
+	OrderAdaptive           SelectionOrder = "adaptive"
+	OrderQuotaAware         SelectionOrder = "quota_aware"
+	OrderCostFirst          SelectionOrder = "cost_first"
+	OrderSessionAffinity    SelectionOrder = "session_affinity"
+	OrderRuleBased          SelectionOrder = "rule_based"
 )
 
 // RetryCondition identifies a failure category that permits another attempt.
@@ -79,9 +89,13 @@ const (
 
 // CustomStrategy is the complete, non-scripted custom policy configuration.
 type CustomStrategy struct {
-	Order       SelectionOrder   `json:"order"`
-	MaxAttempts int              `json:"max_attempts"`
-	RetryOn     []RetryCondition `json:"retry_on"`
+	Order       SelectionOrder            `json:"order"`
+	MaxAttempts int                       `json:"max_attempts"`
+	RetryOn     []RetryCondition          `json:"retry_on"`
+	Adaptive    *selection.AdaptiveConfig `json:"adaptive,omitempty"`
+	Affinity    *selection.AffinityConfig `json:"affinity,omitempty"`
+	Cost        *selection.CostConfig     `json:"cost,omitempty"`
+	Rule        *selection.RuleConfig     `json:"rule,omitempty"`
 }
 
 // Policy is both a reusable ordered upstream group and its relay strategy.
@@ -101,6 +115,7 @@ type Policy struct {
 type PolicyUpstreamBindingInput struct {
 	UpstreamID string `json:"upstream_id"`
 	Enabled    bool   `json:"enabled"`
+	Weight     int    `json:"weight"`
 }
 
 type PolicyInput struct {
@@ -120,13 +135,12 @@ func (input PolicyInput) Normalized() PolicyInput {
 	copy(upstreams, input.Upstreams)
 	for index := range upstreams {
 		upstreams[index].UpstreamID = strings.TrimSpace(upstreams[index].UpstreamID)
+		if upstreams[index].Weight == 0 {
+			upstreams[index].Weight = 1
+		}
 	}
 	input.Upstreams = upstreams
-	if input.Custom != nil {
-		custom := *input.Custom
-		custom.RetryOn = append([]RetryCondition{}, input.Custom.RetryOn...)
-		input.Custom = &custom
-	}
+	input.Custom = CloneCustomStrategy(input.Custom)
 	return input
 }
 
@@ -161,6 +175,9 @@ func ValidatePolicyInput(input PolicyInput) error {
 			return apperr.Field(apperr.InvalidRequest, field, "upstream binding is duplicated")
 		}
 		seen[upstreamID] = true
+		if binding.Weight != 0 && (binding.Weight < 1 || binding.Weight > 10000) {
+			return apperr.Field(apperr.InvalidRequest, fmt.Sprintf("upstreams[%d].weight", index), "weight must be between 1 and 10000")
+		}
 	}
 	return nil
 }
@@ -169,8 +186,40 @@ func validateCustomStrategy(custom *CustomStrategy) error {
 	if custom == nil {
 		return apperr.Field(apperr.InvalidRequest, "custom", "custom is required for a custom strategy")
 	}
-	if custom.Order != OrderFailover && custom.Order != OrderRoundRobin {
-		return apperr.Field(apperr.InvalidRequest, "custom.order", "order must be failover or round_robin")
+	if !custom.Order.Valid() {
+		return apperr.Field(apperr.InvalidRequest, "custom.order", "order contains an unknown selection strategy")
+	}
+	if custom.Adaptive != nil && custom.Order != OrderAdaptive {
+		return apperr.Field(apperr.InvalidRequest, "custom.adaptive", "adaptive config is only valid for adaptive order")
+	}
+	if custom.Affinity != nil && custom.Order != OrderSessionAffinity {
+		return apperr.Field(apperr.InvalidRequest, "custom.affinity", "affinity config is only valid for session_affinity order")
+	}
+	if custom.Cost != nil && custom.Order != OrderCostFirst {
+		return apperr.Field(apperr.InvalidRequest, "custom.cost", "cost config is only valid for cost_first order")
+	}
+	if custom.Rule != nil && custom.Order != OrderRuleBased {
+		return apperr.Field(apperr.InvalidRequest, "custom.rule", "rule config is only valid for rule_based order")
+	}
+	if custom.Adaptive != nil {
+		if err := custom.Adaptive.Normalize().Validate(); err != nil {
+			return apperr.Field(apperr.InvalidRequest, "custom.adaptive", err.Error())
+		}
+	}
+	if custom.Affinity != nil {
+		if err := custom.Affinity.Normalize().Validate(); err != nil {
+			return apperr.Field(apperr.InvalidRequest, "custom.affinity", err.Error())
+		}
+	}
+	if custom.Cost != nil {
+		if err := custom.Cost.Normalize().Validate(); err != nil {
+			return apperr.Field(apperr.InvalidRequest, "custom.cost", err.Error())
+		}
+	}
+	if custom.Rule != nil {
+		if err := custom.Rule.Normalize().Validate(); err != nil {
+			return apperr.Field(apperr.InvalidRequest, "custom.rule", err.Error())
+		}
 	}
 	if custom.MaxAttempts < 1 || custom.MaxAttempts > 32 {
 		return apperr.Field(apperr.InvalidRequest, "custom.max_attempts", "max_attempts must be between 1 and 32")
@@ -189,6 +238,60 @@ func validateCustomStrategy(custom *CustomStrategy) error {
 		seen[condition] = true
 	}
 	return nil
+}
+
+func (order SelectionOrder) Valid() bool {
+	switch order {
+	case OrderFailover, OrderRoundRobin, OrderRandom, OrderWeightedRandom, OrderWeightedRoundRobin,
+		OrderLeastInflight, OrderAdaptive, OrderQuotaAware, OrderCostFirst, OrderSessionAffinity, OrderRuleBased:
+		return true
+	default:
+		return false
+	}
+}
+
+// CloneCustomStrategy returns a fully detached strategy, including rule values.
+func CloneCustomStrategy(custom *CustomStrategy) *CustomStrategy {
+	if custom == nil {
+		return nil
+	}
+	cloned := *custom
+	cloned.RetryOn = append([]RetryCondition{}, custom.RetryOn...)
+	if custom.Adaptive != nil {
+		value := *custom.Adaptive
+		cloned.Adaptive = &value
+	}
+	if custom.Affinity != nil {
+		value := *custom.Affinity
+		value.Headers = append([]string{}, custom.Affinity.Headers...)
+		value.BodyPaths = append([]string{}, custom.Affinity.BodyPaths...)
+		cloned.Affinity = &value
+	}
+	if custom.Cost != nil {
+		value := *custom.Cost
+		cloned.Cost = &value
+	}
+	if custom.Rule != nil {
+		value := *custom.Rule
+		value.Rules = make([]selection.Rule, len(custom.Rule.Rules))
+		for index, rule := range custom.Rule.Rules {
+			clonedRule := rule
+			clonedRule.When = make([]selection.Condition, len(rule.When))
+			for conditionIndex, condition := range rule.When {
+				clonedCondition := condition
+				clonedCondition.Value = cloneJSONValue(condition.Value)
+				clonedCondition.Values = cloneJSONValues(condition.Values)
+				clonedRule.When[conditionIndex] = clonedCondition
+			}
+			clonedRule.Where.Regions = append([]string{}, rule.Where.Regions...)
+			clonedRule.Where.Compliance = append([]string{}, rule.Where.Compliance...)
+			clonedRule.Where.Capabilities = append([]string{}, rule.Where.Capabilities...)
+			clonedRule.Where.Tags = cloneStringMap(rule.Where.Tags)
+			value.Rules[index] = clonedRule
+		}
+		cloned.Rule = &value
+	}
+	return &cloned
 }
 
 func (condition RetryCondition) Valid() bool {
@@ -229,6 +332,7 @@ func (p Policy) EffectiveStrategy() EffectiveStrategy {
 type PolicyUpstreamBinding struct {
 	UpstreamID string   `json:"upstream_id"`
 	Enabled    bool     `json:"enabled"`
+	Weight     int      `json:"weight"`
 	Position   int      `json:"position"`
 	Upstream   Upstream `json:"-"`
 }
@@ -236,12 +340,13 @@ type PolicyUpstreamBinding struct {
 type PolicyUpstreamBindingRead struct {
 	UpstreamID string       `json:"upstream_id"`
 	Enabled    bool         `json:"enabled"`
+	Weight     int          `json:"weight"`
 	Position   int          `json:"position"`
 	Upstream   UpstreamRead `json:"upstream"`
 }
 
 func (b PolicyUpstreamBinding) Read() PolicyUpstreamBindingRead {
-	return PolicyUpstreamBindingRead{UpstreamID: b.UpstreamID, Enabled: b.Enabled,
+	return PolicyUpstreamBindingRead{UpstreamID: b.UpstreamID, Enabled: b.Enabled, Weight: b.Weight,
 		Position: b.Position, Upstream: b.Upstream.Read()}
 }
 
@@ -260,7 +365,9 @@ func (d PolicyDetail) Read() PolicyDetailRead {
 	for _, binding := range d.Upstreams {
 		upstreams = append(upstreams, binding.Read())
 	}
-	return PolicyDetailRead{Policy: d.Policy, Upstreams: upstreams}
+	policy := d.Policy
+	policy.Custom = CloneCustomStrategy(d.Policy.Custom)
+	return PolicyDetailRead{Policy: policy, Upstreams: upstreams}
 }
 
 type PolicySummary struct {
@@ -373,6 +480,7 @@ type Upstream struct {
 	APIKey        string            `json:"-"`
 	NativeModel   string            `json:"native_model"`
 	Logo          Logo              `json:"logo"`
+	Routing       UpstreamRouting   `json:"routing"`
 	Headers       map[string]string `json:"headers"`
 	Defaults      map[string]any    `json:"defaults"`
 	Overrides     map[string]any    `json:"overrides"`
@@ -398,6 +506,7 @@ type UpstreamInput struct {
 	APIKey        *string           `json:"api_key,omitempty"`
 	NativeModel   string            `json:"native_model"`
 	Logo          Logo              `json:"logo"`
+	Routing       UpstreamRouting   `json:"routing"`
 	Headers       map[string]string `json:"headers"`
 	Defaults      map[string]any    `json:"defaults"`
 	Overrides     map[string]any    `json:"overrides"`
@@ -419,6 +528,7 @@ type UpstreamRead struct {
 	APIKeyConfigured bool              `json:"api_key_configured"`
 	NativeModel      string            `json:"native_model"`
 	Logo             Logo              `json:"logo"`
+	Routing          UpstreamRouting   `json:"routing"`
 	Headers          map[string]string `json:"headers"`
 	Defaults         map[string]any    `json:"defaults"`
 	Overrides        map[string]any    `json:"overrides"`
@@ -441,7 +551,8 @@ func (u Upstream) Read() UpstreamRead {
 	}
 	return UpstreamRead{
 		ID: u.ID, Name: u.Name, Protocol: u.Protocol, BaseURL: u.BaseURL,
-		APIKeyConfigured: u.APIKey != "", NativeModel: u.NativeModel, Logo: u.Logo.Normalized(), Headers: headers,
+		APIKeyConfigured: u.APIKey != "", NativeModel: u.NativeModel, Logo: u.Logo.Normalized(),
+		Routing: cloneUpstreamRouting(u.Routing), Headers: headers,
 		Defaults: cloneObject(u.Defaults), Overrides: cloneObject(u.Overrides),
 		Efforts: append([]EffortEntry{}, u.Efforts...), EffortFormat: u.EffortFormat,
 		EffortIn: u.EffortIn, EffortOff: u.EffortOff, EffortBudgets: cloneBudgets(u.EffortBudgets),
@@ -475,7 +586,24 @@ type RoutePolicy struct {
 type RouteUpstream struct {
 	Upstream Upstream `json:"upstream"`
 	Enabled  bool     `json:"enabled"`
+	Weight   int      `json:"weight"`
 	Position int      `json:"position"`
+}
+
+func cloneStringMap(values map[string]string) map[string]string {
+	cloned := make(map[string]string, len(values))
+	for key, value := range values {
+		cloned[key] = value
+	}
+	return cloned
+}
+
+func cloneJSONValues(values []any) []any {
+	cloned := make([]any, len(values))
+	for index, value := range values {
+		cloned[index] = cloneJSONValue(value)
+	}
+	return cloned
 }
 
 func cloneObject(object map[string]any) map[string]any {
@@ -508,12 +636,29 @@ type Usage struct {
 	RequestCount    int64 `json:"request_count"`
 }
 
+// AttemptMetrics contains per-attempt observations for runtime performance
+// updates. It is internal and deliberately has no administrative JSON contract.
+type AttemptMetrics struct {
+	TTFT          time.Duration
+	ThroughputTPS float64
+	FirstByte     bool
+}
+
 type Runtime struct {
-	UpstreamID          string
-	CoolingUntil        *time.Time
-	ConsecutiveFailures int
-	Usage               Usage
-	UpdatedAt           time.Time
+	UpstreamID           string
+	CoolingUntil         *time.Time
+	ConsecutiveFailures  int
+	Usage                Usage
+	Inflight             int64
+	TTFTEWMA             *time.Duration
+	ThroughputEWMA       *float64
+	LastTTFT             *time.Duration
+	LastThroughputTPS    *float64
+	LatencySamples       int64
+	ThroughputSamples    int64
+	PerformanceUpdatedAt *time.Time
+	WindowUsage          *Usage
+	UpdatedAt            time.Time
 }
 
 // RuntimeView is upstream-centric because health and usage are shared by every
@@ -529,6 +674,10 @@ type RuntimeView struct {
 	CoolingUntil        *time.Time `json:"cooling_until,omitempty"`
 	ConsecutiveFailures int        `json:"consecutive_failures"`
 	Usage               Usage      `json:"usage"`
+	Inflight            int64      `json:"inflight,omitempty"`
+	TTFTMS              *float64   `json:"ttft_ms,omitempty"`
+	ThroughputTPS       *float64   `json:"throughput_tps,omitempty"`
+	WindowUsage         *Usage     `json:"window_usage,omitempty"`
 	UpdatedAt           *time.Time `json:"updated_at,omitempty"`
 }
 

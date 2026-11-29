@@ -16,6 +16,7 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/domain"
 	"github.com/aceaura/model-surge-relay/backend/internal/testenv"
 	"github.com/aceaura/model-surge-relay/backend/runtime"
+	"github.com/aceaura/model-surge-relay/backend/selection"
 	"github.com/aceaura/model-surge-relay/backend/store"
 )
 
@@ -26,18 +27,23 @@ type fixture struct {
 }
 
 type dryResponse struct {
-	PolicyID       string                `json:"policy_id"`
-	PolicyName     string                `json:"policy_name"`
-	Mode           domain.StrategyMode   `json:"mode"`
-	EffectiveOrder domain.SelectionOrder `json:"effective_order"`
-	MaxAttempts    int                   `json:"max_attempts"`
-	Offset         int64                 `json:"offset"`
-	Candidates     []struct {
+	PolicyID        string                `json:"policy_id"`
+	PolicyName      string                `json:"policy_name"`
+	Mode            domain.StrategyMode   `json:"mode"`
+	EffectiveOrder  domain.SelectionOrder `json:"effective_order"`
+	MaxAttempts     int                   `json:"max_attempts"`
+	Offset          int64                 `json:"offset"`
+	Seed            int64                 `json:"seed"`
+	MatchedRule     string                `json:"matched_rule"`
+	SessionKeyFound bool                  `json:"session_key_found"`
+	Candidates      []struct {
 		ID          string          `json:"id"`
 		Name        string          `json:"name"`
 		NativeModel string          `json:"native_model"`
 		Protocol    domain.Protocol `json:"protocol"`
 		Position    int             `json:"position"`
+		Weight      int             `json:"weight"`
+		Inflight    int64           `json:"inflight"`
 		PolicyID    string          `json:"policy_id"`
 		PolicyName  string          `json:"policy_name"`
 	} `json:"candidates"`
@@ -541,6 +547,127 @@ func TestDryRunUsesCurrentOffsetWithoutSideEffects(t *testing.T) {
 	finalOffset, err := f.store.CurrentOffset(ctx, policy.ID, domain.OpenAIChat)
 	if err != nil || finalOffset != before || calls.Load() != 0 {
 		t.Fatalf("custom dry-run side effects: offset=%d calls=%d err=%v", finalOffset, calls.Load(), err)
+	}
+}
+
+func TestDryRunSessionAndRuleUseRequestFactsWithoutSideEffectsOrEcho(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	var upstreamCalls atomic.Int32
+	upstreamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+	}))
+	defer upstreamServer.Close()
+	makeUpstream := func(name, tier string) domain.Upstream {
+		input := upstreamDraft(name, domain.OpenAIChat)
+		input.BaseURL = upstreamServer.URL
+		input.Routing.Tags = map[string]string{"route": tier}
+		upstream, err := f.store.CreateUpstream(ctx, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return upstream
+	}
+	green := makeUpstream("green", "green")
+	blue := makeUpstream("blue", "blue")
+	input := policyInput("facts", domain.StrategyCustom, green, blue)
+	input.Custom = &domain.CustomStrategy{
+		Order: domain.OrderSessionAffinity, MaxAttempts: 2,
+		RetryOn:  []domain.RetryCondition{domain.RetryStatus429},
+		Affinity: &selection.AffinityConfig{Fallback: selection.OrderRoundRobin},
+	}
+	policy := createPolicy(t, f, input)
+	downstream := createDownstream(t, f, "public-facts", policy.ID)
+	for i := 0; i < 2; i++ {
+		if _, err := f.store.ReserveOffset(ctx, policy.ID, domain.OpenAIChat); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release := f.runtime.BeginAttempt(green.ID)
+
+	sessionRequest := map[string]any{
+		"protocol": domain.OpenAIChat, "seed": int64(77),
+		"headers": map[string]string{"X-Session-ID": "session-secret", "Authorization": "header-secret"},
+		"body":    map[string]any{"model": "public-facts", "messages": []any{map[string]any{"content": "body-secret"}}},
+	}
+	response := f.request(t, http.MethodPost, "/admin/downstreams/"+downstream.ID+"/dry-run", sessionRequest)
+	body := decodeBody[dryResponse](t, response)
+	if response.Code != http.StatusOK || body.Seed != 77 || !body.SessionKeyFound || body.MatchedRule != "" || len(body.Candidates) != 2 {
+		t.Fatalf("session dry-run = %d %s", response.Code, response.Body.String())
+	}
+	for _, candidate := range body.Candidates {
+		if candidate.Weight != 1 || (candidate.ID == green.ID && candidate.Inflight != 1) || (candidate.ID == blue.ID && candidate.Inflight != 0) {
+			t.Errorf("dry-run candidate metadata = %+v", candidate)
+		}
+	}
+	for _, secret := range []string{"session-secret", "header-secret", "body-secret", upstreamServer.URL, "test-upstream-secret", "api_key"} {
+		if strings.Contains(response.Body.String(), secret) {
+			t.Fatalf("session dry-run echoed %q: %s", secret, response.Body.String())
+		}
+	}
+	if got := f.runtime.InflightSnapshot()[green.ID]; got != 1 || upstreamCalls.Load() != 0 {
+		t.Fatalf("session dry-run side effects: inflight=%d upstream calls=%d", got, upstreamCalls.Load())
+	}
+
+	fallback := f.request(t, http.MethodPost, "/admin/downstreams/"+downstream.ID+"/dry-run", map[string]any{
+		"protocol": domain.OpenAIChat, "body": map[string]any{"model": "public-facts"},
+	})
+	fallbackBody := decodeBody[dryResponse](t, fallback)
+	if fallback.Code != http.StatusOK || fallbackBody.SessionKeyFound || fallbackBody.Offset != 2 || len(fallbackBody.Candidates) != 2 {
+		t.Fatalf("session fallback dry-run = %d %s", fallback.Code, fallback.Body.String())
+	}
+
+	input.Custom = &domain.CustomStrategy{
+		Order: domain.OrderRuleBased, MaxAttempts: 2,
+		RetryOn: []domain.RetryCondition{domain.RetryStatus429},
+		Rule: &selection.RuleConfig{Unmatched: "reject", FallbackOrder: selection.OrderRoundRobin, Rules: []selection.Rule{{
+			Name:  "stream-green",
+			When:  []selection.Condition{{Source: "stream", Op: "eq", Value: true}},
+			Where: selection.RuleWhere{Tags: map[string]string{"route": "green"}},
+		}}},
+	}
+	if updated := f.request(t, http.MethodPut, "/admin/policies/"+policy.ID, input); updated.Code != http.StatusOK {
+		t.Fatalf("update rule policy = %d %s", updated.Code, updated.Body.String())
+	}
+	rule := f.request(t, http.MethodPost, "/admin/downstreams/"+downstream.ID+"/dry-run", map[string]any{
+		"protocol": domain.OpenAIChat, "seed": int64(88),
+		"headers": map[string]string{"X-Unused": "header-secret"},
+		"body":    map[string]any{"model": "public-facts", "stream": true, "messages": []any{map[string]any{"content": "body-secret"}}},
+	})
+	ruleBody := decodeBody[dryResponse](t, rule)
+	if rule.Code != http.StatusOK || ruleBody.Seed != 88 || ruleBody.MatchedRule != "stream-green" || ruleBody.SessionKeyFound || len(ruleBody.Candidates) != 1 || ruleBody.Candidates[0].ID != green.ID || len(ruleBody.Excluded) != 1 || ruleBody.Excluded[0].Reason != "upstream_metadata_mismatch" {
+		t.Fatalf("rule dry-run = %d %s", rule.Code, rule.Body.String())
+	}
+	if strings.Contains(rule.Body.String(), "body-secret") || strings.Contains(rule.Body.String(), "header-secret") {
+		t.Fatalf("rule dry-run echoed request facts: %s", rule.Body.String())
+	}
+	unmatched := f.request(t, http.MethodPost, "/admin/downstreams/"+downstream.ID+"/dry-run", map[string]any{
+		"protocol": domain.OpenAIChat, "body": map[string]any{"model": "public-facts", "stream": false},
+	})
+	unmatchedBody := decodeBody[dryResponse](t, unmatched)
+	if unmatched.Code != http.StatusOK || unmatchedBody.MatchedRule != "" || len(unmatchedBody.Candidates) != 0 || len(unmatchedBody.Excluded) != 2 {
+		t.Fatalf("unmatched rule dry-run = %d %s", unmatched.Code, unmatched.Body.String())
+	}
+	for _, excluded := range unmatchedBody.Excluded {
+		if excluded.Reason != "rule_unmatched" {
+			t.Errorf("unmatched exclusion = %+v", excluded)
+		}
+	}
+	invalid := f.request(t, http.MethodPost, "/admin/downstreams/"+downstream.ID+"/dry-run", map[string]any{
+		"protocol": domain.OpenAIChat,
+		"body":     map[string]any{"model": "public-facts", "stream": "invalid-body-secret"},
+	})
+	if invalid.Code != http.StatusBadRequest || strings.Contains(invalid.Body.String(), "invalid-body-secret") {
+		t.Fatalf("invalid dry-run body leaked input = %d %s", invalid.Code, invalid.Body.String())
+	}
+
+	offset, err := f.store.CurrentOffset(ctx, policy.ID, domain.OpenAIChat)
+	if err != nil || offset != 2 || f.runtime.InflightSnapshot()[green.ID] != 1 || upstreamCalls.Load() != 0 {
+		t.Fatalf("dry-run side effects: offset=%d inflight=%d calls=%d err=%v", offset, f.runtime.InflightSnapshot()[green.ID], upstreamCalls.Load(), err)
+	}
+	release()
+	if got := f.runtime.InflightSnapshot()[green.ID]; got != 0 {
+		t.Fatalf("test inflight release = %d", got)
 	}
 }
 

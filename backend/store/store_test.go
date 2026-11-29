@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/cache"
 	"github.com/aceaura/model-surge-relay/backend/domain"
 	"github.com/aceaura/model-surge-relay/backend/internal/testenv"
+	"github.com/aceaura/model-surge-relay/backend/selection"
 	"github.com/aceaura/model-surge-relay/backend/store"
 	"github.com/jackc/pgx/v5"
 )
@@ -110,9 +112,13 @@ func requirePolicyUpstreamOrder(t *testing.T, got []domain.PolicyUpstreamBinding
 		t.Fatalf("binding count = %d, want %d: %+v", len(got), len(want), got)
 	}
 	for index, expected := range want {
+		expectedWeight := expected.Weight
+		if expectedWeight == 0 {
+			expectedWeight = 1
+		}
 		if got[index].UpstreamID != expected.UpstreamID || got[index].Upstream.ID != expected.UpstreamID ||
-			got[index].Position != index || got[index].Enabled != expected.Enabled {
-			t.Fatalf("binding[%d] = %+v, want upstream=%s enabled=%v position=%d", index, got[index], expected.UpstreamID, expected.Enabled, index)
+			got[index].Position != index || got[index].Enabled != expected.Enabled || got[index].Weight != expectedWeight {
+			t.Fatalf("binding[%d] = %+v, want upstream=%s enabled=%v weight=%d position=%d", index, got[index], expected.UpstreamID, expected.Enabled, expectedWeight, index)
 		}
 	}
 }
@@ -126,6 +132,11 @@ func TestUpstreamCRUDKeyReplacementJSONAndPersistence(t *testing.T) {
 	configured.APIKey = stringPointer("upstream-secret")
 	configured.NativeModel = "native-z-configured"
 	configured.Logo = domain.Logo{Kind: domain.LogoCustom, Data: base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nstore")), MIME: "image/png"}
+	configured.Routing = domain.UpstreamRouting{
+		Pricing: selection.Pricing{Currency: "USD", InputMicrosPerMillion: 125, OutputMicrosPerMillion: 500, RequestMicros: 3},
+		Quota:   selection.Quota{RequestsPerMinute: 60, TokensPerDay: 100000}, Region: "cn-north",
+		Compliance: []string{"pii", "gdpr"}, Capabilities: []string{"tools", "vision"}, Tags: map[string]string{"quality_tier": "gold"},
+	}
 	configured.Headers = map[string]string{"X-Team": "relay", "X-Unicode": "世界"}
 	configured.Defaults = map[string]any{
 		"temperature": json.Number("0.2"),
@@ -142,7 +153,8 @@ func TestUpstreamCRUDKeyReplacementJSONAndPersistence(t *testing.T) {
 	configured.Strip = []string{"metadata.remove", "obsolete"}
 	created := createTestUpstream(t, st, configured)
 	if created.ID == "" || created.APIKey != "upstream-secret" || created.BaseURL != "https://example.test/prefix" ||
-		!reflect.DeepEqual(created.Logo, configured.Logo) || created.CreatedAt.IsZero() || !created.CreatedAt.Equal(created.UpdatedAt) {
+		!reflect.DeepEqual(created.Logo, configured.Logo) || !reflect.DeepEqual(created.Routing, configured.Routing) ||
+		created.CreatedAt.IsZero() || !created.CreatedAt.Equal(created.UpdatedAt) {
 		t.Fatalf("created upstream = %+v", created)
 	}
 	if !reflect.DeepEqual(created.Headers, configured.Headers) || !reflect.DeepEqual(created.Defaults, configured.Defaults) ||
@@ -173,7 +185,7 @@ func TestUpstreamCRUDKeyReplacementJSONAndPersistence(t *testing.T) {
 	}
 	policy := createTestPolicy(t, st, "effort member policy", domain.PolicyUpstreamBindingInput{UpstreamID: created.ID, Enabled: true})
 	member := policy.Upstreams[0].Upstream
-	if !reflect.DeepEqual(member.Efforts, configured.Efforts) || member.EffortFormat != configured.EffortFormat ||
+	if !reflect.DeepEqual(member.Routing, configured.Routing) || !reflect.DeepEqual(member.Efforts, configured.Efforts) || member.EffortFormat != configured.EffortFormat ||
 		member.EffortIn != configured.EffortIn || member.EffortOff != configured.EffortOff ||
 		!reflect.DeepEqual(member.EffortBudgets, configured.EffortBudgets) || !member.EffortEnabled {
 		t.Fatalf("policy member lost effort configuration: %+v", member)
@@ -188,6 +200,8 @@ func TestUpstreamCRUDKeyReplacementJSONAndPersistence(t *testing.T) {
 	updatedInput.APIKey = stringPointer("replacement-secret")
 	updatedInput.NativeModel = "native-renamed"
 	updatedInput.Logo = domain.Logo{Kind: domain.LogoBuiltin, Vendor: "ark"}
+	updatedInput.Routing = domain.UpstreamRouting{Region: "us-west", Tags: map[string]string{"quality_tier": "silver"},
+		Pricing: selection.Pricing{Currency: "USD", InputMicrosPerMillion: 200}}
 	updatedInput.Headers = map[string]string{"X-New": "value"}
 	updatedInput.Defaults = map[string]any{"replacement": true, "integer": json.Number("7")}
 	updatedInput.Overrides = map[string]any{"max_tokens": json.Number("1024")}
@@ -201,7 +215,8 @@ func TestUpstreamCRUDKeyReplacementJSONAndPersistence(t *testing.T) {
 	updatedInput.Enabled = false
 	updated, err := st.UpdateUpstream(ctx, created.ID, updatedInput)
 	if err != nil || updated.APIKey != "replacement-secret" || updated.Protocol != domain.OpenAIResponses ||
-		!reflect.DeepEqual(updated.Logo, updatedInput.Logo) || updated.Enabled || !updated.CreatedAt.Equal(created.CreatedAt) || !reflect.DeepEqual(updated.Defaults, updatedInput.Defaults) ||
+		!reflect.DeepEqual(updated.Logo, updatedInput.Logo) || !reflect.DeepEqual(updated.Routing, updatedInput.Routing) ||
+		updated.Enabled || !updated.CreatedAt.Equal(created.CreatedAt) || !reflect.DeepEqual(updated.Defaults, updatedInput.Defaults) ||
 		!reflect.DeepEqual(updated.Overrides, updatedInput.Overrides) || !reflect.DeepEqual(updated.Efforts, updatedInput.Efforts) ||
 		updated.EffortFormat != updatedInput.EffortFormat || updated.EffortIn != updatedInput.EffortIn || updated.EffortOff != updatedInput.EffortOff ||
 		!reflect.DeepEqual(updated.EffortBudgets, updatedInput.EffortBudgets) || !updated.EffortEnabled || !reflect.DeepEqual(updated.Strip, updatedInput.Strip) {
@@ -337,6 +352,9 @@ func TestUpstreamValidationAndMissingIDs(t *testing.T) {
 		{"logo", "logo", func(input *domain.UpstreamInput) {
 			input.Logo = domain.Logo{Kind: domain.LogoBuiltin, Vendor: "invalid"}
 		}},
+		{"routing quota", "routing", func(input *domain.UpstreamInput) {
+			input.Routing.Quota.RequestsPerMinute = -1
+		}},
 		{"protected authorization", "headers", func(input *domain.UpstreamInput) { input.Headers = map[string]string{"aUtHoRiZaTiOn": "override"} }},
 		{"protected anthropic key", "headers", func(input *domain.UpstreamInput) { input.Headers = map[string]string{"X-API-Key": "override"} }},
 		{"header name", "headers", func(input *domain.UpstreamInput) { input.Headers = map[string]string{"Bad Header": "value"} }},
@@ -380,7 +398,7 @@ func TestPolicyAggregateCRUDOrderingCustomAndRollback(t *testing.T) {
 	first := createTestUpstream(t, st, firstInput)
 	second := createTestUpstream(t, st, testUpstreamInput("second", domain.Anthropic))
 	third := createTestUpstream(t, st, testUpstreamInput("third", domain.OpenAIResponses))
-	initialMembers := []domain.PolicyUpstreamBindingInput{{UpstreamID: second.ID, Enabled: false}, {UpstreamID: first.ID, Enabled: true}}
+	initialMembers := []domain.PolicyUpstreamBindingInput{{UpstreamID: second.ID, Enabled: false, Weight: 7}, {UpstreamID: first.ID, Enabled: true}}
 
 	created, err := st.CreatePolicy(ctx, domain.PolicyInput{Name: "  primary / 华北  ", Note: "note", Enabled: true,
 		Mode: domain.StrategyFailover, Upstreams: initialMembers})
@@ -407,10 +425,16 @@ func TestPolicyAggregateCRUDOrderingCustomAndRollback(t *testing.T) {
 	_, err = st.CreatePolicy(ctx, domain.PolicyInput{Name: "missing-member", Enabled: true, Mode: domain.StrategyFailover,
 		Upstreams: []domain.PolicyUpstreamBindingInput{{UpstreamID: "missing", Enabled: true}}})
 	requireStoreError(t, err, apperr.InvalidRequest, "upstreams[0].upstream_id")
+	for _, weight := range []int{-1, 10001} {
+		_, err = st.CreatePolicy(ctx, domain.PolicyInput{Name: fmt.Sprintf("invalid-weight-%d", weight), Enabled: true,
+			Mode: domain.StrategyFailover, Upstreams: []domain.PolicyUpstreamBindingInput{{UpstreamID: first.ID, Enabled: true, Weight: weight}}})
+		requireStoreError(t, err, apperr.InvalidRequest, "upstreams[0].weight")
+	}
 
-	updatedMembers := []domain.PolicyUpstreamBindingInput{{UpstreamID: first.ID, Enabled: true}, {UpstreamID: third.ID, Enabled: false}}
-	custom := &domain.CustomStrategy{Order: domain.OrderRoundRobin, MaxAttempts: 3,
-		RetryOn: []domain.RetryCondition{domain.RetryTransport, domain.RetryStatus429, domain.RetryStatus5xx}}
+	updatedMembers := []domain.PolicyUpstreamBindingInput{{UpstreamID: first.ID, Enabled: true, Weight: 9}, {UpstreamID: third.ID, Enabled: false, Weight: 10000}}
+	custom := &domain.CustomStrategy{Order: domain.OrderAdaptive, MaxAttempts: 3,
+		RetryOn:  []domain.RetryCondition{domain.RetryTransport, domain.RetryStatus429, domain.RetryStatus5xx},
+		Adaptive: &selection.AdaptiveConfig{MinSamples: 5, ExploreEvery: 11, DefaultOutputTokens: 512}}
 	updated, err := st.UpdatePolicy(ctx, created.ID, domain.PolicyInput{Name: "custom primary", Note: "new note", Enabled: true,
 		Mode: domain.StrategyCustom, Custom: custom, Upstreams: updatedMembers})
 	if err != nil || !reflect.DeepEqual(updated.Custom, custom) || updated.Name != "custom primary" || updated.Note != "new note" ||
@@ -551,12 +575,17 @@ func TestDownstreamSinglePolicyReferenceAndDeleteSemantics(t *testing.T) {
 	if err := st.DeletePolicy(ctx, two.ID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := st.Pool().Exec(ctx, `INSERT INTO upstream_usage_windows
+		(upstream_id, window_kind, window_start, request_count) VALUES ($1, 'minute', $2, 3)`, upstream.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.DeleteUpstream(ctx, upstream.ID); err != nil {
 		t.Fatal(err)
 	}
 	if count := countStoreRows(t, st, `SELECT count(*) FROM policy_upstreams WHERE upstream_id = $1`, upstream.ID); count != 0 ||
-		countStoreRows(t, st, `SELECT count(*) FROM upstream_runtime WHERE upstream_id = $1`, upstream.ID) != 0 {
-		t.Fatal("upstream delete did not cascade only its member edges and runtime")
+		countStoreRows(t, st, `SELECT count(*) FROM upstream_runtime WHERE upstream_id = $1`, upstream.ID) != 0 ||
+		countStoreRows(t, st, `SELECT count(*) FROM upstream_usage_windows WHERE upstream_id = $1`, upstream.ID) != 0 {
+		t.Fatal("upstream delete did not cascade only its member edges, runtime and usage windows")
 	}
 }
 
@@ -566,11 +595,12 @@ func TestRouteUsesOnlyUniquePolicyAndMemberPositions(t *testing.T) {
 	chat := createTestUpstream(t, st, testUpstreamInput("chat", domain.OpenAIChat))
 	responses := createTestUpstream(t, st, testUpstreamInput("responses", domain.OpenAIResponses))
 	anthropic := createTestUpstream(t, st, testUpstreamInput("anthropic", domain.Anthropic))
-	custom := &domain.CustomStrategy{Order: domain.OrderRoundRobin, MaxAttempts: 4,
-		RetryOn: []domain.RetryCondition{domain.RetryTransport, domain.RetryStatus5xx}}
+	custom := &domain.CustomStrategy{Order: domain.OrderCostFirst, MaxAttempts: 4,
+		RetryOn: []domain.RetryCondition{domain.RetryTransport, domain.RetryStatus5xx},
+		Cost:    &selection.CostConfig{Currency: "USD", DefaultOutputTokens: 256}}
 	policy, err := st.CreatePolicy(ctx, domain.PolicyInput{Name: "route policy", Enabled: true, Mode: domain.StrategyCustom, Custom: custom,
-		Upstreams: []domain.PolicyUpstreamBindingInput{{UpstreamID: anthropic.ID, Enabled: false},
-			{UpstreamID: chat.ID, Enabled: true}, {UpstreamID: responses.ID, Enabled: true}}})
+		Upstreams: []domain.PolicyUpstreamBindingInput{{UpstreamID: anthropic.ID, Enabled: false, Weight: 2},
+			{UpstreamID: chat.ID, Enabled: true, Weight: 3}, {UpstreamID: responses.ID, Enabled: true, Weight: 4}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -580,9 +610,9 @@ func TestRouteUsesOnlyUniquePolicyAndMemberPositions(t *testing.T) {
 		!reflect.DeepEqual(route.Policy.Policy.Custom, custom) || len(route.Policy.Upstreams) != 3 {
 		t.Fatalf("Route = %+v, %v", route, err)
 	}
-	if route.Policy.Upstreams[0].Upstream.ID != anthropic.ID || route.Policy.Upstreams[0].Position != 0 || route.Policy.Upstreams[0].Enabled ||
-		route.Policy.Upstreams[1].Upstream.ID != chat.ID || route.Policy.Upstreams[1].Position != 1 || !route.Policy.Upstreams[1].Enabled ||
-		route.Policy.Upstreams[2].Upstream.ID != responses.ID || route.Policy.Upstreams[2].Position != 2 {
+	if route.Policy.Upstreams[0].Upstream.ID != anthropic.ID || route.Policy.Upstreams[0].Position != 0 || route.Policy.Upstreams[0].Enabled || route.Policy.Upstreams[0].Weight != 2 ||
+		route.Policy.Upstreams[1].Upstream.ID != chat.ID || route.Policy.Upstreams[1].Position != 1 || !route.Policy.Upstreams[1].Enabled || route.Policy.Upstreams[1].Weight != 3 ||
+		route.Policy.Upstreams[2].Upstream.ID != responses.ID || route.Policy.Upstreams[2].Position != 2 || route.Policy.Upstreams[2].Weight != 4 {
 		t.Fatalf("route member order = %+v", route.Policy.Upstreams)
 	}
 	byID, err := st.RouteByID(ctx, downstream.ID)

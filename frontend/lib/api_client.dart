@@ -223,16 +223,22 @@ class ApiClient {
     String downstreamId,
     String protocol, {
     List<String> triedIds = const [],
+    Map<String, dynamic> headers = const {},
+    Map<String, dynamic> body = const {},
+    int? seed,
   }) async {
-    final body = await _send(
+    final response = await _send(
       'POST',
       '/admin/downstreams/${_segment(downstreamId)}/dry-run',
       body: {
         'protocol': protocol,
         if (triedIds.isNotEmpty) 'tried_ids': triedIds,
+        if (headers.isNotEmpty) 'headers': headers,
+        if (body.isNotEmpty) 'body': body,
+        'seed': ?seed,
       },
     );
-    return Selection.fromJson(body);
+    return Selection.fromJson(response);
   }
 
   Future<List<RuntimeState>> listRuntime() async {

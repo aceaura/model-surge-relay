@@ -180,8 +180,8 @@ func importRows(ctx context.Context, tx pgx.Tx, source, target *Snapshot) (Resul
 			result.PolicyUpstreamsSkipped++
 			continue
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO policy_upstreams (policy_id, upstream_id, enabled, position)
-			VALUES ($1, $2, $3, $4)`, binding.PolicyID, binding.UpstreamID, binding.Enabled, binding.Position); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO policy_upstreams (policy_id, upstream_id, enabled, weight, position)
+			VALUES ($1, $2, $3, $4, $5)`, binding.PolicyID, binding.UpstreamID, binding.Enabled, binding.Weight, binding.Position); err != nil {
 			return Result{}, errors.New("import PostgreSQL policy upstream binding")
 		}
 		result.PolicyUpstreamsInserted++
@@ -359,7 +359,8 @@ func equalPolicy(a, b domain.Policy) bool {
 
 func equalUpstream(a, b domain.Upstream) bool {
 	return a.ID == b.ID && a.Name == b.Name && a.Protocol == b.Protocol && a.BaseURL == b.BaseURL &&
-		a.APIKey == b.APIKey && a.NativeModel == b.NativeModel && reflect.DeepEqual(nonNil(a.Headers), nonNil(b.Headers)) &&
+		a.APIKey == b.APIKey && a.NativeModel == b.NativeModel && reflect.DeepEqual(a.Routing, b.Routing) &&
+		reflect.DeepEqual(nonNil(a.Headers), nonNil(b.Headers)) &&
 		reflect.DeepEqual(nonNilObject(a.Defaults), nonNilObject(b.Defaults)) &&
 		reflect.DeepEqual(nonNilObject(a.Overrides), nonNilObject(b.Overrides)) &&
 		reflect.DeepEqual(nonNilStrip(a.Strip), nonNilStrip(b.Strip)) &&
@@ -444,7 +445,7 @@ func readTarget(ctx context.Context, tx pgx.Tx) (*Snapshot, error) {
 	}
 	rows.Close()
 
-	rows, err = tx.Query(ctx, `SELECT id, name, protocol, base_url, api_key, native_model,
+	rows, err = tx.Query(ctx, `SELECT id, name, protocol, base_url, api_key, native_model, routing,
 		headers_json, defaults, overrides, strip, enabled, created_at, updated_at FROM upstreams ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -452,13 +453,22 @@ func readTarget(ctx context.Context, tx pgx.Tx) (*Snapshot, error) {
 	for rows.Next() {
 		var upstream domain.Upstream
 		var protocol string
-		var headers, defaults, overrides, strip []byte
+		var headers, defaults, overrides, strip, routing []byte
 		if err := rows.Scan(&upstream.ID, &upstream.Name, &protocol, &upstream.BaseURL, &upstream.APIKey,
-			&upstream.NativeModel, &headers, &defaults, &overrides, &strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
+			&upstream.NativeModel, &routing, &headers, &defaults, &overrides, &strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		upstream.Protocol = domain.Protocol(protocol)
+		if err := json.Unmarshal(routing, &upstream.Routing); err != nil {
+			rows.Close()
+			return nil, errors.New("decode PostgreSQL upstream routing")
+		}
+		upstream.Routing, err = domain.NormalizeUpstreamRouting(upstream.Routing)
+		if err != nil {
+			rows.Close()
+			return nil, errors.New("decode PostgreSQL upstream routing")
+		}
 		upstream.Headers = make(map[string]string)
 		if err := json.Unmarshal(headers, &upstream.Headers); err != nil {
 			rows.Close()
@@ -487,13 +497,13 @@ func readTarget(ctx context.Context, tx pgx.Tx) (*Snapshot, error) {
 	}
 	rows.Close()
 
-	rows, err = tx.Query(ctx, `SELECT policy_id, upstream_id, enabled, position FROM policy_upstreams ORDER BY policy_id, upstream_id`)
+	rows, err = tx.Query(ctx, `SELECT policy_id, upstream_id, enabled, weight, position FROM policy_upstreams ORDER BY policy_id, upstream_id`)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var binding PolicyUpstreamBinding
-		if err := rows.Scan(&binding.PolicyID, &binding.UpstreamID, &binding.Enabled, &binding.Position); err != nil {
+		if err := rows.Scan(&binding.PolicyID, &binding.UpstreamID, &binding.Enabled, &binding.Weight, &binding.Position); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -556,6 +566,9 @@ func invalidate(ctx context.Context, c *cache.Cache) {
 	if c == nil {
 		return
 	}
+	c.Invalidate(ctx, store.RoutesCacheKey)
+	// Keep invalidating the legacy key so an offline upgrade cannot leave a
+	// pre-v4 snapshot behind for an older process during a coordinated rollout.
 	c.Invalidate(ctx, cache.RoutesKey())
 }
 

@@ -8,13 +8,18 @@ import 'package:msr_admin/theme.dart';
 
 import 'test_support.dart';
 
-Map<String, dynamic> _selection({int offset = 8}) => {
+Map<String, dynamic> _selection({int offset = 8, bool diagnostics = false}) => {
   'policy_id': 'p1',
   'policy_name': 'Main pool',
   'mode': 'custom',
   'effective_order': 'round_robin',
   'max_attempts': 3,
   'offset': offset,
+  if (diagnostics) ...{
+    'seed': 42,
+    'matched_rule': 'cn-tools',
+    'session_key_found': true,
+  },
   'candidates': [
     {
       'id': 'u2',
@@ -25,6 +30,12 @@ Map<String, dynamic> _selection({int offset = 8}) => {
       'policy_id': 'p1',
       'policy_name': 'Main pool',
       'upstream_position': 0,
+      if (diagnostics) ...{
+        'weight': 25,
+        'inflight': 2,
+        'score': 0.75,
+        'reason': 'lowest score',
+      },
     },
     {
       'id': 'u1',
@@ -69,6 +80,15 @@ Map<String, dynamic> _selection({int offset = 8}) => {
   ],
 };
 
+Finder _jsonInput(Key key) =>
+    find.descendant(of: find.byKey(key), matching: find.byType(TextField));
+
+Future<void> _enter(WidgetTester tester, Finder finder, String value) async {
+  await tester.ensureVisible(finder);
+  await tester.enterText(finder, value);
+  await tester.pump();
+}
+
 void main() {
   testWidgets('dry-run 展示策略、有效顺序、上限、偏移、候选与排除原因', (tester) async {
     final requests = <http.Request>[];
@@ -109,6 +129,94 @@ void main() {
     expect(find.textContaining('不写运行态'), findsOneWidget);
     expect(find.textContaining('不推进轮询游标'), findsOneWidget);
     expect(find.textContaining('组优先级'), findsNothing);
+  });
+
+  testWidgets('示例 headers/body/seed 参与请求且诊断完整展示、不回显示例内容', (tester) async {
+    final requests = <http.Request>[];
+    final client = fakeClient((request) async {
+      requests.add(request);
+      return http.Response(jsonEncode(_selection(diagnostics: true)), 200);
+    });
+    await pumpPage(tester, DryRunPanel(client: client, downstreamId: 'd1'));
+    await _enter(
+      tester,
+      _jsonInput(const Key('dry-run-headers-field')),
+      '{"x-session":"session-draft"}',
+    );
+    await _enter(
+      tester,
+      _jsonInput(const Key('dry-run-body-field')),
+      '{"metadata":{"tenant":"body-draft"}}',
+    );
+    await _enter(tester, find.byKey(const Key('dry-run-seed-field')), '42');
+    await tester.ensureVisible(find.byKey(const Key('dry-run-run')));
+    await tester.tap(find.byKey(const Key('dry-run-run')));
+    await tester.pumpAndSettle();
+    expect(jsonDecode(requests.single.body), {
+      'protocol': 'openai_chat',
+      'headers': {'x-session': 'session-draft'},
+      'body': {
+        'metadata': {'tenant': 'body-draft'},
+      },
+      'seed': 42,
+    });
+    expect(find.textContaining('随机 seed'), findsWidgets);
+    expect(find.textContaining('42'), findsWidgets);
+    expect(find.textContaining('命中规则'), findsOneWidget);
+    expect(find.textContaining('cn-tools'), findsOneWidget);
+    expect(find.textContaining('找到会话键'), findsOneWidget);
+    expect(find.textContaining('是'), findsWidgets);
+    expect(find.textContaining('权重 25'), findsOneWidget);
+    expect(find.textContaining('在途 2'), findsOneWidget);
+    expect(find.textContaining('评分 0.75'), findsOneWidget);
+    expect(find.text('调度原因：lowest score'), findsOneWidget);
+    final result = find.byKey(const Key('dry-run-result'));
+    expect(
+      find.descendant(of: result, matching: find.text('session-draft')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: result, matching: find.text('body-draft')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('dry-run 拒绝认证头与非法 seed，旧响应缺省诊断显示破折号', (tester) async {
+    final requests = <http.Request>[];
+    final client = fakeClient((request) async {
+      requests.add(request);
+      return http.Response(jsonEncode(_selection()), 200);
+    });
+    await pumpPage(tester, DryRunPanel(client: client, downstreamId: 'd1'));
+    await _enter(
+      tester,
+      _jsonInput(const Key('dry-run-headers-field')),
+      '{"Authorization":"must-not-be-sent"}',
+    );
+    await tester.ensureVisible(find.byKey(const Key('dry-run-run')));
+    await tester.tap(find.byKey(const Key('dry-run-run')));
+    await tester.pumpAndSettle();
+    expect(requests, isEmpty);
+    expect(find.textContaining('不接受认证密钥'), findsOneWidget);
+    expect(find.byKey(const Key('dry-run-result')), findsNothing);
+    await _enter(tester, _jsonInput(const Key('dry-run-headers-field')), '{}');
+    await _enter(tester, find.byKey(const Key('dry-run-seed-field')), 'bad');
+    await tester.ensureVisible(find.byKey(const Key('dry-run-run')));
+    await tester.tap(find.byKey(const Key('dry-run-run')));
+    await tester.pumpAndSettle();
+    expect(requests, isEmpty);
+    expect(find.text('seed 必须是整数'), findsOneWidget);
+    await _enter(tester, find.byKey(const Key('dry-run-seed-field')), '');
+    await tester.ensureVisible(find.byKey(const Key('dry-run-run')));
+    await tester.tap(find.byKey(const Key('dry-run-run')));
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(1));
+    expect(find.textContaining('随机 seed  —'), findsOneWidget);
+    expect(find.textContaining('命中规则  —'), findsOneWidget);
+    expect(find.textContaining('找到会话键  —'), findsOneWidget);
+    expect(find.textContaining('在途 —'), findsWidgets);
+    expect(find.textContaining('评分 —'), findsWidgets);
+    expect(find.text('调度原因：—'), findsWidgets);
   });
 
   testWidgets('连续 dry-run 只重复调用 API，不自行推进偏移或累计 tried_ids', (tester) async {
@@ -162,6 +270,7 @@ void main() {
     expect(find.text('OpenAI Responses'), findsOneWidget);
     expect(find.textContaining('策略 Main pool'), findsNothing);
 
+    await tester.ensureVisible(find.byKey(const Key('dry-run-retry')));
     await tester.tap(find.byKey(const Key('dry-run-retry')));
     await tester.pumpAndSettle();
     expect(requests, hasLength(2));

@@ -16,12 +16,6 @@ String policyModeLabel(String mode) => switch (mode) {
   _ => mode.isEmpty ? '未知模式' : mode,
 };
 
-String selectionOrderLabel(String order) => switch (order) {
-  'failover' => '故障转移',
-  'round_robin' => '轮询',
-  _ => order.isEmpty ? '未知顺序' : order,
-};
-
 /// 下游出口的内联创建/编辑表单。名称、备注、启停与唯一 policy_id 作为
 /// 一个 DownstreamDraft 一次提交；拷贝创建沿用配置但使用新的公开名称。
 class DownstreamForm extends StatefulWidget {

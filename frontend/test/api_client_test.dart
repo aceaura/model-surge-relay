@@ -139,8 +139,8 @@ void main() {
         'retry_on': ['transport', 'status_429', 'status_5xx'],
       },
       'upstreams': [
-        {'upstream_id': 'u2', 'enabled': true},
-        {'upstream_id': 'u1', 'enabled': false},
+        {'upstream_id': 'u2', 'enabled': true, 'weight': 1},
+        {'upstream_id': 'u1', 'enabled': false, 'weight': 1},
       ],
     });
     expect(requests[2].url.toString(), contains('/admin/policies/p%201'));
@@ -168,6 +168,9 @@ void main() {
             'effective_order': 'round_robin',
             'max_attempts': 3,
             'offset': 8,
+            'seed': 42,
+            'matched_rule': 'cn-tools',
+            'session_key_found': true,
             'candidates': [
               {
                 'id': 'u1',
@@ -177,6 +180,10 @@ void main() {
                 'position': 0,
                 'policy_id': 'p1',
                 'policy_name': 'pool',
+                'weight': 5,
+                'inflight': 2,
+                'score': 0.5,
+                'reason': 'test',
               },
             ],
             'excluded': [
@@ -224,6 +231,11 @@ void main() {
       'd1',
       'openai_chat',
       triedIds: ['u0'],
+      headers: const {'x-session': 'session-1'},
+      body: const {
+        'metadata': {'tenant': 'cn'},
+      },
+      seed: 42,
     );
     await client.deleteDownstream('d1');
 
@@ -237,6 +249,11 @@ void main() {
     expect(jsonDecode(requests[4].body), {
       'protocol': 'openai_chat',
       'tried_ids': ['u0'],
+      'headers': {'x-session': 'session-1'},
+      'body': {
+        'metadata': {'tenant': 'cn'},
+      },
+      'seed': 42,
     });
     expect(selection.policyId, 'p1');
     expect(selection.policyName, 'pool');
@@ -244,7 +261,13 @@ void main() {
     expect(selection.effectiveOrder, 'round_robin');
     expect(selection.maxAttempts, 3);
     expect(selection.offset, 8);
+    expect(selection.seed, 42);
+    expect(selection.matchedRule, 'cn-tools');
+    expect(selection.sessionKeyFound, isTrue);
     expect(selection.candidates.single.policyName, 'pool');
+    expect(selection.candidates.single.weight, 5);
+    expect(selection.candidates.single.inflight, 2);
+    expect(selection.candidates.single.score, 0.5);
     expect(selection.excluded.single.reason, 'binding_disabled');
   });
 

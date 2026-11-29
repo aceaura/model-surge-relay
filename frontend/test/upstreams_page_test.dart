@@ -31,6 +31,7 @@ Map<String, dynamic> _upstreamJson({
   Map<String, dynamic> overrides = const {},
   List<String> strip = const [],
   Map<String, dynamic>? logo,
+  Map<String, dynamic>? routing,
   List<Map<String, dynamic>>? efforts,
   String? effortFormat,
   String? effortIn,
@@ -50,6 +51,7 @@ Map<String, dynamic> _upstreamJson({
   'strip': strip,
   'enabled': enabled,
   'logo': ?logo,
+  'routing': ?routing,
   'efforts': ?efforts,
   'effort_format': ?effortFormat,
   'effort_in': ?effortIn,
@@ -87,6 +89,7 @@ class _Server {
       overrides: Map<String, dynamic>.from(write['overrides'] as Map),
       strip: List<String>.from(write['strip'] as List),
       logo: Map<String, dynamic>.from(write['logo'] as Map),
+      routing: Map<String, dynamic>.from(write['routing'] as Map),
       efforts: [
         for (final effort in write['efforts'] as List)
           Map<String, dynamic>.from(effort as Map),
@@ -353,6 +356,7 @@ void main() {
     expect(created.containsKey('group_id'), isFalse);
     expect(created['api_key'], 'create-secret');
     expect(created['logo'], {'kind': 'default'});
+    expect(created['routing'], const UpstreamRouting().toJson());
     expect(created['headers'], {'X-Region': 'eu'});
     expect(created['defaults'], {'temperature': 0.2});
     expect(created['overrides'], {'stream': true});
@@ -435,11 +439,12 @@ void main() {
 
     expect(find.byKey(const Key('upstream-form-avatar')), findsOneWidget);
     expect(find.byType(LogoPicker), findsOneWidget);
-    expect(find.byType(CollapsibleSection), findsNWidgets(5));
+    expect(find.byType(CollapsibleSection), findsNWidgets(6));
     expect(find.text('基本信息'), findsOneWidget);
     expect(find.text('推理档'), findsOneWidget);
     expect(find.text('自定义 headers'), findsOneWidget);
     expect(find.text('附加参数'), findsOneWidget);
+    expect(find.text('路由元数据'), findsOneWidget);
     expect(find.text('清除配置'), findsOneWidget);
     expect(find.byKey(const Key('upstream-group-field')), findsNothing);
     expect(find.byKey(const Key('upstream-enabled-field')), findsNothing);
@@ -584,6 +589,103 @@ void main() {
     expect(find.text('Alpha changed'), findsOneWidget);
   });
 
+  testWidgets('路由元数据完整保存，旧字段与推理档保持原值', (tester) async {
+    final server = _Server(
+      upstreams: [
+        _upstreamJson(
+          id: 'm1',
+          name: 'Routed',
+          routing: const {
+            'pricing': {
+              'currency': 'USD',
+              'input_micros_per_million': 100,
+              'output_micros_per_million': 200,
+              'cache_read_micros_per_million': 20,
+              'request_micros': 3,
+            },
+            'quota': {
+              'requests_per_minute': 60,
+              'tokens_per_minute': 100000,
+              'requests_per_day': 1000,
+              'tokens_per_day': 2000000,
+            },
+            'region': 'us-west-1',
+            'compliance': ['gdpr'],
+            'capabilities': ['tools'],
+            'tags': {'tier': 'silver'},
+          },
+        ),
+      ],
+    );
+    await _pump(tester, server);
+    await tester.tap(find.byTooltip('编辑上游'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<CollapsibleSection>(
+        find.byKey(const Key('upstream-routing-section')),
+      ).initiallyExpanded,
+      isTrue,
+    );
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-api-key-field')),
+      'routing-secret',
+    );
+    await _enter(
+      tester,
+      _jsonInput(const Key('upstream-pricing-field')),
+      '{"currency":"EUR","input_micros_per_million":110,"output_micros_per_million":220,"cache_read_micros_per_million":22,"request_micros":4}',
+    );
+    await _enter(
+      tester,
+      _jsonInput(const Key('upstream-quota-field')),
+      '{"requests_per_minute":30,"tokens_per_minute":50000,"requests_per_day":500,"tokens_per_day":1000000}',
+    );
+    await _enter(
+      tester,
+      _jsonInput(const Key('upstream-tags-field')),
+      '{"tier":"gold","team":"core"}',
+    );
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-routing-region-field')),
+      'cn-east-1',
+    );
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-routing-compliance-field')),
+      'gdpr, pci',
+    );
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-routing-capabilities-field')),
+      'tools, vision, json',
+    );
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(server.writeBody()['routing'], {
+      'pricing': {
+        'currency': 'EUR',
+        'input_micros_per_million': 110,
+        'output_micros_per_million': 220,
+        'cache_read_micros_per_million': 22,
+        'request_micros': 4,
+      },
+      'quota': {
+        'requests_per_minute': 30,
+        'tokens_per_minute': 50000,
+        'requests_per_day': 500,
+        'tokens_per_day': 1000000,
+      },
+      'region': 'cn-east-1',
+      'compliance': ['gdpr', 'pci'],
+      'capabilities': ['tools', 'vision', 'json'],
+      'tags': {'tier': 'gold', 'team': 'core'},
+    });
+    expect(server.writeBody()['api_key'], 'routing-secret');
+    expect(server.writeBody()['headers'], {'X-Region': 'cn'});
+  });
+
   testWidgets('保存失败保留内联表单和输入，修复后可直接重试', (tester) async {
     final server = _Server()..failWrites = true;
     await _pump(tester, server);
@@ -598,6 +700,12 @@ void main() {
       tester,
       find.byKey(const Key('upstream-api-key-field')),
       'retry-secret',
+    );
+    await _expandSection(tester, '路由元数据');
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-routing-region-field')),
+      'retry-region',
     );
     await _tapKey(tester, const Key('upstream-effort-add'));
     await _select(tester, const Key('upstream-effort-value-0'), 'high');
@@ -630,6 +738,12 @@ void main() {
           .text,
       'retry-secret',
     );
+    expect(
+      tester.widget<TextFormField>(
+        find.byKey(const Key('upstream-routing-region-field')),
+      ).controller!.text,
+      'retry-region',
+    );
     expect(find.byKey(const Key('upstream-effort-row-0')), findsOneWidget);
     expect(
       _dropdownValue(tester, const Key('upstream-effort-value-0')),
@@ -649,6 +763,8 @@ void main() {
     expect(server.writeBody(1)['efforts'], [
       {'name': 'minimal', 'value': 'high'},
     ]);
+    expect(server.writeBody(0)['routing']['region'], 'retry-region');
+    expect(server.writeBody(1)['routing']['region'], 'retry-region');
     expect(find.byKey(const Key('upstream-name-field')), findsNothing);
     expect(find.text('Unsaved alpha'), findsOneWidget);
   });
@@ -660,6 +776,10 @@ void main() {
           id: 'm1',
           name: 'Alpha',
           apiKeyConfigured: true,
+          routing: const {
+            'region': 'copy-region',
+            'tags': {'tier': 'gold'},
+          },
           logo: const {
             'kind': 'custom',
             'data': _pngBase64,
@@ -760,6 +880,8 @@ void main() {
       'mime': 'image/png',
     });
     expect(copied['native_model'], 'native-m1');
+    expect(copied['routing']['region'], 'copy-region');
+    expect(copied['routing']['tags'], {'tier': 'gold'});
     expect(copied['headers'], {'X-Region': 'cn'});
     expect(copied['efforts'], [
       {'name': '2048', 'value': '4096'},
@@ -924,6 +1046,19 @@ void main() {
     );
     await _select(tester, const Key('upstream-effort-format'), 'openai_chat');
     expect(dirty(), isFalse);
+    await _expandSection(tester, '路由元数据');
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-routing-region-field')),
+      'cn-east-1',
+    );
+    expect(dirty(), isTrue);
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-routing-region-field')),
+      '',
+    );
+    expect(dirty(), isFalse);
 
     final leave = registry.confirmLeave('upstreams', '切换页面');
     expect(await leave, isTrue);
@@ -950,6 +1085,10 @@ void main() {
       '12000',
     );
     await _expandSection(tester, '附加参数');
+    await _expandSection(tester, '路由元数据');
+    await tester.ensureVisible(
+      find.byKey(const Key('upstream-routing-capabilities-field')),
+    );
     await _expandSection(tester, '清除配置');
     await tester.ensureVisible(find.text('创建'));
     expect(find.text('创建'), findsOneWidget);
@@ -1144,6 +1283,21 @@ void main() {
     await _enter(
       tester,
       _jsonInput(const Key('upstream-defaults-field')),
+      '{}',
+    );
+    await _expandSection(tester, '路由元数据');
+    await _enter(
+      tester,
+      _jsonInput(const Key('upstream-pricing-field')),
+      '[1,2]',
+    );
+    expect(find.textContaining('必须是 JSON 对象'), findsWidgets);
+    await tester.tap(find.text('创建'));
+    await tester.pumpAndSettle();
+    expect(server.writes, isEmpty);
+    await _enter(
+      tester,
+      _jsonInput(const Key('upstream-pricing-field')),
       '{}',
     );
     await tester.ensureVisible(find.byKey(const Key('upstream-strip-add')));

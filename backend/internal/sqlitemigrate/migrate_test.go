@@ -14,6 +14,7 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/cache"
 	"github.com/aceaura/model-surge-relay/backend/domain"
 	"github.com/aceaura/model-surge-relay/backend/internal/testenv"
+	"github.com/aceaura/model-surge-relay/backend/store"
 )
 
 const sqliteSchema = `
@@ -101,6 +102,7 @@ func TestBackupAndReadSnapshotAllFields(t *testing.T) {
 		t.Fatalf("legacy group did not become a default failover policy: %+v", policy)
 	}
 	if snapshot.PolicyUpstreams[0].Position != 7 || snapshot.PolicyUpstreams[1].Position != 19 ||
+		snapshot.PolicyUpstreams[0].Weight != 1 || snapshot.PolicyUpstreams[1].Weight != 1 ||
 		snapshot.PolicyUpstreams[0].PolicyID != policyID || !snapshot.PolicyUpstreams[0].Enabled || !snapshot.PolicyUpstreams[1].Enabled ||
 		snapshot.Upstreams[0].APIKey != "one-secret" || snapshot.Upstreams[0].Headers["X-A"] != "first" {
 		t.Fatalf("snapshot did not retain policy binding positions, key or headers")
@@ -112,6 +114,9 @@ func TestBackupAndReadSnapshotAllFields(t *testing.T) {
 	if snapshot.Downstreams[0].ID != policyID || snapshot.Downstreams[0].Name != policy.Name ||
 		snapshot.Downstreams[0].PolicyID != policyID || snapshot.Downstreams[0].Enabled != policy.Enabled {
 		t.Fatal("legacy group was not converted to a downstream with a direct policy reference")
+	}
+	if snapshot.Upstreams[0].Routing.Region != "" || len(snapshot.Upstreams[0].Routing.Tags) != 0 {
+		t.Fatalf("legacy SQLite routing was not empty: %+v", snapshot.Upstreams[0].Routing)
 	}
 	if snapshot.Upstreams[0].Defaults == nil || snapshot.Upstreams[0].Overrides == nil || snapshot.Upstreams[0].Strip == nil ||
 		len(snapshot.Upstreams[0].Defaults) != 0 || len(snapshot.Upstreams[0].Overrides) != 0 || len(snapshot.Upstreams[0].Strip) != 0 {
@@ -198,6 +203,16 @@ func TestMigrateAllFieldsSumsAndIdempotence(t *testing.T) {
 	if err != nil || first.APIKey != "one-secret" || first.BaseURL != "https://one.example/prefix/" || first.Headers["X-Z"] != "last" {
 		t.Fatalf("upstream migration lost fields: %+v, %v", first, err)
 	}
+	if first.Routing.Region != "" || len(first.Routing.Tags) != 0 {
+		t.Fatalf("legacy SQLite migration populated routing: %+v", first.Routing)
+	}
+	var rawRouting string
+	if err := target.Pool().QueryRow(ctx, `SELECT routing::text FROM upstreams WHERE id = $1`, memberOne).Scan(&rawRouting); err != nil {
+		t.Fatal(err)
+	}
+	if rawRouting != "{}" {
+		t.Fatalf("SQLite migration routing default = %s, want {}", rawRouting)
+	}
 	if first.Defaults == nil || first.Overrides == nil || first.Strip == nil || len(first.Defaults) != 0 || len(first.Overrides) != 0 || len(first.Strip) != 0 {
 		t.Fatalf("legacy SQLite migration did not default parameters: %+v", first)
 	}
@@ -207,7 +222,8 @@ func TestMigrateAllFieldsSumsAndIdempotence(t *testing.T) {
 	}
 	bindings := policy.Upstreams
 	if len(bindings) != 2 || bindings[0].Position != 7 || bindings[0].UpstreamID != memberOne ||
-		bindings[1].Position != 19 || bindings[1].UpstreamID != memberTwo || !bindings[0].Enabled || !bindings[1].Enabled {
+		bindings[1].Position != 19 || bindings[1].UpstreamID != memberTwo || bindings[0].Weight != 1 || bindings[1].Weight != 1 ||
+		!bindings[0].Enabled || !bindings[1].Enabled {
 		t.Fatalf("policy upstream bindings changed: %+v", bindings)
 	}
 	downstream, err := target.GetDownstream(ctx, policyID)
@@ -221,6 +237,23 @@ func TestMigrateAllFieldsSumsAndIdempotence(t *testing.T) {
 	}
 	if input != 110 || output != 220 || cacheRead != 330 || requests != 440 {
 		t.Fatalf("usage sums = %d %d %d %d", input, output, cacheRead, requests)
+	}
+	var performanceValues int
+	if err := target.Pool().QueryRow(ctx, `SELECT COUNT(*) FROM upstream_runtime
+		WHERE ttft_ewma_ms IS NOT NULL OR throughput_ewma_tps IS NOT NULL OR last_ttft_ms IS NOT NULL
+		OR last_throughput_tps IS NOT NULL OR performance_updated_at IS NOT NULL
+		OR latency_samples <> 0 OR throughput_samples <> 0`).Scan(&performanceValues); err != nil {
+		t.Fatal(err)
+	}
+	if performanceValues != 0 {
+		t.Fatal("SQLite migration fabricated runtime performance observations")
+	}
+	var windows int
+	if err := target.Pool().QueryRow(ctx, `SELECT COUNT(*) FROM upstream_usage_windows`).Scan(&windows); err != nil {
+		t.Fatal(err)
+	}
+	if windows != 0 {
+		t.Fatalf("SQLite migration fabricated %d usage windows", windows)
 	}
 	result, err = Migrate(ctx, path, testenv.DSN(t))
 	if err != nil {
@@ -351,11 +384,18 @@ func TestMigrateInvalidatesRouteCacheAfterCommit(t *testing.T) {
 	if err := backend.Set(ctx, cache.RoutesKey(), []byte("stale"), time.Minute); err != nil {
 		t.Fatal(err)
 	}
+	if err := backend.Set(ctx, store.RoutesCacheKey, []byte("stale-v4"), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backend.Del(context.Background(), store.RoutesCacheKey) })
 	if _, err := Migrate(ctx, path, testenv.DSN(t), configured); err != nil {
 		t.Fatal(err)
 	}
 	if raw, err := backend.Get(ctx, cache.RoutesKey()); err == nil || len(raw) != 0 {
-		t.Fatalf("route cache was not invalidated after commit: %q, %v", raw, err)
+		t.Fatalf("legacy route cache was not invalidated after commit: %q, %v", raw, err)
+	}
+	if raw, err := backend.Get(ctx, store.RoutesCacheKey); err == nil || len(raw) != 0 {
+		t.Fatalf("v4 route cache was not invalidated after commit: %q, %v", raw, err)
 	}
 	if _, err := target.GetPolicy(ctx, policyID); err != nil {
 		t.Fatalf("migration did not commit before cache validation: %v", err)

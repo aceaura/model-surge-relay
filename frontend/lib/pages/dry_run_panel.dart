@@ -5,6 +5,7 @@ import '../models.dart';
 import '../theme.dart';
 import '../ui/collapsible_section.dart';
 import '../ui/feedback.dart';
+import '../ui/json_field.dart';
 import '../ui/styled_dropdown.dart';
 import '../ui/summary_band.dart';
 import 'downstream_form.dart';
@@ -32,6 +33,19 @@ class _DryRunPanelState extends State<DryRunPanel> {
   Selection? _selection;
   Object? _error;
   bool _busy = false;
+  final _headers = TextEditingController();
+  final _body = TextEditingController();
+  final _seed = TextEditingController();
+  bool _headersValid = true;
+  bool _bodyValid = true;
+
+  @override
+  void dispose() {
+    _headers.dispose();
+    _body.dispose();
+    _seed.dispose();
+    super.dispose();
+  }
 
   @override
   void didUpdateWidget(DryRunPanel oldWidget) {
@@ -44,6 +58,32 @@ class _DryRunPanelState extends State<DryRunPanel> {
 
   Future<void> _run() async {
     if (_busy) return;
+    final (headers, headersError) = parseJsonObject(_headers.text);
+    final (body, bodyError) = parseJsonObject(_body.text);
+    final seedText = _seed.text.trim();
+    final seed = seedText.isEmpty ? null : int.tryParse(seedText);
+    String? inputError;
+    if (!_headersValid || headersError != null) {
+      inputError = '示例 headers 必须是合法 JSON 对象';
+    } else if (!_bodyValid || bodyError != null) {
+      inputError = '示例 body 必须是合法 JSON 对象';
+    } else if (seedText.isNotEmpty && seed == null) {
+      inputError = 'seed 必须是整数';
+    } else if (headers!.entries.any((entry) => entry.value is! String)) {
+      inputError = '示例 headers 的值必须是字符串';
+    } else if (headers.keys.any(
+      (key) => const {
+        'authorization',
+        'x-api-key',
+        'api-key',
+      }.contains(key.toLowerCase()),
+    )) {
+      inputError = '示例 headers 不接受认证密钥，请使用非敏感会话标识';
+    }
+    if (inputError != null) {
+      setState(() => _error = inputError);
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -52,6 +92,9 @@ class _DryRunPanelState extends State<DryRunPanel> {
       final selection = await widget.client.dryRun(
         widget.downstreamId,
         _protocol,
+        headers: headers!,
+        body: body!,
+        seed: seed,
       );
       if (!mounted) return;
       setState(() => _selection = selection);
@@ -127,6 +170,58 @@ class _DryRunPanelState extends State<DryRunPanel> {
                     );
                   },
                 ),
+                const SizedBox(height: 14),
+                Text(
+                  '示例请求（可选）',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: t.ink,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '仅用于本次路由计算，不保存、不在结果中回显；请勿填写真实认证密钥。',
+                  style: TextStyle(fontSize: 11.5, color: t.faint),
+                ),
+                const SizedBox(height: 10),
+                JsonField(
+                  key: const Key('dry-run-headers-field'),
+                  label: '示例 headers JSON',
+                  helper: '字符串值，可用于会话亲和；认证头会被拒绝',
+                  controller: _headers,
+                  minLines: 2,
+                  maxLines: 4,
+                  onValidityChanged: (valid) {
+                    _headersValid = valid;
+                    if (mounted) setState(() {});
+                  },
+                ),
+                const SizedBox(height: 12),
+                JsonField(
+                  key: const Key('dry-run-body-field'),
+                  label: '示例 body JSON',
+                  helper: '可包含规则条件或会话提取字段，仅参与本次路由计算',
+                  controller: _body,
+                  minLines: 2,
+                  maxLines: 4,
+                  onValidityChanged: (valid) {
+                    _bodyValid = valid;
+                    if (mounted) setState(() {});
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  key: const Key('dry-run-seed-field'),
+                  controller: _seed,
+                  enabled: !_busy,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: '随机 seed（可选整数）',
+                    hintText: '用于复现 random / weighted_random 候选顺序',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
                 if (_error != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 12),
@@ -161,6 +256,7 @@ class _DryRunPanelState extends State<DryRunPanel> {
   Widget _result(BuildContext context, Selection selection) {
     final t = context.tokens;
     return Container(
+      key: const Key('dry-run-result'),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: t.bg,
@@ -203,6 +299,21 @@ class _DryRunPanelState extends State<DryRunPanel> {
                     : '全部有效候选',
               ),
               _metric('本次偏移', '${selection.offset}'),
+              _metric('随机 seed', selection.seed?.toString() ?? '—'),
+              _metric(
+                '命中规则',
+                selection.matchedRule == null || selection.matchedRule!.isEmpty
+                    ? '—'
+                    : selection.matchedRule!,
+              ),
+              _metric(
+                '找到会话键',
+                switch (selection.sessionKeyFound) {
+                  true => '是',
+                  false => '否',
+                  null => '—',
+                },
+              ),
             ],
           ),
           const SizedBox(height: 6),
@@ -300,6 +411,16 @@ class _DryRunPanelState extends State<DryRunPanel> {
                 Text(
                   '${candidate.nativeModel} · ${protocolLabel(candidate.protocol)} · 成员位置 ${candidate.upstreamPosition}',
                   style: TextStyle(fontSize: 11, color: t.faint),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '权重 ${candidate.weight} · 在途 ${candidate.inflight?.toString() ?? '—'} · 评分 ${candidate.score?.toString() ?? '—'}',
+                  style: TextStyle(fontSize: 11, color: t.faint),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '调度原因：${candidate.reason.isEmpty ? '—' : candidate.reason}',
+                  style: TextStyle(fontSize: 11, color: t.dim),
                 ),
               ],
             ),

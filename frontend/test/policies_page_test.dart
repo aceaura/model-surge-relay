@@ -13,6 +13,7 @@ import 'package:msr_admin/ui/draft_guard.dart';
 import 'package:msr_admin/ui/form_page.dart';
 import 'package:msr_admin/ui/hover_card.dart';
 import 'package:msr_admin/ui/page_header.dart';
+import 'package:msr_admin/ui/styled_dropdown.dart';
 import 'package:msr_admin/ui/summary_band.dart';
 
 import 'test_support.dart';
@@ -22,10 +23,12 @@ Map<String, dynamic> _bindingJson(
   String id, {
   bool enabled = true,
   int position = 0,
+  int weight = 1,
 }) => {
   'upstream_id': id,
   'enabled': enabled,
   'position': position,
+  'weight': weight,
   'upstream': upstream,
 };
 
@@ -35,6 +38,7 @@ Map<String, dynamic> _policyJson({
   required List<Map<String, dynamic>> upstreams,
   List<String> upstreamIds = const [],
   Set<String> disabledMembers = const {},
+  Map<String, int> weights = const {},
   String note = '',
   bool enabled = true,
   String mode = 'failover',
@@ -54,6 +58,7 @@ Map<String, dynamic> _policyJson({
         upstreamIds[index],
         enabled: !disabledMembers.contains(upstreamIds[index]),
         position: index,
+        weight: weights[upstreamIds[index]] ?? 1,
       ),
   ],
   'upstream_count': upstreamIds.length,
@@ -125,6 +130,10 @@ class _Server {
         for (final binding in bindings)
           if (binding['enabled'] == false) binding['upstream_id'] as String,
       },
+      weights: {
+        for (final binding in bindings)
+          binding['upstream_id'] as String: binding['weight'] as int? ?? 1,
+      },
       downstreamCount: previous?['downstream_count'] as int? ?? 0,
     );
     // 保留服务端真实成员启停，而不仅是 disabled ID 投影。
@@ -135,6 +144,7 @@ class _Server {
           upstreamIds[index],
           enabled: bindings[index]['enabled'] as bool,
           position: index,
+          weight: bindings[index]['weight'] as int? ?? 1,
         ),
     ];
     return saved;
@@ -286,6 +296,9 @@ Future<void> _pump(
   ),
 );
 
+Finder _jsonInput(Key key) =>
+    find.descendant(of: find.byKey(key), matching: find.byType(TextField));
+
 Future<void> _enter(WidgetTester tester, Finder finder, String value) async {
   await tester.ensureVisible(finder);
   await tester.enterText(finder, value);
@@ -310,7 +323,9 @@ Future<void> _selectOption(WidgetTester tester, String id) async {
 Future<void> _selectDropdown(WidgetTester tester, Key key, String label) async {
   await _tap(tester, find.byKey(key));
   await tester.pumpAndSettle();
-  await tester.tap(find.text(label).last);
+  final option = find.text(label).last;
+  await tester.ensureVisible(option);
+  await tester.tap(option);
   await tester.pumpAndSettle();
 }
 
@@ -424,11 +439,207 @@ void main() {
       'enabled': true,
       'mode': 'failover',
       'upstreams': [
-        {'upstream_id': 'u2', 'enabled': true},
-        {'upstream_id': 'u1', 'enabled': false},
+        {'upstream_id': 'u2', 'enabled': true, 'weight': 1},
+        {'upstream_id': 'u1', 'enabled': false, 'weight': 1},
       ],
     });
     expect(find.text('Ordered pool'), findsOneWidget);
+  });
+
+  testWidgets('custom 下拉完整展示十一种 order 与中文标签', (tester) async {
+    final server = _Server(policies: const []);
+    await _pump(tester, server);
+    await _openCreate(tester);
+    await _selectDropdown(tester, const Key('policy-mode-field'), '自定义');
+    final dropdown = tester.widget<StyledDropdown>(
+      find.descendant(
+        of: find.byKey(const Key('policy-custom-order-field')),
+        matching: find.byType(StyledDropdown),
+      ),
+    );
+    expect(dropdown.options, selectionOrders);
+    await _tap(tester, find.byKey(const Key('policy-custom-order-field')));
+    for (final order in selectionOrders) {
+      expect(find.text(selectionOrderLabel(order)), findsWidgets);
+    }
+  });
+
+  testWidgets('加权成员校验并保存 weight，切到非加权顺序仍保留权重', (tester) async {
+    final server = _Server(policies: const []);
+    await _pump(tester, server);
+    await _openCreate(tester);
+    await _enter(tester, find.byKey(const Key('policy-name-field')), 'Weighted');
+    await _selectOption(tester, 'u1');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '自定义');
+    await _selectDropdown(
+      tester,
+      const Key('policy-custom-order-field'),
+      '加权随机',
+    );
+    final weight = find.byKey(const Key('policy-member-weight-u1'));
+    expect(weight, findsOneWidget);
+    await _enter(tester, weight, '0');
+    await _save(tester);
+    expect(find.text('权重必须是 1 至 10000 的整数'), findsOneWidget);
+    expect(server.writes, isEmpty);
+    await _enter(tester, weight, '250');
+    await _selectDropdown(
+      tester,
+      const Key('policy-custom-order-field'),
+      '加权轮询',
+    );
+    expect(weight, findsOneWidget);
+    await _selectDropdown(tester, const Key('policy-custom-order-field'), '轮询');
+    expect(weight, findsNothing);
+    await _save(tester);
+    expect(server.writeBody()['custom']['order'], 'round_robin');
+    expect(server.writeBody()['upstreams'], [
+      {'upstream_id': 'u1', 'enabled': true, 'weight': 250},
+    ]);
+  });
+
+  testWidgets('四个高级 JSON 按 order 显示、校验并在切换后保留且只提交当前配置', (tester) async {
+    final server = _Server(policies: const []);
+    await _pump(tester, server);
+    await _openCreate(tester);
+    await _enter(tester, find.byKey(const Key('policy-name-field')), 'Advanced');
+    await _selectOption(tester, 'u1');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '自定义');
+    const advanced = <String, String>{
+      '自适应': 'adaptive',
+      '会话亲和': 'affinity',
+      '成本优先': 'cost',
+      '规则路由': 'rule',
+    };
+    for (final entry in advanced.entries) {
+      await _selectDropdown(
+        tester,
+        const Key('policy-custom-order-field'),
+        entry.key,
+      );
+      for (final name in advanced.values) {
+        expect(
+          find.byKey(Key('policy-custom-$name-field')),
+          name == entry.value ? findsOneWidget : findsNothing,
+        );
+      }
+    }
+    await _selectDropdown(tester, const Key('policy-custom-order-field'), '自适应');
+    await _enter(
+      tester,
+      _jsonInput(const Key('policy-custom-adaptive-field')),
+      '[1,2]',
+    );
+    expect(find.textContaining('必须是 JSON 对象'), findsOneWidget);
+    await _save(tester);
+    expect(server.writes, isEmpty);
+    await _enter(
+      tester,
+      _jsonInput(const Key('policy-custom-adaptive-field')),
+      '{"min_samples":5}',
+    );
+    await _selectDropdown(tester, const Key('policy-custom-order-field'), '成本优先');
+    await _enter(
+      tester,
+      _jsonInput(const Key('policy-custom-cost-field')),
+      '{"currency":"USD","default_output_tokens":512}',
+    );
+    await _selectDropdown(tester, const Key('policy-custom-order-field'), '会话亲和');
+    await _enter(
+      tester,
+      _jsonInput(const Key('policy-custom-affinity-field')),
+      '{"headers":["x-session"]}',
+    );
+    await _selectDropdown(tester, const Key('policy-custom-order-field'), '规则路由');
+    const ruleJson =
+        '{"rules":[{"name":"cn","when":[{"source":"header","key":"x-region","op":"eq","value":"cn"}],"where":{"regions":["cn"],"compliance":[],"capabilities":["tools"],"tags":{}}}],"unmatched":"all","fallback_order":"failover"}';
+    await _enter(
+      tester,
+      _jsonInput(const Key('policy-custom-rule-field')),
+      ruleJson,
+    );
+    await _selectDropdown(tester, const Key('policy-custom-order-field'), '自适应');
+    expect(
+      tester.widget<TextField>(
+        _jsonInput(const Key('policy-custom-adaptive-field')),
+      ).controller!.text,
+      '{"min_samples":5}',
+    );
+    await _selectDropdown(tester, const Key('policy-custom-order-field'), '规则路由');
+    await _save(tester);
+    final custom = server.writeBody()['custom'];
+    expect(custom['order'], 'rule_based');
+    expect(custom['rule']['rules'].single['name'], 'cn');
+    expect(custom['rule']['fallback_order'], 'failover');
+    expect(custom.containsKey('adaptive'), isFalse);
+    expect(custom.containsKey('affinity'), isFalse);
+    expect(custom.containsKey('cost'), isFalse);
+  });
+
+  testWidgets('高级配置保存失败保留并在成功后拷贝，成员 weight 不丢失', (tester) async {
+    final upstreams = [upstreamJson(id: 'u1', name: 'Alpha')];
+    final server = _Server(
+      upstreams: upstreams,
+      policies: [
+        _policyJson(
+          id: 'p1',
+          name: 'Adaptive source',
+          mode: 'custom',
+          custom: {
+            ..._custom(order: 'adaptive'),
+            'adaptive': {'min_samples': 5},
+          },
+          upstreams: upstreams,
+          upstreamIds: const ['u1'],
+          weights: const {'u1': 7},
+        ),
+      ],
+    )..failWrites = true;
+    await _pump(tester, server);
+    await tester.tap(find.byTooltip('编辑策略'));
+    await tester.pumpAndSettle();
+    final adaptiveInput = _jsonInput(
+      const Key('policy-custom-adaptive-field'),
+    );
+    expect(
+      tester.widget<TextField>(adaptiveInput).controller!.text,
+      contains('"min_samples": 5'),
+    );
+    await _enter(tester, adaptiveInput, '{"min_samples":9}');
+    await _save(tester, '保存');
+    expect(find.textContaining('write rejected'), findsWidgets);
+    expect(
+      tester.widget<TextField>(adaptiveInput).controller!.text,
+      '{"min_samples":9}',
+    );
+    server.failWrites = false;
+    await _save(tester, '保存');
+    expect(server.writeBody()['custom']['adaptive'], {
+      'min_samples': 9,
+      'explore_every': 16,
+      'default_output_tokens': 1024,
+    });
+    expect(server.writeBody()['upstreams'].single['weight'], 7);
+    await tester.tap(find.byTooltip('拷贝创建'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(adaptiveInput).controller!.text,
+      contains('"min_samples": 9'),
+    );
+    await _selectDropdown(
+      tester,
+      const Key('policy-custom-order-field'),
+      '加权随机',
+    );
+    expect(
+      tester.widget<TextField>(
+        find.descendant(
+          of: find.byKey(const Key('policy-member-weight-u1')),
+          matching: find.byType(TextField),
+        ),
+      ).controller!.text,
+      '7',
+    );
   });
 
   testWidgets('custom 条件字段执行客户端边界校验，并提交去重后的有序 retry_on', (tester) async {
@@ -597,8 +808,8 @@ void main() {
       'retry_on': ['transport', 'status_429', 'status_5xx'],
     });
     expect(server.writeBody()['upstreams'], [
-      {'upstream_id': 'u2', 'enabled': true},
-      {'upstream_id': 'u1', 'enabled': false},
+      {'upstream_id': 'u2', 'enabled': true, 'weight': 1},
+      {'upstream_id': 'u1', 'enabled': false, 'weight': 1},
     ]);
   });
 
@@ -680,8 +891,8 @@ void main() {
     expect(server.writeBody()['mode'], 'custom');
     expect(server.writeBody()['custom'], _custom());
     expect(server.writeBody()['upstreams'], [
-      {'upstream_id': 'u1', 'enabled': true},
-      {'upstream_id': 'u2', 'enabled': false},
+      {'upstream_id': 'u1', 'enabled': true, 'weight': 1},
+      {'upstream_id': 'u2', 'enabled': false, 'weight': 1},
     ]);
     expect(find.text('上游成员 2 个 · 下游引用 2 个'), findsOneWidget);
 
@@ -740,7 +951,7 @@ void main() {
     expect(server.writeBody()['enabled'], isFalse);
     expect(server.writeBody().containsKey('id'), isFalse);
     expect(server.writeBody()['upstreams'], [
-      {'upstream_id': 'u1', 'enabled': true},
+      {'upstream_id': 'u1', 'enabled': true, 'weight': 1},
     ]);
   });
 
@@ -802,6 +1013,16 @@ void main() {
     await _selectOption(tester, 'u1');
     await _selectOption(tester, 'u2');
     await _selectDropdown(tester, const Key('policy-mode-field'), '自定义');
+    await _selectDropdown(
+      tester,
+      const Key('policy-custom-order-field'),
+      '加权随机',
+    );
+    expect(find.byKey(const Key('policy-member-weight-u1')), findsOneWidget);
+    await _selectDropdown(tester, const Key('policy-custom-order-field'), '自适应');
+    await tester.ensureVisible(
+      find.byKey(const Key('policy-custom-adaptive-field')),
+    );
     await _tap(tester, find.byKey(const Key('policy-member-up-u2')));
     await tester.ensureVisible(find.text('创建'));
     expect(find.text('创建'), findsOneWidget);

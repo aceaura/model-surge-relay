@@ -14,12 +14,12 @@ import (
 )
 
 // RoutesCacheKey is deliberately disjoint from the old two-level N:N snapshot.
-// Store never calls cache.RoutesKey (msr:v2:routes), so legacy groups JSON can
-// never be deserialized as a Policy route.
-const RoutesCacheKey = "msr:v3:routes"
+// Store never calls the legacy v2/v3 key, so old snapshot JSON can never be
+// deserialized as the current Policy route contract.
+const RoutesCacheKey = "msr:v4:routes"
 
-// routeCacheLockKey coordinates every v3 cache SET and DEL across processes.
-const routeCacheLockKey int64 = 0x4d53525f56335254
+// routeCacheLockKey coordinates every v4 cache SET and DEL across processes.
+const routeCacheLockKey int64 = 0x4d53525f56345254
 
 // Private cached route DTOs retain credentials inside the trusted PG/Redis
 // boundary. Public admin DTOs always use domain.UpstreamRead.
@@ -36,36 +36,38 @@ type routePolicy struct {
 type routeUpstream struct {
 	Upstream routeUpstreamConfig `json:"upstream"`
 	Enabled  bool                `json:"enabled"`
+	Weight   int                 `json:"weight"`
 	Position int                 `json:"position"`
 }
 
 type routeUpstreamConfig struct {
-	ID            string               `json:"id"`
-	Name          string               `json:"name"`
-	Protocol      domain.Protocol      `json:"protocol"`
-	BaseURL       string               `json:"base_url"`
-	APIKey        string               `json:"api_key"`
-	NativeModel   string               `json:"native_model"`
-	Logo          domain.Logo          `json:"logo"`
-	Headers       map[string]string    `json:"headers"`
-	Defaults      map[string]any       `json:"defaults"`
-	Overrides     map[string]any       `json:"overrides"`
-	Efforts       []domain.EffortEntry `json:"efforts"`
-	EffortFormat  string               `json:"effort_format"`
-	EffortIn      string               `json:"effort_in"`
-	EffortOff     string               `json:"effort_off"`
-	EffortBudgets map[string]int       `json:"effort_budgets"`
-	EffortEnabled bool                 `json:"effort_enabled"`
-	Strip         []string             `json:"strip"`
-	Enabled       bool                 `json:"enabled"`
-	CreatedAt     time.Time            `json:"created_at"`
-	UpdatedAt     time.Time            `json:"updated_at"`
+	ID            string                 `json:"id"`
+	Name          string                 `json:"name"`
+	Protocol      domain.Protocol        `json:"protocol"`
+	BaseURL       string                 `json:"base_url"`
+	APIKey        string                 `json:"api_key"`
+	NativeModel   string                 `json:"native_model"`
+	Logo          domain.Logo            `json:"logo"`
+	Routing       domain.UpstreamRouting `json:"routing"`
+	Headers       map[string]string      `json:"headers"`
+	Defaults      map[string]any         `json:"defaults"`
+	Overrides     map[string]any         `json:"overrides"`
+	Efforts       []domain.EffortEntry   `json:"efforts"`
+	EffortFormat  string                 `json:"effort_format"`
+	EffortIn      string                 `json:"effort_in"`
+	EffortOff     string                 `json:"effort_off"`
+	EffortBudgets map[string]int         `json:"effort_budgets"`
+	EffortEnabled bool                   `json:"effort_enabled"`
+	Strip         []string               `json:"strip"`
+	Enabled       bool                   `json:"enabled"`
+	CreatedAt     time.Time              `json:"created_at"`
+	UpdatedAt     time.Time              `json:"updated_at"`
 }
 
 func newRouteUpstreamConfig(upstream domain.Upstream) routeUpstreamConfig {
 	return routeUpstreamConfig{ID: upstream.ID, Name: upstream.Name, Protocol: upstream.Protocol,
 		BaseURL: upstream.BaseURL, APIKey: upstream.APIKey, NativeModel: upstream.NativeModel, Logo: upstream.Logo.Normalized(),
-		Headers: nonNilHeaders(upstream.Headers), Defaults: nonNilObject(upstream.Defaults),
+		Routing: cloneRouteRouting(upstream.Routing), Headers: nonNilHeaders(upstream.Headers), Defaults: nonNilObject(upstream.Defaults),
 		Overrides: nonNilObject(upstream.Overrides), Efforts: nonNilEfforts(upstream.Efforts),
 		EffortFormat: upstream.EffortFormat, EffortIn: upstream.EffortIn, EffortOff: upstream.EffortOff,
 		EffortBudgets: nonNilEffortBudgets(upstream.EffortBudgets), EffortEnabled: upstream.EffortEnabled,
@@ -76,12 +78,20 @@ func newRouteUpstreamConfig(upstream domain.Upstream) routeUpstreamConfig {
 func (config routeUpstreamConfig) upstream() domain.Upstream {
 	return domain.Upstream{ID: config.ID, Name: config.Name, Protocol: config.Protocol,
 		BaseURL: config.BaseURL, APIKey: config.APIKey, NativeModel: config.NativeModel, Logo: config.Logo.Normalized(),
-		Headers: nonNilHeaders(config.Headers), Defaults: nonNilObject(config.Defaults),
+		Routing: cloneRouteRouting(config.Routing), Headers: nonNilHeaders(config.Headers), Defaults: nonNilObject(config.Defaults),
 		Overrides: nonNilObject(config.Overrides), Efforts: nonNilEfforts(config.Efforts),
 		EffortFormat: config.EffortFormat, EffortIn: config.EffortIn, EffortOff: config.EffortOff,
 		EffortBudgets: nonNilEffortBudgets(config.EffortBudgets), EffortEnabled: config.EffortEnabled,
 		Strip: nonNilStrip(config.Strip), Enabled: config.Enabled,
 		CreatedAt: config.CreatedAt, UpdatedAt: config.UpdatedAt}
+}
+
+func cloneRouteRouting(routing domain.UpstreamRouting) domain.UpstreamRouting {
+	cloned, err := domain.NormalizeUpstreamRouting(routing)
+	if err != nil {
+		return domain.UpstreamRouting{}
+	}
+	return cloned
 }
 
 // routeCacheLock holds a session-level advisory lock before taking the
@@ -174,8 +184,8 @@ func (s *Store) loadRoutes(ctx context.Context, tx pgx.Tx) ([]routeDownstream, e
 	policyRows.Close()
 
 	policyUpstreams := make(map[string][]routeUpstream)
-	rows, err := tx.Query(ctx, `SELECT pu.policy_id, pu.enabled, pu.position, u.id, u.name,
-		u.protocol, u.base_url, u.api_key, u.native_model, u.logo, u.headers_json, u.defaults,
+	rows, err := tx.Query(ctx, `SELECT pu.policy_id, pu.enabled, pu.weight, pu.position, u.id, u.name,
+		u.protocol, u.base_url, u.api_key, u.native_model, u.logo, u.routing, u.headers_json, u.defaults,
 		u.overrides, u.efforts, u.effort_format, u.effort_in, u.effort_off, u.effort_budgets, u.effort_enabled,
 		u.strip, u.enabled, u.created_at, u.updated_at
 		FROM policy_upstreams pu JOIN upstreams u ON u.id = pu.upstream_id
@@ -188,16 +198,16 @@ func (s *Store) loadRoutes(ctx context.Context, tx pgx.Tx) ([]routeDownstream, e
 		var edge routeUpstream
 		var upstream domain.Upstream
 		var protocol string
-		var headers, defaults, overrides, efforts, effortBudgets, strip, logo []byte
-		if err := rows.Scan(&policyID, &edge.Enabled, &edge.Position, &upstream.ID, &upstream.Name,
-			&protocol, &upstream.BaseURL, &upstream.APIKey, &upstream.NativeModel, &logo, &headers,
+		var headers, defaults, overrides, efforts, effortBudgets, strip, logo, routing []byte
+		if err := rows.Scan(&policyID, &edge.Enabled, &edge.Weight, &edge.Position, &upstream.ID, &upstream.Name,
+			&protocol, &upstream.BaseURL, &upstream.APIKey, &upstream.NativeModel, &logo, &routing, &headers,
 			&defaults, &overrides, &efforts, &upstream.EffortFormat, &upstream.EffortIn, &upstream.EffortOff,
 			&effortBudgets, &upstream.EffortEnabled, &strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		upstream.Protocol = domain.Protocol(protocol)
-		if err := decodeUpstreamJSON(&upstream, logo, headers, defaults, overrides, efforts, effortBudgets, strip); err != nil {
+		if err := decodeUpstreamJSON(&upstream, logo, routing, headers, defaults, overrides, efforts, effortBudgets, strip); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -267,7 +277,7 @@ func publicRoute(route routeDownstream) domain.Route {
 	upstreams := make([]domain.RouteUpstream, 0, len(route.Policy.Upstreams))
 	for _, upstream := range route.Policy.Upstreams {
 		upstreams = append(upstreams, domain.RouteUpstream{
-			Upstream: upstream.Upstream.upstream(), Enabled: upstream.Enabled, Position: upstream.Position,
+			Upstream: upstream.Upstream.upstream(), Enabled: upstream.Enabled, Weight: upstream.Weight, Position: upstream.Position,
 		})
 	}
 	return domain.Route{Downstream: route.Downstream, Policy: domain.RoutePolicy{
@@ -276,10 +286,6 @@ func publicRoute(route routeDownstream) domain.Route {
 }
 
 func clonePolicy(policy domain.Policy) domain.Policy {
-	if policy.Custom != nil {
-		custom := *policy.Custom
-		custom.RetryOn = append([]domain.RetryCondition{}, policy.Custom.RetryOn...)
-		policy.Custom = &custom
-	}
+	policy.Custom = domain.CloneCustomStrategy(policy.Custom)
 	return policy
 }

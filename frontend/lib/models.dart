@@ -14,7 +14,19 @@ const logoVendors = <String>[
   'bailian',
 ];
 const policyModes = <String>['failover', 'round_robin', 'custom'];
-const selectionOrders = <String>['failover', 'round_robin'];
+const selectionOrders = <String>[
+  'failover',
+  'round_robin',
+  'random',
+  'weighted_random',
+  'weighted_round_robin',
+  'least_inflight',
+  'adaptive',
+  'quota_aware',
+  'cost_first',
+  'session_affinity',
+  'rule_based',
+];
 const retryConditions = <String>[
   'transport',
   'status_401',
@@ -29,6 +41,21 @@ String protocolLabel(String protocol) => switch (protocol) {
   'openai_responses' => 'OpenAI Responses',
   'anthropic' => 'Anthropic Messages',
   _ => protocol,
+};
+
+String selectionOrderLabel(String order) => switch (order) {
+  'failover' => '故障转移',
+  'round_robin' => '轮询',
+  'random' => '随机',
+  'weighted_random' => '加权随机',
+  'weighted_round_robin' => '加权轮询',
+  'least_inflight' => '最少在途',
+  'adaptive' => '自适应',
+  'quota_aware' => '配额感知',
+  'cost_first' => '成本优先',
+  'session_affinity' => '会话亲和',
+  'rule_based' => '规则路由',
+  _ => order.isEmpty ? '未知顺序' : order,
 };
 
 String exclusionReasonLabel(String reason) => switch (reason) {
@@ -47,8 +74,16 @@ DateTime? _time(Object? raw) {
 }
 
 int _int(Object? raw) => raw is num ? raw.toInt() : 0;
+int _intOr(Object? raw, int fallback) => raw is num ? raw.toInt() : fallback;
+int? _nullableInt(Object? raw) => raw is num ? raw.toInt() : null;
+double? _nullableDouble(Object? raw) => raw is num ? raw.toDouble() : null;
 String _str(Object? raw) => raw is String ? raw : '';
 bool _bool(Object? raw) => raw == true;
+bool? _nullableBool(Object? raw) => raw is bool ? raw : null;
+int _weight(Object? raw) {
+  final value = _intOr(raw, 1);
+  return value >= 1 && value <= 10000 ? value : 1;
+}
 
 Map<String, String> _headers(Object? raw) {
   if (raw is! Map) return const {};
@@ -66,6 +101,9 @@ Map<String, dynamic> _object(Object? raw) {
       if (entry.key is String) entry.key as String: entry.value,
   };
 }
+
+Map<String, dynamic>? _nullableObject(Object? raw) =>
+    raw is Map ? _object(raw) : null;
 
 List<String> _strings(Object? raw) {
   if (raw is! List) return const [];
@@ -125,37 +163,248 @@ class EffortEntry {
   int get hashCode => Object.hash(name, value);
 }
 
+class AdaptiveConfig {
+  const AdaptiveConfig({
+    this.minSamples = 3,
+    this.exploreEvery = 16,
+    this.defaultOutputTokens = 1024,
+  });
+
+  final int minSamples;
+  final int exploreEvery;
+  final int defaultOutputTokens;
+
+  factory AdaptiveConfig.fromJson(Map<String, dynamic> json) => AdaptiveConfig(
+    minSamples: _intOr(json['min_samples'], 3),
+    exploreEvery: _intOr(json['explore_every'], 16),
+    defaultOutputTokens: _intOr(json['default_output_tokens'], 1024),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'min_samples': minSamples,
+    'explore_every': exploreEvery,
+    'default_output_tokens': defaultOutputTokens,
+  };
+}
+
+class AffinityConfig {
+  const AffinityConfig({
+    this.headers = const [],
+    this.bodyPaths = const [],
+    this.fallback = 'failover',
+  });
+
+  final List<String> headers;
+  final List<String> bodyPaths;
+  final String fallback;
+
+  factory AffinityConfig.fromJson(Map<String, dynamic> json) => AffinityConfig(
+    headers: _strings(json['headers']),
+    bodyPaths: _strings(json['body_paths']),
+    fallback: _str(json['fallback']).isEmpty
+        ? 'failover'
+        : _str(json['fallback']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'headers': headers,
+    'body_paths': bodyPaths,
+    'fallback': fallback,
+  };
+}
+
+class CostConfig {
+  const CostConfig({this.currency = '', this.defaultOutputTokens = 0});
+
+  final String currency;
+  final int defaultOutputTokens;
+
+  factory CostConfig.fromJson(Map<String, dynamic> json) => CostConfig(
+    currency: _str(json['currency']),
+    defaultOutputTokens: _int(json['default_output_tokens']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'currency': currency,
+    'default_output_tokens': defaultOutputTokens,
+  };
+}
+
+class RuleCondition {
+  const RuleCondition({
+    this.source = '',
+    this.key = '',
+    this.op = '',
+    this.value,
+    this.values = const [],
+  });
+
+  final String source;
+  final String key;
+  final String op;
+  final dynamic value;
+  final List<dynamic> values;
+
+  factory RuleCondition.fromJson(Map<String, dynamic> json) => RuleCondition(
+    source: _str(json['source']),
+    key: _str(json['key']),
+    op: _str(json['op']),
+    value: json['value'],
+    values: json['values'] is List
+        ? List<dynamic>.from(json['values'] as List)
+        : const [],
+  );
+
+  Map<String, dynamic> toJson() => {
+    'source': source,
+    'key': key,
+    'op': op,
+    'value': value,
+    'values': values,
+  };
+}
+
+class RuleWhere {
+  const RuleWhere({
+    this.regions = const [],
+    this.compliance = const [],
+    this.capabilities = const [],
+    this.tags = const {},
+  });
+
+  final List<String> regions;
+  final List<String> compliance;
+  final List<String> capabilities;
+  final Map<String, dynamic> tags;
+
+  factory RuleWhere.fromJson(Map<String, dynamic> json) => RuleWhere(
+    regions: _strings(json['regions']),
+    compliance: _strings(json['compliance']),
+    capabilities: _strings(json['capabilities']),
+    tags: _object(json['tags']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'regions': regions,
+    'compliance': compliance,
+    'capabilities': capabilities,
+    'tags': tags,
+  };
+}
+
+class RuleDefinition {
+  const RuleDefinition({
+    this.name = '',
+    this.when = const [],
+    this.where = const RuleWhere(),
+  });
+
+  final String name;
+  final List<RuleCondition> when;
+  final RuleWhere where;
+
+  factory RuleDefinition.fromJson(Map<String, dynamic> json) => RuleDefinition(
+    name: _str(json['name']),
+    when: _maps(json['when']).map(RuleCondition.fromJson).toList(),
+    where: RuleWhere.fromJson(_object(json['where'])),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'when': [for (final condition in when) condition.toJson()],
+    'where': where.toJson(),
+  };
+}
+
+class RuleConfig {
+  const RuleConfig({
+    this.rules = const [],
+    this.unmatched = '',
+    this.fallbackOrder = '',
+  });
+
+  final List<RuleDefinition> rules;
+  final String unmatched;
+  final String fallbackOrder;
+
+  factory RuleConfig.fromJson(Map<String, dynamic> json) => RuleConfig(
+    rules: _maps(json['rules']).map(RuleDefinition.fromJson).toList(),
+    unmatched: _str(json['unmatched']),
+    fallbackOrder: _str(json['fallback_order']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'rules': [for (final rule in rules) rule.toJson()],
+    'unmatched': unmatched,
+    'fallback_order': fallbackOrder,
+  };
+}
+
 class CustomStrategy {
   const CustomStrategy({
     this.order = 'failover',
     this.maxAttempts = 3,
     this.retryOn = retryConditions,
+    this.adaptive,
+    this.affinity,
+    this.cost,
+    this.rule,
   });
 
   final String order;
   final int maxAttempts;
   final List<String> retryOn;
+  final AdaptiveConfig? adaptive;
+  final AffinityConfig? affinity;
+  final CostConfig? cost;
+  final RuleConfig? rule;
 
   factory CustomStrategy.fromJson(Map<String, dynamic> json) => CustomStrategy(
     order: _str(json['order']),
     maxAttempts: _int(json['max_attempts']),
     retryOn: _strings(json['retry_on']),
+    adaptive: _nullableObject(json['adaptive']) is Map<String, dynamic>
+        ? AdaptiveConfig.fromJson(_nullableObject(json['adaptive'])!)
+        : null,
+    affinity: _nullableObject(json['affinity']) is Map<String, dynamic>
+        ? AffinityConfig.fromJson(_nullableObject(json['affinity'])!)
+        : null,
+    cost: _nullableObject(json['cost']) is Map<String, dynamic>
+        ? CostConfig.fromJson(_nullableObject(json['cost'])!)
+        : null,
+    rule: _nullableObject(json['rule']) is Map<String, dynamic>
+        ? RuleConfig.fromJson(_nullableObject(json['rule'])!)
+        : null,
   );
 
   Map<String, dynamic> toWriteJson() => {
     'order': order,
     'max_attempts': maxAttempts,
     'retry_on': retryOn,
+    if (order == 'adaptive' && adaptive != null)
+      'adaptive': adaptive!.toJson(),
+    if (order == 'session_affinity' && affinity != null)
+      'affinity': affinity!.toJson(),
+    if (order == 'cost_first' && cost != null) 'cost': cost!.toJson(),
+    if (order == 'rule_based' && rule != null) 'rule': rule!.toJson(),
   };
 
   CustomStrategy copyWith({
     String? order,
     int? maxAttempts,
     List<String>? retryOn,
+    AdaptiveConfig? adaptive,
+    AffinityConfig? affinity,
+    CostConfig? cost,
+    RuleConfig? rule,
   }) => CustomStrategy(
     order: order ?? this.order,
     maxAttempts: maxAttempts ?? this.maxAttempts,
     retryOn: retryOn ?? this.retryOn,
+    adaptive: adaptive ?? this.adaptive,
+    affinity: affinity ?? this.affinity,
+    cost: cost ?? this.cost,
+    rule: rule ?? this.rule,
   );
 }
 
@@ -334,6 +583,124 @@ class Logo {
   int get hashCode => Object.hash(kind, vendor, data, mime);
 }
 
+class RoutingPricing {
+  const RoutingPricing({
+    this.currency = '',
+    this.inputMicrosPerMillion = 0,
+    this.outputMicrosPerMillion = 0,
+    this.cacheReadMicrosPerMillion = 0,
+    this.requestMicros = 0,
+  });
+
+  final String currency;
+  final int inputMicrosPerMillion;
+  final int outputMicrosPerMillion;
+  final int cacheReadMicrosPerMillion;
+  final int requestMicros;
+
+  bool get isEmpty =>
+      currency.isEmpty &&
+      inputMicrosPerMillion == 0 &&
+      outputMicrosPerMillion == 0 &&
+      cacheReadMicrosPerMillion == 0 &&
+      requestMicros == 0;
+
+  factory RoutingPricing.fromJson(Map<String, dynamic> json) => RoutingPricing(
+    currency: _str(json['currency']),
+    inputMicrosPerMillion: _int(json['input_micros_per_million']),
+    outputMicrosPerMillion: _int(json['output_micros_per_million']),
+    cacheReadMicrosPerMillion: _int(json['cache_read_micros_per_million']),
+    requestMicros: _int(json['request_micros']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'currency': currency,
+    'input_micros_per_million': inputMicrosPerMillion,
+    'output_micros_per_million': outputMicrosPerMillion,
+    'cache_read_micros_per_million': cacheReadMicrosPerMillion,
+    'request_micros': requestMicros,
+  };
+}
+
+class RoutingQuota {
+  const RoutingQuota({
+    this.requestsPerMinute = 0,
+    this.tokensPerMinute = 0,
+    this.requestsPerDay = 0,
+    this.tokensPerDay = 0,
+  });
+
+  final int requestsPerMinute;
+  final int tokensPerMinute;
+  final int requestsPerDay;
+  final int tokensPerDay;
+
+  bool get isEmpty =>
+      requestsPerMinute == 0 &&
+      tokensPerMinute == 0 &&
+      requestsPerDay == 0 &&
+      tokensPerDay == 0;
+
+  factory RoutingQuota.fromJson(Map<String, dynamic> json) => RoutingQuota(
+    requestsPerMinute: _int(json['requests_per_minute']),
+    tokensPerMinute: _int(json['tokens_per_minute']),
+    requestsPerDay: _int(json['requests_per_day']),
+    tokensPerDay: _int(json['tokens_per_day']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'requests_per_minute': requestsPerMinute,
+    'tokens_per_minute': tokensPerMinute,
+    'requests_per_day': requestsPerDay,
+    'tokens_per_day': tokensPerDay,
+  };
+}
+
+class UpstreamRouting {
+  const UpstreamRouting({
+    this.pricing = const RoutingPricing(),
+    this.quota = const RoutingQuota(),
+    this.region = '',
+    this.compliance = const [],
+    this.capabilities = const [],
+    this.tags = const {},
+  });
+
+  final RoutingPricing pricing;
+  final RoutingQuota quota;
+  final String region;
+  final List<String> compliance;
+  final List<String> capabilities;
+  final Map<String, dynamic> tags;
+
+  bool get isEmpty =>
+      pricing.isEmpty &&
+      quota.isEmpty &&
+      region.isEmpty &&
+      compliance.isEmpty &&
+      capabilities.isEmpty &&
+      tags.isEmpty;
+
+  factory UpstreamRouting.fromJson(Map<String, dynamic> json) =>
+      UpstreamRouting(
+        pricing: RoutingPricing.fromJson(_object(json['pricing'])),
+        quota: RoutingQuota.fromJson(_object(json['quota'])),
+        region: _str(json['region']),
+        compliance: _strings(json['compliance']),
+        capabilities: _strings(json['capabilities']),
+        tags: _object(json['tags']),
+      );
+
+  Map<String, dynamic> toJson() => {
+    'pricing': pricing.toJson(),
+    'quota': quota.toJson(),
+    'region': region,
+    'compliance': compliance,
+    'capabilities': capabilities,
+    'tags': tags,
+  };
+}
+
 class Upstream {
   const Upstream({
     required this.id,
@@ -343,6 +710,7 @@ class Upstream {
     required this.apiKeyConfigured,
     required this.nativeModel,
     this.logo = const Logo(),
+    this.routing = const UpstreamRouting(),
     this.headers = const {},
     this.defaults = const {},
     this.overrides = const {},
@@ -365,6 +733,7 @@ class Upstream {
   final bool apiKeyConfigured;
   final String nativeModel;
   final Logo logo;
+  final UpstreamRouting routing;
   final Map<String, String> headers;
   final Map<String, dynamic> defaults;
   final Map<String, dynamic> overrides;
@@ -389,6 +758,7 @@ class Upstream {
     logo: json['logo'] is Map<String, dynamic>
         ? Logo.fromJson(json['logo'] as Map<String, dynamic>)
         : const Logo(),
+    routing: UpstreamRouting.fromJson(_object(json['routing'])),
     headers: _headers(json['headers']),
     defaults: _object(json['defaults']),
     overrides: _object(json['overrides']),
@@ -411,6 +781,7 @@ class Upstream {
     bool? apiKeyConfigured,
     String? nativeModel,
     Logo? logo,
+    UpstreamRouting? routing,
     Map<String, String>? headers,
     Map<String, dynamic>? defaults,
     Map<String, dynamic>? overrides,
@@ -430,6 +801,7 @@ class Upstream {
     apiKeyConfigured: apiKeyConfigured ?? this.apiKeyConfigured,
     nativeModel: nativeModel ?? this.nativeModel,
     logo: logo ?? this.logo,
+    routing: routing ?? this.routing,
     headers: headers ?? this.headers,
     defaults: defaults ?? this.defaults,
     overrides: overrides ?? this.overrides,
@@ -457,6 +829,7 @@ class UpstreamDraft {
     required this.nativeModel,
     required this.apiKey,
     this.logo = const Logo(),
+    this.routing = const UpstreamRouting(),
     this.headers = const {},
     this.defaults = const {},
     this.overrides = const {},
@@ -477,6 +850,7 @@ class UpstreamDraft {
   final String nativeModel;
   final String apiKey;
   final Logo logo;
+  final UpstreamRouting routing;
   final Map<String, String> headers;
   final Map<String, dynamic> defaults;
   final Map<String, dynamic> overrides;
@@ -497,6 +871,7 @@ class UpstreamDraft {
     nativeModel: upstream.nativeModel,
     apiKey: '',
     logo: upstream.logo,
+    routing: upstream.routing,
     headers: upstream.headers,
     defaults: upstream.defaults,
     overrides: upstream.overrides,
@@ -517,6 +892,7 @@ class UpstreamDraft {
     String? nativeModel,
     String? apiKey,
     Logo? logo,
+    UpstreamRouting? routing,
     Map<String, String>? headers,
     Map<String, dynamic>? defaults,
     Map<String, dynamic>? overrides,
@@ -536,6 +912,7 @@ class UpstreamDraft {
     nativeModel: nativeModel ?? this.nativeModel,
     apiKey: apiKey ?? this.apiKey,
     logo: logo ?? this.logo,
+    routing: routing ?? this.routing,
     headers: headers ?? this.headers,
     defaults: defaults ?? this.defaults,
     overrides: overrides ?? this.overrides,
@@ -562,6 +939,7 @@ class UpstreamDraft {
       'api_key': key,
       'native_model': nativeModel,
       'logo': logo.toWriteJson(),
+      'routing': routing.toJson(),
       'headers': headers,
       'defaults': defaults,
       'overrides': overrides,
@@ -583,12 +961,14 @@ class PolicyUpstreamBinding {
     required this.upstream,
     this.enabled = true,
     this.position = 0,
+    this.weight = 1,
   });
 
   final String upstreamId;
   final Upstream upstream;
   final bool enabled;
   final int position;
+  final int weight;
 
   factory PolicyUpstreamBinding.fromJson(Map<String, dynamic> json) =>
       PolicyUpstreamBinding(
@@ -600,20 +980,26 @@ class PolicyUpstreamBinding {
         ),
         enabled: _bool(json['enabled']),
         position: _int(json['position']),
+        weight: _weight(json['weight']),
       );
 
   Map<String, dynamic> toWriteJson() => {
     'upstream_id': upstreamId,
     'enabled': enabled,
+    'weight': weight,
   };
 
-  PolicyUpstreamBinding copyWith({bool? enabled, Upstream? upstream}) =>
-      PolicyUpstreamBinding(
-        upstreamId: upstreamId,
-        upstream: upstream ?? this.upstream,
-        enabled: enabled ?? this.enabled,
-        position: position,
-      );
+  PolicyUpstreamBinding copyWith({
+    bool? enabled,
+    Upstream? upstream,
+    int? weight,
+  }) => PolicyUpstreamBinding(
+    upstreamId: upstreamId,
+    upstream: upstream ?? this.upstream,
+    enabled: enabled ?? this.enabled,
+    position: position,
+    weight: weight ?? this.weight,
+  );
 }
 
 class Downstream {
@@ -740,6 +1126,10 @@ class Candidate {
     this.policyId = '',
     this.policyName = '',
     this.upstreamPosition = 0,
+    this.weight = 1,
+    this.inflight,
+    this.score,
+    this.reason = '',
   });
 
   final String id;
@@ -750,6 +1140,10 @@ class Candidate {
   final String policyId;
   final String policyName;
   final int upstreamPosition;
+  final int weight;
+  final int? inflight;
+  final double? score;
+  final String reason;
 
   factory Candidate.fromJson(Map<String, dynamic> json) => Candidate(
     id: _str(json['id']),
@@ -760,6 +1154,10 @@ class Candidate {
     policyId: _str(json['policy_id']),
     policyName: _str(json['policy_name']),
     upstreamPosition: _int(json['upstream_position'] ?? json['position']),
+    weight: _weight(json['weight']),
+    inflight: _nullableInt(json['inflight']),
+    score: _nullableDouble(json['score']),
+    reason: _str(json['reason']),
   );
 }
 
@@ -796,6 +1194,9 @@ class Selection {
     this.effectiveOrder = '',
     this.maxAttempts = 0,
     this.offset = 0,
+    this.seed,
+    this.matchedRule,
+    this.sessionKeyFound,
     this.candidates = const [],
     this.excluded = const [],
   });
@@ -806,6 +1207,9 @@ class Selection {
   final String effectiveOrder;
   final int maxAttempts;
   final int offset;
+  final int? seed;
+  final String? matchedRule;
+  final bool? sessionKeyFound;
   final List<Candidate> candidates;
   final List<ExcludedUpstream> excluded;
 
@@ -816,6 +1220,11 @@ class Selection {
     effectiveOrder: _str(json['effective_order']),
     maxAttempts: _int(json['max_attempts']),
     offset: _int(json['offset']),
+    seed: _nullableInt(json['seed']),
+    matchedRule: json['matched_rule'] is String
+        ? json['matched_rule'] as String
+        : null,
+    sessionKeyFound: _nullableBool(json['session_key_found']),
     candidates: _maps(json['candidates']).map(Candidate.fromJson).toList(),
     excluded: _maps(json['excluded']).map(ExcludedUpstream.fromJson).toList(),
   );
@@ -860,6 +1269,10 @@ class RuntimeState {
     this.coolingUntil,
     this.consecutiveFailures = 0,
     this.usage = const Usage(),
+    this.inflight,
+    this.ttftMs,
+    this.throughputTps,
+    this.windowUsage,
     this.updatedAt,
   });
 
@@ -873,6 +1286,10 @@ class RuntimeState {
   final DateTime? coolingUntil;
   final int consecutiveFailures;
   final Usage usage;
+  final int? inflight;
+  final double? ttftMs;
+  final double? throughputTps;
+  final Map<String, dynamic>? windowUsage;
   final DateTime? updatedAt;
 
   factory RuntimeState.fromJson(Map<String, dynamic> json) => RuntimeState(
@@ -888,6 +1305,10 @@ class RuntimeState {
     usage: json['usage'] is Map<String, dynamic>
         ? Usage.fromJson(json['usage'] as Map<String, dynamic>)
         : const Usage(),
+    inflight: _nullableInt(json['inflight']),
+    ttftMs: _nullableDouble(json['ttft_ms']),
+    throughputTps: _nullableDouble(json['throughput_tps']),
+    windowUsage: _nullableObject(json['window_usage']),
     updatedAt: _time(json['updated_at']),
   );
 }

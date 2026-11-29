@@ -17,6 +17,10 @@ Map<String, dynamic> _runtime({
   bool hasRecord = true,
   bool cooling = false,
   int input = 101,
+  int? inflight,
+  double? ttftMs,
+  double? throughputTps,
+  Map<String, dynamic>? windowUsage,
 }) => {
   'upstream_id': id,
   'upstream_name': name,
@@ -27,6 +31,10 @@ Map<String, dynamic> _runtime({
   'cooling': cooling,
   if (cooling) 'cooling_until': '2026-11-28T12:30:00Z',
   'consecutive_failures': cooling ? 3 : 0,
+  'inflight': ?inflight,
+  'ttft_ms': ?ttftMs,
+  'throughput_tps': ?throughputTps,
+  'window_usage': ?windowUsage,
   'usage': {
     'input_tokens': input,
     'output_tokens': 202,
@@ -65,6 +73,48 @@ void main() {
     expect(find.text('缓存读取 tokens'), findsOneWidget);
     expect(find.textContaining('2026-11-28'), findsWidgets);
     expect(find.text('重置'), findsNWidgets(3));
+  });
+
+  testWidgets('可选调度指标完整展示，旧响应空值显示破折号且最小窗口可滚动', (tester) async {
+    final client = fakeClient(
+      (_) async => http.Response(
+        jsonEncode({
+          'runtime': [
+            _runtime(
+              id: 'u1',
+              name: 'Measured',
+              inflight: 7,
+              ttftMs: 125.5,
+              throughputTps: 88.25,
+              windowUsage: const {'requests': 12, 'tokens': 3456},
+            ),
+            _runtime(id: 'u2', name: 'Legacy'),
+          ],
+        }),
+        200,
+      ),
+    );
+    await pumpPage(tester, RuntimePage(client: client, onOpenSettings: () {}));
+    tester.view.physicalSize = const Size(900, 600);
+    tester.view.devicePixelRatio = 1;
+    await tester.pumpAndSettle();
+    expect(find.text('在途请求'), findsOneWidget);
+    expect(find.text('TTFT (ms)'), findsOneWidget);
+    expect(find.text('吞吐 (tokens/s)'), findsOneWidget);
+    expect(find.text('窗口用量'), findsOneWidget);
+    expect(find.byKey(const Key('runtime-inflight-u1')), findsOneWidget);
+    expect(find.text('7'), findsOneWidget);
+    expect(find.text('125.5'), findsOneWidget);
+    expect(find.text('88.25'), findsOneWidget);
+    expect(find.text('{"requests":12,"tokens":3456}'), findsOneWidget);
+    for (final key in ['inflight', 'ttft', 'throughput', 'window']) {
+      expect(
+        tester.widget<Text>(find.byKey(Key('runtime-$key-u2'))).data,
+        '—',
+      );
+    }
+    await tester.ensureVisible(find.byKey(const Key('runtime-window-u1')));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('多策略上游按 policyIds 过滤并连接策略名，空数组仍可展示', (tester) async {

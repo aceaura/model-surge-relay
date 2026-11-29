@@ -11,8 +11,11 @@ import (
 
 	"github.com/aceaura/model-surge-relay/backend/apperr"
 	"github.com/aceaura/model-surge-relay/backend/domain"
+	"github.com/aceaura/model-surge-relay/backend/gateway"
+	"github.com/aceaura/model-surge-relay/backend/protocol"
 	"github.com/aceaura/model-surge-relay/backend/router"
 	"github.com/aceaura/model-surge-relay/backend/runtime"
+	"github.com/aceaura/model-surge-relay/backend/selection"
 	"github.com/aceaura/model-surge-relay/backend/store"
 )
 
@@ -341,14 +344,17 @@ func (s *Server) deleteDownstream(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Protocol domain.Protocol `json:"protocol"`
-		TriedIDs []string        `json:"tried_ids,omitempty"`
+	var input struct {
+		Protocol domain.Protocol   `json:"protocol"`
+		TriedIDs []string          `json:"tried_ids,omitempty"`
+		Headers  map[string]string `json:"headers,omitempty"`
+		Body     json.RawMessage   `json:"body,omitempty"`
+		Seed     int64             `json:"seed,omitempty"`
 	}
-	if !decode(w, r, &body) {
+	if !decode(w, r, &input) {
 		return
 	}
-	if !body.Protocol.Valid() {
+	if !input.Protocol.Valid() {
 		writeError(w, apperr.Field(apperr.InvalidRequest, "protocol", "unknown protocol"))
 		return
 	}
@@ -361,43 +367,80 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apperr.New(apperr.Disabled, "downstream is disabled"))
 		return
 	}
+	raw := input.Body
+	if len(raw) == 0 {
+		raw, err = json.Marshal(map[string]string{"model": route.Downstream.Name})
+		if err != nil {
+			writeError(w, apperr.New(apperr.Internal, "build dry-run request"))
+			return
+		}
+	}
+	_, stream, err := protocol.For(input.Protocol).ParseRequest(raw)
+	if err != nil {
+		writeError(w, apperr.Field(apperr.InvalidRequest, "body", "invalid native request body"))
+		return
+	}
+	headers := make(http.Header, len(input.Headers))
+	for name, value := range input.Headers {
+		headers.Set(name, value)
+	}
+	policy := route.Policy.Policy
+	var affinity *selection.AffinityConfig
+	if policy.Custom != nil {
+		affinity = policy.Custom.Affinity
+	}
+	facts := gateway.BuildRequestFacts(raw, input.Protocol, stream, headers, affinity)
 	states, err := s.Runtime.States(r.Context())
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	policy := route.Policy.Policy
+	windows, err := s.Runtime.CurrentUsageWindows(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	effective := policy.EffectiveStrategy()
-	options := router.SelectionOptions{}
-	if effective.Order == domain.OrderRoundRobin {
+	options := router.SelectionOptions{
+		Seed: input.Seed, Request: facts, Inflight: s.Runtime.InflightSnapshot(),
+		Usage: dryRunUsageSnapshot(windows),
+	}
+	if router.NeedsOffset(policy, facts) {
 		// CurrentOffset is deliberately read-only: dry-run never reserves or
 		// advances scheduling state and never contacts an upstream.
-		options.Offset, err = s.Store.CurrentOffset(r.Context(), policy.ID, body.Protocol)
+		options.Offset, err = s.Store.CurrentOffset(r.Context(), policy.ID, input.Protocol)
 		if err != nil {
 			writeError(w, err)
 			return
 		}
 	}
-	tried := make(map[string]bool, len(body.TriedIDs))
-	for _, id := range body.TriedIDs {
+	tried := make(map[string]bool, len(input.TriedIDs))
+	for _, id := range input.TriedIDs {
 		tried[id] = true
 	}
-	selection := router.Select(route, states, body.Protocol, tried, options)
+	selected := router.Select(route, states, input.Protocol, tried, options)
+	if selected.Err != nil {
+		writeError(w, apperr.New(apperr.NoAvailableUpstream, "no available upstream for this protocol"))
+		return
+	}
 	type candidate struct {
 		ID          string          `json:"id"`
 		Name        string          `json:"name"`
 		Protocol    domain.Protocol `json:"protocol"`
 		NativeModel string          `json:"native_model"`
 		Position    int             `json:"position"`
+		Weight      int             `json:"weight"`
+		Inflight    int64           `json:"inflight"`
 		PolicyID    string          `json:"policy_id"`
 		PolicyName  string          `json:"policy_name"`
 	}
-	candidates := make([]candidate, 0, len(selection.Candidates))
-	for _, item := range selection.Candidates {
+	candidates := make([]candidate, 0, len(selected.Candidates))
+	for _, item := range selected.Candidates {
 		upstream := item.Upstream
 		candidates = append(candidates, candidate{
 			ID: upstream.ID, Name: upstream.Name, Protocol: upstream.Protocol,
 			NativeModel: upstream.NativeModel, Position: item.UpstreamPosition,
+			Weight: item.Weight, Inflight: item.Inflight,
 			PolicyID: item.PolicyID, PolicyName: item.PolicyName,
 		})
 	}
@@ -405,12 +448,35 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 	if maxAttempts == 0 {
 		maxAttempts = len(candidates)
 	}
-	excluded := append([]router.Excluded{}, selection.Excluded...)
+	excluded := append([]router.Excluded{}, selected.Excluded...)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"policy_id": policy.ID, "policy_name": policy.Name, "mode": policy.Mode,
 		"effective_order": effective.Order, "max_attempts": maxAttempts,
-		"offset": options.Offset, "candidates": candidates, "excluded": excluded,
+		"offset": options.Offset, "seed": input.Seed,
+		"matched_rule": selected.MatchedRule, "session_key_found": selected.SessionKeyFound,
+		"candidates": candidates, "excluded": excluded,
 	})
+}
+
+func dryRunUsageSnapshot(windows map[string]runtime.UsageWindows) map[string]selection.UsageWindows {
+	snapshot := make(map[string]selection.UsageWindows, len(windows))
+	for upstreamID, window := range windows {
+		usage := selection.UsageWindows{}
+		if window.Minute != nil {
+			usage.MinuteRequests = window.Minute.RequestCount
+			usage.MinuteTokens = dryRunWindowTokens(*window.Minute)
+		}
+		if window.Day != nil {
+			usage.DayRequests = window.Day.RequestCount
+			usage.DayTokens = dryRunWindowTokens(*window.Day)
+		}
+		snapshot[upstreamID] = usage
+	}
+	return snapshot
+}
+
+func dryRunWindowTokens(usage domain.Usage) int64 {
+	return usage.InputTokens + usage.OutputTokens
 }
 
 func (s *Server) listRuntime(w http.ResponseWriter, r *http.Request) {

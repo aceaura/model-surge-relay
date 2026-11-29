@@ -3,7 +3,9 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,6 +19,7 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/proxy"
 	"github.com/aceaura/model-surge-relay/backend/router"
 	"github.com/aceaura/model-surge-relay/backend/runtime"
+	"github.com/aceaura/model-surge-relay/backend/selection"
 	"github.com/aceaura/model-surge-relay/backend/store"
 )
 
@@ -140,12 +143,27 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, adapter protocol.
 	}
 
 	policy := route.Policy.Policy
+	var affinity *selection.AffinityConfig
+	if policy.Custom != nil {
+		affinity = policy.Custom.Affinity
+	}
+	facts := BuildRequestFacts(raw, adapter.Protocol(), stream, r.Header, affinity)
+	seed, err := newRequestSeed()
+	if err != nil {
+		writeError(http.StatusInternalServerError, string(apperr.Internal), "generate request seed")
+		return
+	}
+	windows, err := s.Runtime.CurrentUsageWindows(r.Context())
+	if err != nil {
+		writeError(http.StatusInternalServerError, string(apperr.Internal), "load upstream usage")
+		return
+	}
 	retryPolicy := retryPolicyFor(policy)
 	maxAttempts := maxAttemptsFor(policy)
-	options := router.SelectionOptions{}
-	if router.EffectiveOrder(policy) == domain.OrderRoundRobin {
-		// Reserve exactly once for a new client request. Retries reuse this value
-		// even though their eligible candidate set shrinks as upstreams are tried.
+	options := router.SelectionOptions{Seed: seed, Request: facts, Usage: usageSnapshot(windows)}
+	if router.NeedsOffset(policy, facts) {
+		// Reserve at most once for a new client request, including indirect
+		// session/rule fallbacks. Retries reuse this value and all request facts.
 		options.Offset, err = s.Store.ReserveOffset(r.Context(), policy.ID, adapter.Protocol())
 		if err != nil {
 			writeError(http.StatusInternalServerError, string(apperr.Internal), "reserve policy offset")
@@ -160,16 +178,21 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, adapter protocol.
 			writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
 			return
 		}
-		selection := router.Select(route, states, adapter.Protocol(), tried, options)
-		if len(selection.Candidates) == 0 {
+		options.Inflight = s.Runtime.InflightSnapshot()
+		selected := router.Select(route, states, adapter.Protocol(), tried, options)
+		if selected.Err != nil || len(selected.Candidates) == 0 {
 			writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
 			return
 		}
-		upstream := selection.Candidates[0].Upstream
+		upstream := selected.Candidates[0].Upstream
 		tried[upstream.ID] = true
 		entry.Attempts++
 		entry.UpstreamID = upstream.ID
-		result := attempt.Execute(r.Context(), w, r, upstream, raw, stream)
+		result := func() proxy.Result {
+			release := s.Runtime.BeginAttempt(upstream.ID)
+			defer release()
+			return attempt.Execute(r.Context(), w, r, upstream, raw, stream)
+		}()
 		if result.Err != nil && !result.Committed {
 			if r.Context().Err() != nil {
 				entry.Status = 0
@@ -198,9 +221,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, adapter protocol.
 			// away. Persist observed usage/count with a short detached context.
 			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 			if result.Status >= 200 && result.Status < 300 && result.Complete {
-				err = s.Runtime.RecordSuccess(recordCtx, upstream.ID, result.Usage)
+				err = s.Runtime.RecordSuccessWithMetrics(recordCtx, upstream.ID, result.Usage, result.Metrics)
 			} else {
-				err = s.Runtime.RecordFinal(recordCtx, upstream.ID, result.Usage)
+				err = s.Runtime.RecordFinalWithMetrics(recordCtx, upstream.ID, result.Usage, result.Metrics)
 			}
 			cancel()
 			if err != nil {
@@ -215,6 +238,35 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, adapter protocol.
 		writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
 		return
 	}
+}
+
+func newRequestSeed() (int64, error) {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return 0, err
+	}
+	return int64(binary.BigEndian.Uint64(raw[:])), nil
+}
+
+func usageSnapshot(windows map[string]runtime.UsageWindows) map[string]selection.UsageWindows {
+	snapshot := make(map[string]selection.UsageWindows, len(windows))
+	for upstreamID, window := range windows {
+		usage := selection.UsageWindows{}
+		if window.Minute != nil {
+			usage.MinuteRequests = window.Minute.RequestCount
+			usage.MinuteTokens = windowTokens(*window.Minute)
+		}
+		if window.Day != nil {
+			usage.DayRequests = window.Day.RequestCount
+			usage.DayTokens = windowTokens(*window.Day)
+		}
+		snapshot[upstreamID] = usage
+	}
+	return snapshot
+}
+
+func windowTokens(usage domain.Usage) int64 {
+	return usage.InputTokens + usage.OutputTokens
 }
 
 func retryPolicyFor(policy domain.Policy) proxy.RetryPolicy {

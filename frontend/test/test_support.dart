@@ -105,10 +105,12 @@ Map<String, dynamic> policyUpstreamBindingJson({
   required String upstreamId,
   bool enabled = true,
   int position = 0,
+  int weight = 1,
   Map<String, dynamic>? upstream,
 }) => {
   'upstream_id': upstreamId,
   'enabled': enabled,
   'position': position,
+  'weight': weight,
   'upstream': upstream ?? upstreamJson(id: upstreamId),
 };

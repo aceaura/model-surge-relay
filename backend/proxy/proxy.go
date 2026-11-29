@@ -26,6 +26,7 @@ type Result struct {
 	Complete   bool
 	Transport  bool
 	Usage      domain.Usage
+	Metrics    domain.AttemptMetrics
 	RetryAfter *time.Time
 	Err        error
 }
@@ -60,6 +61,14 @@ type Attempt struct {
 	Client      *http.Client
 	Adapter     protocol.Adapter
 	RetryPolicy RetryPolicy
+	now         func() time.Time
+}
+
+func (a Attempt) currentTime() time.Time {
+	if a.now != nil {
+		return a.now()
+	}
+	return time.Now()
 }
 
 func NewClient(responseHeaderTimeout time.Duration) *http.Client {
@@ -108,6 +117,7 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 	}
 	request.Host = ""
 
+	startedAt := a.currentTime()
 	response, err := a.Client.Do(request)
 	if err != nil {
 		return Result{Transport: true, Err: errors.New("upstream transport failure")}
@@ -134,9 +144,16 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 	usageTruncated := false
 	buffer := make([]byte, copyBufferSize)
 	complete := false
+	var metrics domain.AttemptMetrics
+	var firstByteAt time.Time
 	for {
 		n, readErr := response.Body.Read(buffer)
 		if n > 0 {
+			if !metrics.FirstByte {
+				firstByteAt = a.currentTime()
+				metrics.FirstByte = true
+				metrics.TTFT = firstByteAt.Sub(startedAt)
+			}
 			chunk := buffer[:n]
 			if streaming {
 				observer.Observe(chunk)
@@ -154,7 +171,7 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 					observer.Finish()
 				}
 				return Result{Status: response.StatusCode, Committed: true, Complete: false,
-					Usage: observer.Usage(), Err: errors.New("client write failure")}
+					Usage: observer.Usage(), Metrics: metrics, Err: errors.New("client write failure")}
 			}
 			if streaming && flusher != nil {
 				flusher.Flush()
@@ -171,7 +188,14 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 			} else if complete && !usageTruncated {
 				usage = a.Adapter.UsageFromJSON(nonStream.Bytes())
 			}
-			result := Result{Status: response.StatusCode, Committed: true, Complete: complete, Usage: usage}
+			if complete && response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices &&
+				usage.OutputTokens > 0 && metrics.FirstByte {
+				generationSeconds := a.currentTime().Sub(firstByteAt).Seconds()
+				if generationSeconds > 0 {
+					metrics.ThroughputTPS = float64(usage.OutputTokens) / generationSeconds
+				}
+			}
+			result := Result{Status: response.StatusCode, Committed: true, Complete: complete, Usage: usage, Metrics: metrics}
 			if !complete {
 				result.Err = errors.New("upstream body interrupted")
 			}

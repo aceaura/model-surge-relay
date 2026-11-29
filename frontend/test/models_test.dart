@@ -259,7 +259,7 @@ void main() {
     );
   });
 
-  test('Policy 聚合写契约保留成员顺序且只提交 ID 与成员启停', () {
+  test('Policy 聚合写契约保留成员顺序并提交 ID、启停与权重', () {
     final policy = Policy.fromJson(
       policyJson(
         upstreamCount: 2,
@@ -282,8 +282,8 @@ void main() {
     ).copyWith(upstreams: reordered).toWriteJson();
 
     expect(write['upstreams'], [
-      {'upstream_id': 'u2', 'enabled': false},
-      {'upstream_id': 'u1', 'enabled': false},
+      {'upstream_id': 'u2', 'enabled': false, 'weight': 1},
+      {'upstream_id': 'u1', 'enabled': false, 'weight': 1},
     ]);
     expect((write['upstreams'] as List).first.containsKey('position'), isFalse);
     expect(write.containsKey('custom'), isFalse);
@@ -331,6 +331,185 @@ void main() {
     expect(exclusionReasonLabel(selection.excluded.single.reason), '策略已禁用');
   });
 
+  test('custom.order 覆盖十一种调度并保持顶层 mode 三值契约', () {
+    expect(policyModes, ['failover', 'round_robin', 'custom']);
+    expect(selectionOrders, [
+      'failover',
+      'round_robin',
+      'random',
+      'weighted_random',
+      'weighted_round_robin',
+      'least_inflight',
+      'adaptive',
+      'quota_aware',
+      'cost_first',
+      'session_affinity',
+      'rule_based',
+    ]);
+    expect(selectionOrderLabel('weighted_round_robin'), '加权轮询');
+    expect(selectionOrderLabel('session_affinity'), '会话亲和');
+  });
+
+  test('高级调度配置应用缺省值且只提交当前 order 对应对象', () {
+    expect(const AdaptiveConfig().toJson(), {
+      'min_samples': 3,
+      'explore_every': 16,
+      'default_output_tokens': 1024,
+    });
+    expect(const AffinityConfig().fallback, 'failover');
+    final custom = CustomStrategy.fromJson({
+      'order': 'adaptive',
+      'max_attempts': 3,
+      'retry_on': ['transport'],
+      'adaptive': {'min_samples': 5},
+      'affinity': {
+        'headers': ['x-session'],
+        'body_paths': ['metadata.session'],
+      },
+      'cost': {'currency': 'USD', 'default_output_tokens': 512},
+      'rule': {
+        'rules': [
+          {
+            'name': 'cn-tools',
+            'when': [
+              {
+                'source': 'header',
+                'key': 'x-region',
+                'op': 'eq',
+                'value': 'cn',
+              },
+            ],
+            'where': {
+              'regions': ['cn'],
+              'capabilities': ['tools'],
+              'tags': {'tier': 'gold'},
+            },
+          },
+        ],
+        'unmatched': 'all',
+        'fallback_order': 'least_inflight',
+      },
+    });
+    expect(custom.adaptive!.minSamples, 5);
+    expect(custom.adaptive!.exploreEvery, 16);
+    expect(custom.adaptive!.defaultOutputTokens, 1024);
+    expect(custom.affinity!.fallback, 'failover');
+    expect(custom.rule!.rules.single.where.tags, {'tier': 'gold'});
+    final adaptiveWrite = custom.toWriteJson();
+    expect(adaptiveWrite['adaptive'], {
+      'min_samples': 5,
+      'explore_every': 16,
+      'default_output_tokens': 1024,
+    });
+    expect(adaptiveWrite.containsKey('affinity'), isFalse);
+    expect(adaptiveWrite.containsKey('cost'), isFalse);
+    expect(adaptiveWrite.containsKey('rule'), isFalse);
+    final affinityWrite = custom.copyWith(order: 'session_affinity').toWriteJson();
+    expect(affinityWrite['affinity'], {
+      'headers': ['x-session'],
+      'body_paths': ['metadata.session'],
+      'fallback': 'failover',
+    });
+    expect(affinityWrite.containsKey('adaptive'), isFalse);
+    expect(
+      custom.copyWith(order: 'cost_first').toWriteJson()['cost'],
+      {'currency': 'USD', 'default_output_tokens': 512},
+    );
+    final ruleWrite = custom.copyWith(order: 'rule_based').toWriteJson();
+    expect(ruleWrite['rule'], custom.rule!.toJson());
+    expect(ruleWrite.containsKey('adaptive'), isFalse);
+  });
+
+  test('routing 兼容旧 JSON 缺省并随编辑草稿完整往返', () {
+    final legacy = Upstream.fromJson(upstreamJson(id: 'legacy'));
+    expect(legacy.routing.isEmpty, isTrue);
+    expect(legacy.routing.pricing.currency, isEmpty);
+    expect(legacy.routing.quota.requestsPerMinute, 0);
+    final routing = UpstreamRouting.fromJson({
+      'pricing': {
+        'currency': 'USD',
+        'input_micros_per_million': 100,
+        'output_micros_per_million': 200,
+        'cache_read_micros_per_million': 20,
+        'request_micros': 3,
+      },
+      'quota': {
+        'requests_per_minute': 60,
+        'tokens_per_minute': 100000,
+        'requests_per_day': 1000,
+        'tokens_per_day': 2000000,
+      },
+      'region': 'cn-east-1',
+      'compliance': ['gdpr'],
+      'capabilities': ['tools', 'vision'],
+      'tags': {'tier': 'gold'},
+    });
+    final upstream = Upstream.fromJson({
+      ...upstreamJson(id: 'u1'),
+      'routing': routing.toJson(),
+    });
+    final copied = UpstreamDraft.fromUpstream(upstream);
+    expect(copied.routing.region, 'cn-east-1');
+    expect(copied.routing.compliance, ['gdpr']);
+    expect(copied.routing.capabilities, ['tools', 'vision']);
+    expect(copied.copyWith(apiKey: 'secret').toWriteJson()['routing'],
+        routing.toJson());
+    expect(
+      UpstreamDraft(
+        name: 'new',
+        protocol: 'openai_chat',
+        baseUrl: 'https://example.com',
+        nativeModel: 'gpt',
+        apiKey: 'secret',
+      ).toWriteJson()['routing'],
+      const UpstreamRouting().toJson(),
+    );
+  });
+
+  test('成员权重缺省为一、完整写入且 Selection 候选解析调度诊断', () {
+    final binding = PolicyUpstreamBinding.fromJson({
+      ...policyUpstreamBindingJson(upstreamId: 'u1'),
+      'weight': 25,
+    });
+    expect(binding.weight, 25);
+    expect(binding.toWriteJson()['weight'], 25);
+    expect(
+      PolicyUpstreamBinding.fromJson(
+        policyUpstreamBindingJson(upstreamId: 'u1')..remove('weight'),
+      ).weight,
+      1,
+    );
+    final selection = Selection.fromJson({
+      'seed': 42,
+      'matched_rule': 'cn-tools',
+      'session_key_found': false,
+      'candidates': [
+        {
+          'id': 'u1',
+          'name': 'a',
+          'protocol': 'openai_chat',
+          'native_model': 'gpt',
+          'position': 0,
+          'weight': 25,
+          'inflight': 2,
+          'score': 0.75,
+          'reason': 'lowest cost',
+        },
+      ],
+    });
+    expect(selection.seed, 42);
+    expect(selection.matchedRule, 'cn-tools');
+    expect(selection.sessionKeyFound, isFalse);
+    expect(selection.candidates.single.weight, 25);
+    expect(selection.candidates.single.inflight, 2);
+    expect(selection.candidates.single.score, 0.75);
+    expect(selection.candidates.single.reason, 'lowest cost');
+    expect(Selection.fromJson(const {}).candidates, isEmpty);
+    expect(Selection.fromJson(const {}).seed, isNull);
+    expect(Candidate.fromJson(const {}).weight, 1);
+    expect(Candidate.fromJson(const {}).inflight, isNull);
+  });
+
   test('所有 JSON 列表字段将 null 或缺省规范为空列表', () {
     expect(
       Upstream.fromJson({...upstreamJson(id: 'u1'), 'strip': null}).strip,
@@ -366,6 +545,10 @@ void main() {
       'cooling': true,
       'cooling_until': '2026-11-28T10:00:00Z',
       'consecutive_failures': 3,
+      'inflight': 4,
+      'ttft_ms': 125.5,
+      'throughput_tps': 88.25,
+      'window_usage': {'requests': 12, 'tokens': 3456},
       'usage': {
         'input_tokens': 11,
         'output_tokens': 12,
@@ -377,5 +560,14 @@ void main() {
     expect(state.policyNames, ['pool-a', 'pool-b']);
     expect(state.usage.cacheReadTokens, 13);
     expect(state.usage.requestCount, 14);
+    expect(state.inflight, 4);
+    expect(state.ttftMs, 125.5);
+    expect(state.throughputTps, 88.25);
+    expect(state.windowUsage, {'requests': 12, 'tokens': 3456});
+    final legacy = RuntimeState.fromJson(const {});
+    expect(legacy.inflight, isNull);
+    expect(legacy.ttftMs, isNull);
+    expect(legacy.throughputTps, isNull);
+    expect(legacy.windowUsage, isNull);
   });
 }

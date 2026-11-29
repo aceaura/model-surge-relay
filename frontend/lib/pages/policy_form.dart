@@ -7,6 +7,7 @@ import '../ui/collapsible_section.dart';
 import '../ui/draft_guard.dart';
 import '../ui/feedback.dart';
 import '../ui/form_page.dart';
+import '../ui/json_field.dart';
 import '../ui/styled_dropdown.dart';
 
 String policyModeLabel(String mode) => switch (mode) {
@@ -72,6 +73,18 @@ class _PolicyFormState extends State<PolicyForm> {
   late final TextEditingController _maxAttempts = TextEditingController(
     text: '${_source?.custom?.maxAttempts ?? 3}',
   );
+  late final TextEditingController _adaptive = TextEditingController(
+    text: prettyJson(_source?.custom?.adaptive?.toJson()),
+  );
+  late final TextEditingController _affinity = TextEditingController(
+    text: prettyJson(_source?.custom?.affinity?.toJson()),
+  );
+  late final TextEditingController _cost = TextEditingController(
+    text: prettyJson(_source?.custom?.cost?.toJson()),
+  );
+  late final TextEditingController _rule = TextEditingController(
+    text: prettyJson(_source?.custom?.rule?.toJson()),
+  );
   final _memberSearch = TextEditingController();
 
   late final bool _enabled = _source?.enabled ?? true;
@@ -83,12 +96,36 @@ class _PolicyFormState extends State<PolicyForm> {
     ...(_source?.custom?.retryOn ?? retryConditions),
   };
   late final List<PolicyUpstreamBinding> _bindings = _initialBindings();
+  final _weightControllers = <String, TextEditingController>{};
+  final _advancedValid = <String, bool>{
+    'adaptive': true,
+    'affinity': true,
+    'cost': true,
+    'rule': true,
+  };
 
   String _memberQuery = '';
   String? _upstreamsError;
   String? _retryError;
   bool _dirty = false;
   bool _busy = false;
+
+  bool get _weighted =>
+      _mode == 'custom' &&
+      const {'weighted_random', 'weighted_round_robin'}.contains(_customOrder);
+
+  String? get _advancedName => switch (_customOrder) {
+    'adaptive' => 'adaptive',
+    'session_affinity' => 'affinity',
+    'cost_first' => 'cost',
+    'rule_based' => 'rule',
+    _ => null,
+  };
+
+  bool get _currentAdvancedValid =>
+      _mode != 'custom' ||
+      _advancedName == null ||
+      _advancedValid[_advancedName] == true;
 
   String get _initialName =>
       widget.editing?.name ??
@@ -111,22 +148,44 @@ class _PolicyFormState extends State<PolicyForm> {
   @override
   void initState() {
     super.initState();
-    _name.addListener(_changed);
-    _note.addListener(_changed);
-    _maxAttempts.addListener(_changed);
+    for (final controller in [
+      _name,
+      _note,
+      _maxAttempts,
+      _adaptive,
+      _affinity,
+      _cost,
+      _rule,
+    ]) {
+      controller.addListener(_changed);
+    }
+    for (final binding in _bindings) {
+      _weightControllers[binding.upstreamId] = TextEditingController(
+        text: '${binding.weight}',
+      )..addListener(_changed);
+    }
   }
 
   @override
   void dispose() {
-    _name
-      ..removeListener(_changed)
-      ..dispose();
-    _note
-      ..removeListener(_changed)
-      ..dispose();
-    _maxAttempts
-      ..removeListener(_changed)
-      ..dispose();
+    for (final controller in [
+      _name,
+      _note,
+      _maxAttempts,
+      _adaptive,
+      _affinity,
+      _cost,
+      _rule,
+    ]) {
+      controller
+        ..removeListener(_changed)
+        ..dispose();
+    }
+    for (final controller in _weightControllers.values) {
+      controller
+        ..removeListener(_changed)
+        ..dispose();
+    }
     _memberSearch.dispose();
     super.dispose();
   }
@@ -142,7 +201,9 @@ class _PolicyFormState extends State<PolicyForm> {
     if (initial.length != _bindings.length) return false;
     for (var index = 0; index < initial.length; index++) {
       if (initial[index].upstreamId != _bindings[index].upstreamId ||
-          initial[index].enabled != _bindings[index].enabled) {
+          initial[index].enabled != _bindings[index].enabled ||
+          _weightControllers[_bindings[index].upstreamId]?.text.trim() !=
+              '${initial[index].weight}') {
         return false;
       }
     }
@@ -155,6 +216,10 @@ class _PolicyFormState extends State<PolicyForm> {
       _mode != (_source?.mode ?? 'failover') ||
       _customOrder != (_source?.custom?.order ?? 'failover') ||
       _maxAttempts.text != '${_source?.custom?.maxAttempts ?? 3}' ||
+      _adaptive.text != prettyJson(_source?.custom?.adaptive?.toJson()) ||
+      _affinity.text != prettyJson(_source?.custom?.affinity?.toJson()) ||
+      _cost.text != prettyJson(_source?.custom?.cost?.toJson()) ||
+      _rule.text != prettyJson(_source?.custom?.rule?.toJson()) ||
       !_sameRetryConditions() ||
       !_sameBindings();
 
@@ -183,6 +248,14 @@ class _PolicyFormState extends State<PolicyForm> {
     final attempts = int.tryParse((value ?? '').trim());
     if (attempts == null || attempts < 1 || attempts > 32) {
       return '尝试次数必须是 1 至 32 的整数';
+    }
+    return null;
+  }
+
+  String? _validateWeight(String? value) {
+    final weight = int.tryParse((value ?? '').trim());
+    if (weight == null || weight < 1 || weight > 10000) {
+      return '权重必须是 1 至 10000 的整数';
     }
     return null;
   }
@@ -218,6 +291,22 @@ class _PolicyFormState extends State<PolicyForm> {
       });
     }
 
+    if (!_currentAdvancedValid) return;
+    Map<String, dynamic>? advancedJson;
+    if (_mode == 'custom' && _advancedName != null) {
+      final controller = switch (_advancedName!) {
+        'adaptive' => _adaptive,
+        'affinity' => _affinity,
+        'cost' => _cost,
+        _ => _rule,
+      };
+      if (controller.text.trim().isNotEmpty) {
+        final (parsed, error) = parseJsonObject(controller.text);
+        if (error != null) return;
+        advancedJson = parsed;
+      }
+    }
+
     final draft = PolicyDraft(
       id: widget.editing?.id ?? '',
       name: _name.text.trim(),
@@ -232,9 +321,31 @@ class _PolicyFormState extends State<PolicyForm> {
                 for (final condition in retryConditions)
                   if (_retryOn.contains(condition)) condition,
               ],
+              adaptive: _customOrder == 'adaptive' && advancedJson != null
+                  ? AdaptiveConfig.fromJson(advancedJson)
+                  : null,
+              affinity:
+                  _customOrder == 'session_affinity' && advancedJson != null
+                  ? AffinityConfig.fromJson(advancedJson)
+                  : null,
+              cost: _customOrder == 'cost_first' && advancedJson != null
+                  ? CostConfig.fromJson(advancedJson)
+                  : null,
+              rule: _customOrder == 'rule_based' && advancedJson != null
+                  ? RuleConfig.fromJson(advancedJson)
+                  : null,
             )
           : null,
-      upstreams: List<PolicyUpstreamBinding>.of(_bindings),
+      upstreams: [
+        for (final binding in _bindings)
+          binding.copyWith(
+            weight:
+                int.tryParse(
+                  _weightControllers[binding.upstreamId]?.text.trim() ?? '',
+                ) ??
+                binding.weight,
+          ),
+      ],
     );
 
     _setBusy(true);
@@ -260,6 +371,10 @@ class _PolicyFormState extends State<PolicyForm> {
     );
     if (selected) {
       if (index >= 0) return; // 复选目录与初始化都保证同一策略内不重复。
+      _weightControllers.putIfAbsent(
+        upstream.id,
+        () => TextEditingController(text: '1')..addListener(_changed),
+      );
       _mutate(() {
         _upstreamsError = null;
         _bindings.add(
@@ -319,6 +434,7 @@ class _PolicyFormState extends State<PolicyForm> {
       avatar: const ModelConfigAvatar(),
       onCancel: _cancel,
       onSubmit: _submit,
+      submitEnabled: _currentAdvancedValid,
       submitLabel: _isEdit ? '保存' : '创建',
       busy: _busy,
       child: FocusScope(
@@ -427,7 +543,7 @@ class _PolicyFormState extends State<PolicyForm> {
                 key: const Key('policy-custom-order-field'),
                 value: _customOrder,
                 options: selectionOrders,
-                labelOf: policyModeLabel,
+                labelOf: selectionOrderLabel,
                 enabled: !_busy,
                 decoration: const InputDecoration(border: OutlineInputBorder()),
                 onChanged: (value) {
@@ -498,8 +614,66 @@ class _PolicyFormState extends State<PolicyForm> {
                 style: TextStyle(fontSize: 12, color: context.tokens.danger),
               ),
             ),
+          if (_customOrder == 'adaptive') ...[
+            const SizedBox(height: 20),
+            _advancedEditor(
+              name: 'adaptive',
+              controller: _adaptive,
+              label: 'adaptive JSON（可选）',
+              helper: '缺省值：min_samples=3、explore_every=16、default_output_tokens=1024',
+            ),
+          ],
+          if (_customOrder == 'session_affinity') ...[
+            const SizedBox(height: 20),
+            _advancedEditor(
+              name: 'affinity',
+              controller: _affinity,
+              label: 'affinity JSON（可选）',
+              helper: '配置 headers、body_paths 与 fallback；fallback 缺省为 failover',
+            ),
+          ],
+          if (_customOrder == 'cost_first') ...[
+            const SizedBox(height: 20),
+            _advancedEditor(
+              name: 'cost',
+              controller: _cost,
+              label: 'cost JSON（可选）',
+              helper: '配置 currency 与 default_output_tokens，用于候选成本估算',
+            ),
+          ],
+          if (_customOrder == 'rule_based') ...[
+            const SizedBox(height: 20),
+            _advancedEditor(
+              name: 'rule',
+              controller: _rule,
+              label: 'rule JSON（可选）',
+              helper: '配置 rules、unmatched（reject/all）与 fallback_order；规则条件与过滤条件保持后端 JSON 结构',
+            ),
+          ],
         ],
       ],
+    ),
+  );
+
+  Widget _advancedEditor({
+    required String name,
+    required TextEditingController controller,
+    required String label,
+    required String helper,
+  }) => LabeledField(
+    label: '高级调度配置',
+    hint: '只随当前 order 提交；切换到其他顺序会保留草稿但不会发送此配置',
+    child: JsonField(
+      key: Key('policy-custom-$name-field'),
+      label: label,
+      helper: helper,
+      controller: controller,
+      minLines: 4,
+      maxLines: 10,
+      onValidityChanged: (valid) {
+        _advancedValid[name] = valid;
+        if (mounted) setState(() {});
+      },
     ),
   );
 
@@ -695,6 +869,30 @@ class _PolicyFormState extends State<PolicyForm> {
               ],
             ),
           ),
+          if (_weighted) ...[
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 92,
+              child: TextFormField(
+                key: Key('policy-member-weight-${binding.upstreamId}'),
+                controller: _weightControllers[binding.upstreamId],
+                enabled: !_busy,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: '权重',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                validator: _validateWeight,
+                onChanged: (value) {
+                  final weight = int.tryParse(value.trim());
+                  if (weight != null && weight >= 1 && weight <= 10000) {
+                    _bindings[index] = binding.copyWith(weight: weight);
+                  }
+                },
+              ),
+            ),
+          ],
           const SizedBox(width: 6),
           Switch(
             key: Key('policy-member-toggle-${binding.upstreamId}'),

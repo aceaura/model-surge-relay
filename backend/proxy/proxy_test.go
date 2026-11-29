@@ -63,6 +63,9 @@ func TestExecuteRewritesOnlyModelAndForwardsNativeResponse(t *testing.T) {
 	if result.Usage.InputTokens != 4 || result.Usage.OutputTokens != 2 || result.Usage.CacheReadTokens != 1 {
 		t.Fatalf("usage = %+v", result.Usage)
 	}
+	if !result.Metrics.FirstByte || result.Metrics.TTFT <= 0 {
+		t.Fatalf("complete response metrics = %+v", result.Metrics)
+	}
 }
 
 func TestExecuteUsesCompleteEffortPipeline(t *testing.T) {
@@ -91,6 +94,98 @@ func TestExecuteUsesCompleteEffortPipeline(t *testing.T) {
 	if result.Err != nil || !result.Complete {
 		t.Fatalf("execute result = %+v", result)
 	}
+	if result.Metrics.ThroughputTPS != 0 {
+		t.Fatalf("missing output usage invented throughput: %+v", result.Metrics)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
+}
+
+type chunkBody struct {
+	chunks []string
+	err    error
+}
+
+func (b *chunkBody) Read(p []byte) (int, error) {
+	if len(b.chunks) == 0 {
+		if b.err != nil {
+			return 0, b.err
+		}
+		return 0, io.EOF
+	}
+	chunk := b.chunks[0]
+	b.chunks = b.chunks[1:]
+	return copy(p, chunk), nil
+}
+
+func (*chunkBody) Close() error { return nil }
+
+func TestExecuteMetricsUseFirstReadAndGenerationDuration(t *testing.T) {
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	times := []time.Time{start, start.Add(150 * time.Millisecond), start.Add(650 * time.Millisecond)}
+	attempt := Attempt{
+		Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body: &chunkBody{chunks: []string{
+					"data: first\n\n",
+					"data: {\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2}}\n\n",
+				}},
+			}, nil
+		})},
+		Adapter: protocol.For(domain.OpenAIChat),
+		now:     func() time.Time { value := times[0]; times = times[1:]; return value },
+	}
+	result := attempt.Execute(context.Background(), httptest.NewRecorder(), inbound(`{"model":"public","stream":true}`),
+		testUpstream("http://upstream.test"), []byte(`{"model":"public","stream":true}`), true)
+	if result.Err != nil || !result.Complete {
+		t.Fatalf("stream result = %+v", result)
+	}
+	if !result.Metrics.FirstByte || result.Metrics.TTFT != 150*time.Millisecond || result.Metrics.ThroughputTPS != 4 {
+		t.Fatalf("stream metrics = %+v, want TTFT=150ms throughput=4", result.Metrics)
+	}
+}
+
+func TestExecuteZeroGenerationDurationDoesNotInventThroughput(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	attempt := Attempt{
+		Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: &chunkBody{
+				chunks: []string{`{"usage":{"prompt_tokens":4,"completion_tokens":2}}`},
+			}}, nil
+		})},
+		Adapter: protocol.For(domain.OpenAIChat),
+		now:     func() time.Time { return now },
+	}
+	result := attempt.Execute(context.Background(), httptest.NewRecorder(), inbound(`{"model":"public"}`),
+		testUpstream("http://upstream.test"), []byte(`{"model":"public"}`), false)
+	if !result.Complete || result.Usage.OutputTokens != 2 || !result.Metrics.FirstByte || result.Metrics.ThroughputTPS != 0 {
+		t.Fatalf("zero-duration response = %+v", result)
+	}
+}
+
+func TestInterruptedBodyHasTTFTButNoThroughputSample(t *testing.T) {
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	times := []time.Time{start, start.Add(time.Second)}
+	attempt := Attempt{
+		Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: &chunkBody{
+				chunks: []string{`{"usage":{"prompt_tokens":4,"completion_tokens":2}}`}, err: errors.New("interrupted"),
+			}}, nil
+		})},
+		Adapter: protocol.For(domain.OpenAIChat),
+		now:     func() time.Time { value := times[0]; times = times[1:]; return value },
+	}
+	result := attempt.Execute(context.Background(), httptest.NewRecorder(), inbound(`{"model":"public"}`),
+		testUpstream("http://upstream.test"), []byte(`{"model":"public"}`), false)
+	if result.Err == nil || result.Complete || !result.Metrics.FirstByte || result.Metrics.TTFT != time.Second || result.Metrics.ThroughputTPS != 0 {
+		t.Fatalf("interrupted metrics = %+v, result = %+v", result.Metrics, result)
+	}
 }
 
 func TestPolicySelectedStatusDoesNotCommit(t *testing.T) {
@@ -104,6 +199,9 @@ func TestPolicySelectedStatusDoesNotCommit(t *testing.T) {
 	result := (Attempt{Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat), RetryPolicy: DefaultRetryPolicy()}).Execute(context.Background(), recorder, inbound(`{"model":"public"}`), testUpstream(upstream.URL), []byte(`{"model":"public"}`), false)
 	if result.Committed || result.Status != 429 || result.RetryAfter == nil || recorder.Body.Len() != 0 || recorder.Code != http.StatusOK {
 		t.Fatalf("retryable result = %+v, response = %d %q", result, recorder.Code, recorder.Body.String())
+	}
+	if result.Metrics != (domain.AttemptMetrics{}) {
+		t.Fatalf("retryable status invented metrics: %+v", result.Metrics)
 	}
 }
 
@@ -143,6 +241,9 @@ func TestNonSwitchingHTTPResponsePassesThroughNatively(t *testing.T) {
 	}
 	if recorder.Code != http.StatusBadGateway || recorder.Body.String() != `{"error":"native"}` || recorder.Header().Get("X-Native-Error") != "preserved" {
 		t.Fatalf("response = %d %q %v", recorder.Code, recorder.Body.String(), recorder.Header())
+	}
+	if !result.Metrics.FirstByte || result.Metrics.ThroughputTPS != 0 {
+		t.Fatalf("non-2xx response invented throughput: %+v", result.Metrics)
 	}
 }
 
@@ -191,6 +292,9 @@ func TestStreamingFlushesBeforeUpstreamFinishes(t *testing.T) {
 	if !result.Complete || result.Usage.InputTokens != 1 {
 		t.Fatalf("stream result = %+v", result)
 	}
+	if !result.Metrics.FirstByte || result.Metrics.TTFT < 0 {
+		t.Fatalf("chunked stream metrics = %+v", result.Metrics)
+	}
 }
 
 func TestCancellationReachesUpstream(t *testing.T) {
@@ -222,6 +326,9 @@ func TestCancellationReachesUpstream(t *testing.T) {
 	if result.Complete || result.Err == nil {
 		t.Fatalf("canceled result = %+v", result)
 	}
+	if result.Metrics != (domain.AttemptMetrics{}) {
+		t.Fatalf("cancellation invented metrics: %+v", result.Metrics)
+	}
 }
 
 type failingWriter struct{ header http.Header }
@@ -240,6 +347,9 @@ func TestClientWriteFailureIsCommittedAndKeepsObservedUsage(t *testing.T) {
 	if !result.Committed || result.Complete || result.Usage.InputTokens != 9 || result.Usage.OutputTokens != 3 {
 		t.Fatalf("write failure result = %+v", result)
 	}
+	if !result.Metrics.FirstByte || result.Metrics.ThroughputTPS != 0 {
+		t.Fatalf("write failure invented throughput: %+v", result.Metrics)
+	}
 }
 
 func TestTransportFailureDoesNotCommit(t *testing.T) {
@@ -252,5 +362,8 @@ func TestTransportFailureDoesNotCommit(t *testing.T) {
 	calls.Add(1)
 	if result.Err == nil || !result.Transport || result.Committed || recorder.Body.Len() != 0 || calls.Load() != 1 {
 		t.Fatalf("transport result = %+v", result)
+	}
+	if result.Metrics != (domain.AttemptMetrics{}) {
+		t.Fatalf("transport failure invented metrics: %+v", result.Metrics)
 	}
 }

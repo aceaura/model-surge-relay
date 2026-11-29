@@ -229,8 +229,8 @@ func replacePolicyUpstreams(ctx context.Context, tx pgx.Tx, policyID string, inp
 		return err
 	}
 	for position, input := range inputs {
-		if _, err := tx.Exec(ctx, `INSERT INTO policy_upstreams (policy_id, upstream_id, enabled, position)
-			VALUES ($1, $2, $3, $4)`, policyID, input.UpstreamID, input.Enabled, position); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO policy_upstreams (policy_id, upstream_id, enabled, weight, position)
+			VALUES ($1, $2, $3, $4, $5)`, policyID, input.UpstreamID, input.Enabled, input.Weight, position); err != nil {
 			if isForeignKey(err) {
 				return apperr.Field(apperr.InvalidRequest, fmt.Sprintf("upstreams[%d].upstream_id", position), "upstream does not exist")
 			}
@@ -241,8 +241,8 @@ func replacePolicyUpstreams(ctx context.Context, tx pgx.Tx, policyID string, inp
 }
 
 func listPolicyUpstreams(ctx context.Context, db policyDB, policyID string) ([]domain.PolicyUpstreamBinding, error) {
-	rows, err := db.Query(ctx, `SELECT pu.enabled, pu.position, u.id, u.name, u.protocol,
-		u.base_url, u.api_key, u.native_model, u.logo, u.headers_json, u.defaults, u.overrides,
+	rows, err := db.Query(ctx, `SELECT pu.enabled, pu.weight, pu.position, u.id, u.name, u.protocol,
+		u.base_url, u.api_key, u.native_model, u.logo, u.routing, u.headers_json, u.defaults, u.overrides,
 		u.efforts, u.effort_format, u.effort_in, u.effort_off, u.effort_budgets, u.effort_enabled,
 		u.strip, u.enabled, u.created_at, u.updated_at
 		FROM policy_upstreams pu JOIN upstreams u ON u.id = pu.upstream_id
@@ -255,17 +255,17 @@ func listPolicyUpstreams(ctx context.Context, db policyDB, policyID string) ([]d
 	for rows.Next() {
 		var binding domain.PolicyUpstreamBinding
 		var protocol string
-		var headers, defaults, overrides, efforts, effortBudgets, strip, logo []byte
+		var headers, defaults, overrides, efforts, effortBudgets, strip, logo, routing []byte
 		upstream := &binding.Upstream
-		if err := rows.Scan(&binding.Enabled, &binding.Position, &upstream.ID, &upstream.Name,
-			&protocol, &upstream.BaseURL, &upstream.APIKey, &upstream.NativeModel, &logo, &headers,
+		if err := rows.Scan(&binding.Enabled, &binding.Weight, &binding.Position, &upstream.ID, &upstream.Name,
+			&protocol, &upstream.BaseURL, &upstream.APIKey, &upstream.NativeModel, &logo, &routing, &headers,
 			&defaults, &overrides, &efforts, &upstream.EffortFormat, &upstream.EffortIn, &upstream.EffortOff,
 			&effortBudgets, &upstream.EffortEnabled, &strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
 			return nil, err
 		}
 		binding.UpstreamID = upstream.ID
 		upstream.Protocol = domain.Protocol(protocol)
-		if err := decodeUpstreamJSON(upstream, logo, headers, defaults, overrides, efforts, effortBudgets, strip); err != nil {
+		if err := decodeUpstreamJSON(upstream, logo, routing, headers, defaults, overrides, efforts, effortBudgets, strip); err != nil {
 			return nil, err
 		}
 		upstream.CreatedAt = upstream.CreatedAt.UTC()

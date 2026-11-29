@@ -293,6 +293,61 @@ func TestRoundRobinReservesOncePerRequestAndRetriesReuseOffset(t *testing.T) {
 	}
 }
 
+func TestLeastInflightRetryRefreshesSnapshotReleasesAttemptsAndRecordsMetrics(t *testing.T) {
+	f := newFixture(t, 10)
+	order := make(chan string, 2)
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		order <- "first"
+		time.Sleep(2 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, nativeResponse(domain.OpenAIChat))
+	}))
+	defer first.Close()
+	var releaseFirst func()
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		order <- "second"
+		releaseFirst()
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer second.Close()
+	_, members := f.routeWithPolicy(t, domain.StrategyCustom, &domain.CustomStrategy{
+		Order: domain.OrderLeastInflight, MaxAttempts: 2,
+		RetryOn: []domain.RetryCondition{domain.RetryStatus5xx},
+	}, draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
+	releaseFirst = f.runtime.BeginAttempt(members[0].ID)
+
+	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
+	nextAttempt := func() string {
+		select {
+		case upstream := <-order:
+			return upstream
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for upstream attempt")
+			return ""
+		}
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("least-inflight retry = %d %s", response.Code, response.Body.String())
+	}
+	if firstAttempt, secondAttempt := nextAttempt(), nextAttempt(); firstAttempt != "second" || secondAttempt != "first" {
+		t.Fatalf("attempt order = %s then %s", firstAttempt, secondAttempt)
+	}
+	if snapshot := f.runtime.InflightSnapshot(); len(snapshot) != 0 {
+		t.Fatalf("attempt inflight was not released: %+v", snapshot)
+	}
+	states, err := f.runtime.States(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	success := states[members[0].ID]
+	if success.Usage != expectedUsage(domain.OpenAIChat) || success.TTFTEWMA == nil || success.LatencySamples != 1 {
+		t.Fatalf("success runtime metrics = %+v", success)
+	}
+	if failed := states[members[1].ID]; failed.ConsecutiveFailures != 1 || failed.LatencySamples != 0 || failed.ThroughputSamples != 0 {
+		t.Fatalf("retryable failure runtime = %+v", failed)
+	}
+}
+
 func mustRoutePolicyID(t *testing.T, st *store.Store, model string) string {
 	t.Helper()
 	route, err := st.Route(context.Background(), model)

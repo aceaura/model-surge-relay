@@ -15,6 +15,7 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/cache"
 	"github.com/aceaura/model-surge-relay/backend/domain"
 	"github.com/aceaura/model-surge-relay/backend/internal/testenv"
+	"github.com/aceaura/model-surge-relay/backend/selection"
 	"github.com/aceaura/model-surge-relay/backend/store"
 )
 
@@ -122,11 +123,11 @@ func (b *pausedRouteCacheBackend) Set(ctx context.Context, key string, value []b
 func requireRouteCacheMiss(t *testing.T, backend *routeCacheBackend) {
 	t.Helper()
 	if _, ok := backend.value(store.RoutesCacheKey); ok {
-		t.Fatal("configuration write left the v3 route snapshot cached")
+		t.Fatal("configuration write left the v4 route snapshot cached")
 	}
 }
 
-func TestV3RouteCacheHitRetainsSecretAndNeverReadsV2Groups(t *testing.T) {
+func TestV4RouteCacheHitRetainsSecretAndNeverReadsV2Groups(t *testing.T) {
 	ctx := context.Background()
 	backend := newRouteCacheBackend()
 	st1 := testStore(t, cache.New(backend, time.Minute))
@@ -134,6 +135,8 @@ func TestV3RouteCacheHitRetainsSecretAndNeverReadsV2Groups(t *testing.T) {
 	input := testUpstreamInput("cached upstream", domain.OpenAIChat)
 	input.APIKey = stringPointer("route-cache-secret")
 	input.Logo = domain.Logo{Kind: domain.LogoCustom, Data: base64.StdEncoding.EncodeToString([]byte("RIFF\x00\x00\x00\x00WEBPcache")), MIME: "image/webp"}
+	input.Routing = domain.UpstreamRouting{Region: "eu-west", Compliance: []string{"gdpr"}, Tags: map[string]string{"quality_tier": "gold"},
+		Pricing: selection.Pricing{Currency: "EUR", InputMicrosPerMillion: 99}}
 	input.Headers = map[string]string{"X-Team": "relay"}
 	input.Defaults = map[string]any{"integer": json.Number("9007199254740993"), "nested": map[string]any{"default": true}}
 	input.Overrides = map[string]any{"top_p": json.Number("0.8")}
@@ -145,22 +148,25 @@ func TestV3RouteCacheHitRetainsSecretAndNeverReadsV2Groups(t *testing.T) {
 	input.EffortEnabled = true
 	input.Strip = []string{"metadata.remove", "obsolete"}
 	upstream := createTestUpstream(t, st1, input)
-	policy := createTestPolicy(t, st1, "cached policy", domain.PolicyUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true})
+	policy := createTestPolicy(t, st1, "cached policy", domain.PolicyUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true, Weight: 17})
 	downstream := createTestDownstream(t, st1, "cached.public", policy.ID)
 	// A valid-looking old snapshot under msr:v2:routes must be completely ignored.
 	backend.put("msr:v2:routes", []byte(`[{"downstream":{"name":"wrong"},"groups":[]}]`))
+	backend.put("msr:v3:routes", []byte(`[{"downstream":{"name":"also-wrong"},"policy":{"upstreams":[]}}]`))
 
 	route, err := st2.Route(ctx, downstream.Name)
-	if err != nil || route.Downstream.ID != downstream.ID || route.Policy.Policy.ID != policy.ID || len(route.Policy.Upstreams) != 1 {
-		t.Fatalf("initial v3 route = %+v, %v", route, err)
+	if err != nil || route.Downstream.ID != downstream.ID || route.Policy.Policy.ID != policy.ID || len(route.Policy.Upstreams) != 1 ||
+		route.Policy.Upstreams[0].Weight != 17 {
+		t.Fatalf("initial v4 route = %+v, %v", route, err)
 	}
 	got := route.Policy.Upstreams[0].Upstream
 	if got.APIKey != "route-cache-secret" || got.Headers["X-Team"] != "relay" || !reflect.DeepEqual(got.Logo, input.Logo) ||
+		!reflect.DeepEqual(got.Routing, input.Routing) ||
 		!reflect.DeepEqual(got.Defaults, input.Defaults) || !reflect.DeepEqual(got.Overrides, input.Overrides) ||
 		!reflect.DeepEqual(got.Efforts, input.Efforts) || got.EffortFormat != input.EffortFormat || got.EffortIn != input.EffortIn ||
 		got.EffortOff != input.EffortOff || !reflect.DeepEqual(got.EffortBudgets, input.EffortBudgets) || !got.EffortEnabled ||
 		!reflect.DeepEqual(got.Strip, input.Strip) {
-		t.Fatalf("private v3 route lost secret or parameters: %+v", got)
+		t.Fatalf("private v4 route lost secret or parameters: %+v", got)
 	}
 	raw, ok := backend.value(store.RoutesCacheKey)
 	if !ok || !bytes.Contains(raw, []byte("route-cache-secret")) || !bytes.Contains(raw, []byte(`"api_key"`)) ||
@@ -168,14 +174,15 @@ func TestV3RouteCacheHitRetainsSecretAndNeverReadsV2Groups(t *testing.T) {
 		!bytes.Contains(raw, []byte("9007199254740993")) || !bytes.Contains(raw, []byte(`"policy"`)) ||
 		!bytes.Contains(raw, []byte(`"efforts":[{"name":"low","value":"medium"}]`)) || !bytes.Contains(raw, []byte(`"effort_enabled":true`)) ||
 		!bytes.Contains(raw, []byte(`"effort_budgets":{"medium":5000}`)) ||
+		!bytes.Contains(raw, []byte(`"weight":17`)) || !bytes.Contains(raw, []byte(`"quality_tier":"gold"`)) ||
 		bytes.Contains(raw, []byte(`"groups"`)) || bytes.Contains(raw, []byte(`"group_id"`)) {
-		t.Fatalf("single private v3 route snapshot = %s, present=%v", raw, ok)
+		t.Fatalf("single private v4 route snapshot = %s, present=%v", raw, ok)
 	}
-	if backend.keyCount() != 2 {
-		t.Fatalf("cache keys = %d, want untouched v2 plus one v3", backend.keyCount())
+	if backend.keyCount() != 3 {
+		t.Fatalf("cache keys = %d, want untouched v2/v3 plus one v4", backend.keyCount())
 	}
 	if old, ok := backend.value("msr:v2:routes"); !ok || !bytes.Contains(old, []byte("wrong")) {
-		t.Fatal("v3 route read unexpectedly consumed or invalidated v2")
+		t.Fatal("v4 route read unexpectedly consumed or invalidated v2")
 	}
 	_, sets, _ := backend.counts()
 	if sets != 1 {
@@ -184,22 +191,23 @@ func TestV3RouteCacheHitRetainsSecretAndNeverReadsV2Groups(t *testing.T) {
 
 	cached, err := st1.Route(ctx, downstream.Name)
 	if err != nil || !reflect.DeepEqual(cached, route) {
-		t.Fatalf("cached v3 route = %+v, %v; want %+v", cached, err, route)
+		t.Fatalf("cached v4 route = %+v, %v; want %+v", cached, err, route)
 	}
 	gets, sets, _ := backend.counts()
 	if gets != 3 || sets != 1 {
-		t.Fatalf("v3 cache hit counters: gets=%d sets=%d, want initial/recheck/hit gets=3 sets=1", gets, sets)
+		t.Fatalf("v4 cache hit counters: gets=%d sets=%d, want initial/recheck/hit gets=3 sets=1", gets, sets)
 	}
-	if cached.Policy.Upstreams[0].Upstream.APIKey != "route-cache-secret" ||
+	if cached.Policy.Upstreams[0].Weight != 17 || cached.Policy.Upstreams[0].Upstream.APIKey != "route-cache-secret" ||
+		!reflect.DeepEqual(cached.Policy.Upstreams[0].Upstream.Routing, input.Routing) ||
 		!reflect.DeepEqual(cached.Policy.Upstreams[0].Upstream.Defaults, input.Defaults) ||
 		!reflect.DeepEqual(cached.Policy.Upstreams[0].Upstream.Efforts, input.Efforts) ||
 		!reflect.DeepEqual(cached.Policy.Upstreams[0].Upstream.EffortBudgets, input.EffortBudgets) ||
 		cached.Policy.Upstreams[0].Upstream.EffortFormat != input.EffortFormat || !cached.Policy.Upstreams[0].Upstream.EffortEnabled {
-		t.Fatalf("v3 cache hit lost secret or JSON numbers: %+v", cached)
+		t.Fatalf("v4 cache hit lost secret or JSON numbers: %+v", cached)
 	}
 }
 
-func TestPolicyAndDownstreamWritesInvalidateV3AcrossStores(t *testing.T) {
+func TestPolicyAndDownstreamWritesInvalidateV4AcrossStores(t *testing.T) {
 	ctx := context.Background()
 	backend := newRouteCacheBackend()
 	st1 := testStore(t, cache.New(backend, time.Minute))
@@ -285,7 +293,7 @@ func TestPolicyAndDownstreamWritesInvalidateV3AcrossStores(t *testing.T) {
 		t.Fatalf("route after downstream policy update = %+v, %v", route, err)
 	}
 	if _, ok := backend.value(store.RoutesCacheKey); !ok {
-		t.Fatal("resolved route did not repopulate v3")
+		t.Fatal("resolved route did not repopulate v4")
 	}
 }
 
@@ -397,7 +405,7 @@ func TestRouteCacheRefillAndCommittedInvalidateAreSerialized(t *testing.T) {
 	}
 }
 
-func TestV3RouteCacheFailuresAndCorruptionFallBackToPostgres(t *testing.T) {
+func TestV4RouteCacheFailuresAndCorruptionFallBackToPostgres(t *testing.T) {
 	ctx := context.Background()
 	backend := newRouteCacheBackend()
 	backend.fail(errors.New("get failed"), errors.New("set failed"), errors.New("delete failed"))
@@ -414,15 +422,15 @@ func TestV3RouteCacheFailuresAndCorruptionFallBackToPostgres(t *testing.T) {
 	backend.put(store.RoutesCacheKey, []byte("corrupt"))
 	route, err = st.Route(ctx, downstream.Name)
 	if err != nil || route.Downstream.ID != downstream.ID || route.Policy.Policy.ID != policy.ID {
-		t.Fatalf("corrupt v3 cache did not fall back to PG: %+v, %v", route, err)
+		t.Fatalf("corrupt v4 cache did not fall back to PG: %+v, %v", route, err)
 	}
 	raw, ok := backend.value(store.RoutesCacheKey)
 	if !ok || !json.Valid(raw) {
-		t.Fatalf("corrupt v3 cache was not replaced: %q, present=%v", raw, ok)
+		t.Fatalf("corrupt v4 cache was not replaced: %q, present=%v", raw, ok)
 	}
 }
 
-func TestRealRedisV3RouteSnapshotRetainsPrivateConfig(t *testing.T) {
+func TestRealRedisV4RouteSnapshotRetainsPrivateConfig(t *testing.T) {
 	backend := testenv.RedisRequired(t)
 	ctx := context.Background()
 	if err := backend.Del(ctx, store.RoutesCacheKey); err != nil {
@@ -433,6 +441,8 @@ func TestRealRedisV3RouteSnapshotRetainsPrivateConfig(t *testing.T) {
 	input := testUpstreamInput("redis upstream", domain.OpenAIChat)
 	input.APIKey = stringPointer("redis-private-secret")
 	input.Logo = domain.Logo{Kind: domain.LogoBuiltin, Vendor: "deepseek"}
+	input.Routing = domain.UpstreamRouting{Region: "ap-southeast", Tags: map[string]string{"quality_tier": "declared"},
+		Pricing: selection.Pricing{Currency: "USD", OutputMicrosPerMillion: 42}}
 	input.Defaults = map[string]any{"integer": json.Number("9007199254740993")}
 	input.Overrides = map[string]any{"enabled": true}
 	input.Efforts = []domain.EffortEntry{{Name: "high", Value: "max"}}
@@ -441,22 +451,26 @@ func TestRealRedisV3RouteSnapshotRetainsPrivateConfig(t *testing.T) {
 	input.EffortEnabled = true
 	input.Strip = []string{"private.path"}
 	upstream := createTestUpstream(t, st, input)
-	policy := createTestPolicy(t, st, "redis policy", domain.PolicyUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true})
+	policy := createTestPolicy(t, st, "redis policy", domain.PolicyUpstreamBindingInput{UpstreamID: upstream.ID, Enabled: true, Weight: 13})
 	downstream := createTestDownstream(t, st, "redis.public", policy.ID)
 	first, err := st.Route(ctx, downstream.Name)
 	if err != nil || first.Policy.Policy.ID != policy.ID || len(first.Policy.Upstreams) != 1 {
 		t.Fatalf("initial real Redis route = %+v, %v", first, err)
 	}
 	second, err := st.Route(ctx, downstream.Name)
-	if err != nil || !reflect.DeepEqual(second, first) || second.Policy.Upstreams[0].Upstream.APIKey != "redis-private-secret" ||
+	if err != nil || !reflect.DeepEqual(second, first) || second.Policy.Upstreams[0].Weight != 13 ||
+		second.Policy.Upstreams[0].Upstream.APIKey != "redis-private-secret" ||
+		!reflect.DeepEqual(second.Policy.Upstreams[0].Upstream.Routing, input.Routing) ||
 		second.Policy.Upstreams[0].Upstream.Logo != input.Logo || !reflect.DeepEqual(second.Policy.Upstreams[0].Upstream.Defaults, input.Defaults) ||
 		!reflect.DeepEqual(second.Policy.Upstreams[0].Upstream.Efforts, input.Efforts) ||
 		!reflect.DeepEqual(second.Policy.Upstreams[0].Upstream.EffortBudgets, input.EffortBudgets) || !second.Policy.Upstreams[0].Upstream.EffortEnabled {
-		t.Fatalf("real Redis v3 route hit = %+v, %v", second, err)
+		t.Fatalf("real Redis v4 route hit = %+v, %v", second, err)
 	}
 	raw, err := backend.Get(ctx, store.RoutesCacheKey)
 	if err != nil || !bytes.Contains(raw, []byte("redis-private-secret")) || !bytes.Contains(raw, []byte("9007199254740993")) ||
-		!bytes.Contains(raw, []byte(`"logo":{"kind":"builtin","vendor":"deepseek"}`)) || bytes.Contains(raw, []byte(`"groups"`)) {
-		t.Fatalf("real Redis private v3 snapshot = %s, %v", raw, err)
+		!bytes.Contains(raw, []byte(`"logo":{"kind":"builtin","vendor":"deepseek"}`)) ||
+		!bytes.Contains(raw, []byte(`"weight":13`)) || !bytes.Contains(raw, []byte(`"quality_tier":"declared"`)) ||
+		bytes.Contains(raw, []byte(`"groups"`)) {
+		t.Fatalf("real Redis private v4 snapshot = %s, %v", raw, err)
 	}
 }

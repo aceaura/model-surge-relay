@@ -13,7 +13,7 @@ PostgreSQL 16（唯一权威存储） + Redis 7（可降级配置缓存）
 ```
 
 - **Upstream**：独立协议端点，保存名称、协议、Base URL、必填 API Key、真实模型名、Logo、headers、`defaults`、`overrides`、推理档映射、`strip` 和启停。Logo 支持内置厂商、自定义上传和默认 Relay 标识；推理档支持 OpenAI、Anthropic 与 Gemini 输出方言的行式映射、预算转换及关思考策略。
-- **Policy**：可复用策略分组，保存名称、备注、调度模式和启停；通过有序绑定引用任意多个 Upstream，支持固定故障转移、轮询及结构化自定义策略。
+- **Policy**：可复用策略分组，保存名称、备注、调度模式和启停；通过有序绑定引用任意多个 Upstream，支持固定故障转移、轮询，以及 random、加权随机/轮询、最少在途、性能自适应、配额感知、成本优先、会话亲和和规则路由等自定义策略。
 - **Downstream**：客户端使用的公开 `model`；每个下游只引用一个 Policy，客户端协议端点只沿该策略解析候选。
 - Policy ↔ Upstream 绑定独立保存 `enabled` 和 `position`，为 N:N；Downstream → Policy 为 N:1。解除策略成员绑定不会删除 Upstream。
 - **Runtime**：按 Upstream 记录冷却、连续失败、请求次数、输入/输出/缓存 tokens 和更新时间；共享上游在所有策略中共享同一份健康与用量，轮询游标独立持久化到 PostgreSQL。
@@ -65,6 +65,8 @@ curl http://127.0.0.1:12347/v1/chat/completions \
 
 路由先过滤策略、成员和 Upstream 的启停、协议与冷却状态，再按策略生成候选。`failover` 按成员 `position` 依次执行；`round_robin` 使用 PostgreSQL 持久化游标轮换起点；`custom` 可配置顺序、全局尝试上限及传输、401、403、408、429、5xx 切换条件。同一 Upstream 在一次请求中至多尝试一次，单请求重试不会重复推进轮询游标。
 
+`custom.order` 另支持 `random`、`weighted_random`、`weighted_round_robin`、`least_inflight`、`adaptive`、`quota_aware`、`cost_first`、`session_affinity` 和 `rule_based`。加权使用 Policy 成员 `weight`；Upstream `routing` 保存管理员声明的价格、配额、地域、合规、能力和标签。性能策略使用真实 TTFT/吞吐 EWMA 并周期探索，配额使用本网关分钟/UTC日窗口，成本使用整数 micros 估算；会话亲和使用一致性哈希，缺失会话键才走回退。规则路由按首条结构化规则匹配请求并过滤元数据，不执行 AI 质量判断。least-inflight 是单进程在途视图，成本 token 是路由估计，不冒充远端账单或余额。
+
 Relay 改写上游地址、认证头和真实 `model`，再按 defaults（递归补缺）→ 推理档映射 → overrides（递归强制压盖）→ strip（点路径最后删除）处理参数。推理档可声明客户端输入格式、上游输出格式、有序档位/预算映射和关思考策略；`reasoning_level` 数字档作为扩展入口消费即删，不泄漏上游。存量上游迁移后默认关闭转换，新上游可在管理端显式开启。`stream=true` 时逐块转发原生 SSE。`GET /v1/models` 返回已启用 Downstream，并根据其唯一策略的有效成员动态推导协议数组。
 
 ## 故障切换与缓存
@@ -76,7 +78,7 @@ Relay 改写上游地址、认证头和真实 `model`，再按 defaults（递归
 - 成功请求清零失败并解除冷却；重置健康保留累计用量。
 - Dry-run 在 Downstream 上执行，返回唯一策略、实际顺序、尝试上限、轮询偏移、完整候选和排除原因，不访问上游、不写运行态且不推进游标。
 
-Redis 路由快照包含上游 API Key，因此 Redis 与 PG 同属秘密存储边界：不得向公网开放、不得记录缓存 value。任何策略、成员、下游或 Upstream 配置在 PG 提交后统一失效 `msr:v3:routes`，后续读取回填，避免间接变更留下旧缓存；旧两级 N:N 快照不会被新版路由读取。
+Redis 路由快照包含上游 API Key，因此 Redis 与 PG 同属秘密存储边界：不得向公网开放、不得记录缓存 value。任何策略、成员、下游或 Upstream 配置在 PG 提交后统一失效 `msr:v4:routes`，后续读取回填，避免间接变更留下旧缓存；旧两级 N:N 快照不会被新版路由读取。
 
 API Key 在创建、编辑和拷贝上游时均为必填项，必须手动输入且不能为空白；已有密钥不回显，编辑时需要重新输入。读取配置永不返回 API Key 明文。列表启停使用独立接口，不需要提交密钥。
 

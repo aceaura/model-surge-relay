@@ -224,6 +224,7 @@ func TestMigrationPreservesSingleGroupIdentityOrderAndRuntime(t *testing.T) {
 		t.Fatalf("migrated policy = %+v, %v", policy, err)
 	}
 	if len(policy.Upstreams) != 2 || policy.Upstreams[0].UpstreamID != "upstream-early" || policy.Upstreams[0].Position != 2 ||
+		policy.Upstreams[0].Weight != 1 || policy.Upstreams[1].Weight != 1 ||
 		policy.Upstreams[0].Enabled || policy.Upstreams[0].Upstream.APIKey != "" || policy.Upstreams[0].Upstream.Read().APIKeyConfigured ||
 		policy.Upstreams[0].Upstream.Logo != (domain.Logo{Kind: domain.LogoDefault}) ||
 		policy.Upstreams[1].UpstreamID != "upstream-late" || policy.Upstreams[1].Position != 9 ||
@@ -233,6 +234,10 @@ func TestMigrationPreservesSingleGroupIdentityOrderAndRuntime(t *testing.T) {
 	}
 	for _, binding := range policy.Upstreams {
 		upstream := binding.Upstream
+		if upstream.Routing.Region != "" || upstream.Routing.Pricing.InputMicrosPerMillion != 0 ||
+			upstream.Routing.Quota.RequestsPerMinute != 0 || len(upstream.Routing.Tags) != 0 {
+			t.Fatalf("legacy migration populated routing facts: %+v", upstream.Routing)
+		}
 		if upstream.Efforts == nil || len(upstream.Efforts) != 0 || upstream.EffortBudgets == nil || len(upstream.EffortBudgets) != 0 ||
 			upstream.EffortFormat != "" || upstream.EffortIn != "" || upstream.EffortOff != "" || upstream.EffortEnabled {
 			t.Fatalf("legacy migration enabled or dropped effort defaults: %+v", upstream)
@@ -252,6 +257,25 @@ func TestMigrationPreservesSingleGroupIdentityOrderAndRuntime(t *testing.T) {
 	}
 	if failures != 4 || usage != (domain.Usage{InputTokens: 100, OutputTokens: 200, CacheReadTokens: 300, RequestCount: 400}) {
 		t.Fatalf("migrated runtime = failures %d usage %+v", failures, usage)
+	}
+	var ttft, throughput, lastTTFT, lastThroughput *float64
+	var latencySamples, throughputSamples int64
+	var performanceUpdated *time.Time
+	if err := st.Pool().QueryRow(ctx, `SELECT ttft_ewma_ms, throughput_ewma_tps, last_ttft_ms,
+		last_throughput_tps, latency_samples, throughput_samples, performance_updated_at
+		FROM upstream_runtime WHERE upstream_id = 'upstream-late'`).Scan(&ttft, &throughput, &lastTTFT,
+		&lastThroughput, &latencySamples, &throughputSamples, &performanceUpdated); err != nil {
+		t.Fatal(err)
+	}
+	if ttft != nil || throughput != nil || lastTTFT != nil || lastThroughput != nil || performanceUpdated != nil ||
+		latencySamples != 0 || throughputSamples != 0 {
+		t.Fatal("legacy cumulative usage was converted into performance observations")
+	}
+	if count := countStoreRows(t, st, `SELECT count(*) FROM upstream_usage_windows`); count != 0 {
+		t.Fatalf("legacy cumulative usage was backfilled into %d windows", count)
+	}
+	if _, err := st.Pool().Exec(ctx, `UPDATE policy_upstreams SET weight = 0 WHERE policy_id = 'group-id' AND upstream_id = 'upstream-late'`); err == nil {
+		t.Fatal("weight CHECK accepted zero")
 	}
 	for _, oldTable := range []string{"groups", "group_upstreams", "downstream_groups"} {
 		var regclass *string

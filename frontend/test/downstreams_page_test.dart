@@ -448,11 +448,16 @@ void main() {
     await tester.ensureVisible(find.byKey(const Key('dry-run-run')));
     await tester.tap(find.byKey(const Key('dry-run-run')));
     await tester.pumpAndSettle();
-    expect(find.textContaining('候选顺序'), findsOneWidget);
+    expect(find.text('候选顺序'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    await tester.ensureVisible(find.byTooltip('编辑下游'));
-    await tester.tap(find.byTooltip('编辑下游'));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+    await _pump(tester, server);
+    tester.view.physicalSize = const Size(900, 600);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byIcon(Icons.edit_outlined));
+    await tester.tap(find.byIcon(Icons.edit_outlined));
     await tester.pumpAndSettle();
     expect(find.byType(CollapsibleSection), findsNWidgets(2));
     await tester.ensureVisible(

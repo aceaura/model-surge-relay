@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/aceaura/model-surge-relay/backend/apperr"
+	"github.com/aceaura/model-surge-relay/backend/selection"
 )
 
 func validPolicyInput() PolicyInput {
@@ -49,7 +50,7 @@ func TestValidatePolicyInputModesMembersAndCustomBoundaries(t *testing.T) {
 		{"custom required", func(input *PolicyInput) { input.Mode = StrategyCustom }, "custom"},
 		{"custom order", func(input *PolicyInput) {
 			input.Mode = StrategyCustom
-			input.Custom = &CustomStrategy{Order: "random", MaxAttempts: 1}
+			input.Custom = &CustomStrategy{Order: "unknown", MaxAttempts: 1}
 		}, "custom.order"},
 		{"attempts zero", func(input *PolicyInput) {
 			input.Mode = StrategyCustom
@@ -244,5 +245,151 @@ func TestPolicyJSONNormalizationAndSinglePolicyRoute(t *testing.T) {
 	}
 	if strings.Contains(string(runtimeJSON), "group_") || !strings.Contains(string(runtimeJSON), `"policy_ids":[]`) {
 		t.Fatalf("runtime policy attribution JSON = %s", runtimeJSON)
+	}
+}
+
+func TestSelectionOrdersWeightsAndConfigAssociations(t *testing.T) {
+	orders := []SelectionOrder{OrderFailover, OrderRoundRobin, OrderRandom, OrderWeightedRandom,
+		OrderWeightedRoundRobin, OrderLeastInflight, OrderAdaptive, OrderQuotaAware, OrderCostFirst,
+		OrderSessionAffinity, OrderRuleBased}
+	for _, order := range orders {
+		t.Run(string(order), func(t *testing.T) {
+			input := validPolicyInput()
+			input.Mode = StrategyCustom
+			input.Custom = &CustomStrategy{Order: order, MaxAttempts: 1}
+			input.Upstreams[0].Weight = 10000
+			if err := ValidatePolicyInput(input); err != nil {
+				t.Fatalf("valid order rejected: %v", err)
+			}
+		})
+	}
+
+	legacy := validPolicyInput()
+	legacy.Upstreams[0].Weight = 0
+	normalized := legacy.Normalized()
+	if normalized.Upstreams[0].Weight != 1 || legacy.Upstreams[0].Weight != 0 {
+		t.Fatalf("legacy weight normalization = %+v, original = %+v", normalized.Upstreams, legacy.Upstreams)
+	}
+	for _, weight := range []int{-1, 10001} {
+		input := validPolicyInput()
+		input.Upstreams[0].Weight = weight
+		requirePolicyField(t, ValidatePolicyInput(input), "upstreams[0].weight")
+	}
+
+	configs := []struct {
+		name   string
+		order  SelectionOrder
+		field  string
+		assign func(*CustomStrategy)
+	}{
+		{"adaptive", OrderAdaptive, "custom.adaptive", func(custom *CustomStrategy) { custom.Adaptive = &selection.AdaptiveConfig{} }},
+		{"affinity", OrderSessionAffinity, "custom.affinity", func(custom *CustomStrategy) { custom.Affinity = &selection.AffinityConfig{} }},
+		{"cost", OrderCostFirst, "custom.cost", func(custom *CustomStrategy) { custom.Cost = &selection.CostConfig{} }},
+		{"rule", OrderRuleBased, "custom.rule", func(custom *CustomStrategy) { custom.Rule = &selection.RuleConfig{} }},
+	}
+	for _, config := range configs {
+		t.Run(config.name+" accepted", func(t *testing.T) {
+			input := validPolicyInput()
+			input.Mode = StrategyCustom
+			input.Custom = &CustomStrategy{Order: config.order, MaxAttempts: 1}
+			config.assign(input.Custom)
+			if err := ValidatePolicyInput(input); err != nil {
+				t.Fatalf("associated config rejected: %v", err)
+			}
+		})
+		t.Run(config.name+" rejected elsewhere", func(t *testing.T) {
+			input := validPolicyInput()
+			input.Mode = StrategyCustom
+			input.Custom = &CustomStrategy{Order: OrderFailover, MaxAttempts: 1}
+			config.assign(input.Custom)
+			requirePolicyField(t, ValidatePolicyInput(input), config.field)
+		})
+	}
+}
+
+func TestRejectsInvalidStrategyConfigAtWriteBoundary(t *testing.T) {
+	tests := []struct {
+		name   string
+		order  SelectionOrder
+		field  string
+		assign func(*CustomStrategy)
+	}{
+		{"adaptive", OrderAdaptive, "custom.adaptive", func(custom *CustomStrategy) {
+			custom.Adaptive = &selection.AdaptiveConfig{MinSamples: -1, ExploreEvery: 1, DefaultOutputTokens: 1}
+		}},
+		{"affinity recursion", OrderSessionAffinity, "custom.affinity", func(custom *CustomStrategy) {
+			custom.Affinity = &selection.AffinityConfig{Fallback: string(OrderRuleBased)}
+		}},
+		{"cost output", OrderCostFirst, "custom.cost", func(custom *CustomStrategy) {
+			custom.Cost = &selection.CostConfig{DefaultOutputTokens: -1}
+		}},
+		{"rule regex", OrderRuleBased, "custom.rule", func(custom *CustomStrategy) {
+			custom.Rule = &selection.RuleConfig{Rules: []selection.Rule{{Name: "bad-regex", When: []selection.Condition{{Source: "text", Op: "regex", Value: "["}}}}}
+		}},
+		{"rule unmatched", OrderRuleBased, "custom.rule", func(custom *CustomStrategy) {
+			custom.Rule = &selection.RuleConfig{Unmatched: "fallback"}
+		}},
+		{"sensitive header", OrderRuleBased, "custom.rule", func(custom *CustomStrategy) {
+			custom.Rule = &selection.RuleConfig{Rules: []selection.Rule{{Name: "secret", When: []selection.Condition{{Source: "header", Key: "Authorization", Op: "exists"}}}}}
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			input := validPolicyInput()
+			input.Mode = StrategyCustom
+			input.Custom = &CustomStrategy{Order: test.order, MaxAttempts: 1}
+			test.assign(input.Custom)
+			requirePolicyField(t, ValidatePolicyInput(input.Normalized()), test.field)
+		})
+	}
+}
+
+func TestCustomAndRoutingReadDeepCopies(t *testing.T) {
+	custom := &CustomStrategy{Order: OrderRuleBased, MaxAttempts: 1, Rule: &selection.RuleConfig{
+		Rules: []selection.Rule{{Where: selection.RuleWhere{Tags: map[string]string{"quality_tier": "declared"}}}},
+	}}
+	detail := PolicyDetail{Policy: Policy{Mode: StrategyCustom, Custom: custom}}
+	read := detail.Read()
+	read.Custom.Rule.Rules[0].Where.Tags["quality_tier"] = "changed"
+	if custom.Rule.Rules[0].Where.Tags["quality_tier"] != "declared" {
+		t.Fatal("PolicyDetail.Read aliased rule configuration")
+	}
+
+	routing := UpstreamRouting{Region: "  cn-north  ", Compliance: []string{" gdpr ", "", "gdpr", "pii"},
+		Capabilities: []string{"tools", "tools", " "}, Tags: map[string]string{"quality_tier": "gold"},
+		Pricing: selection.Pricing{Currency: "USD", InputMicrosPerMillion: 25},
+		Quota:   selection.Quota{RequestsPerMinute: 0}}
+	normalized, err := NormalizeUpstreamRouting(routing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(normalized.Compliance, []string{"gdpr", "pii"}) ||
+		!reflect.DeepEqual(normalized.Capabilities, []string{"tools"}) || normalized.Region != routing.Region {
+		t.Fatalf("normalized routing = %+v", normalized)
+	}
+	normalized.Tags["quality_tier"] = "silver"
+	if routing.Tags["quality_tier"] != "gold" {
+		t.Fatal("normalization aliased routing tags")
+	}
+	upstream := Upstream{Routing: routing}
+	readUpstream := upstream.Read()
+	readUpstream.Routing.Tags["quality_tier"] = "bronze"
+	if upstream.Routing.Tags["quality_tier"] != "gold" {
+		t.Fatal("Upstream.Read aliased routing tags")
+	}
+}
+
+func TestRoutingValidationRejectsNegativeLimitsAndAcceptsUnknownOrUnlimitedZero(t *testing.T) {
+	if err := ValidateUpstreamRouting(UpstreamRouting{}); err != nil {
+		t.Fatalf("zero routing rejected: %v", err)
+	}
+	if err := ValidateUpstreamRouting(UpstreamRouting{Quota: selection.Quota{RequestsPerMinute: -1}}); err == nil {
+		t.Fatal("negative quota accepted")
+	} else {
+		requirePolicyField(t, err, "routing")
+	}
+	var routing UpstreamRouting
+	if err := json.Unmarshal([]byte(`{"pricing":{"input_micros_per_million":-1}}`), &routing); err == nil {
+		t.Fatal("negative pricing decoded into unsigned pricing")
 	}
 }

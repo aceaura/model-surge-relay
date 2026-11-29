@@ -6,17 +6,21 @@ import (
 	"time"
 
 	"github.com/aceaura/model-surge-relay/backend/domain"
+	"github.com/aceaura/model-surge-relay/backend/selection"
 )
 
 type ExcludeReason string
 
 const (
-	Disabled         ExcludeReason = "disabled"
-	PolicyDisabled   ExcludeReason = "policy_disabled"
-	BindingDisabled  ExcludeReason = "binding_disabled"
-	ProtocolMismatch ExcludeReason = "protocol_mismatch"
-	Cooling          ExcludeReason = "cooling"
-	AlreadyTried     ExcludeReason = "already_tried"
+	Disabled                 ExcludeReason = "disabled"
+	PolicyDisabled           ExcludeReason = "policy_disabled"
+	BindingDisabled          ExcludeReason = "binding_disabled"
+	ProtocolMismatch         ExcludeReason = "protocol_mismatch"
+	Cooling                  ExcludeReason = "cooling"
+	AlreadyTried             ExcludeReason = "already_tried"
+	QuotaExhausted           ExcludeReason = "quota_exhausted"
+	RuleUnmatched            ExcludeReason = "rule_unmatched"
+	UpstreamMetadataMismatch ExcludeReason = "upstream_metadata_mismatch"
 )
 
 type Candidate struct {
@@ -24,6 +28,8 @@ type Candidate struct {
 	PolicyID         string
 	PolicyName       string
 	UpstreamPosition int
+	Weight           int
+	Inflight         int64
 }
 
 type Excluded struct {
@@ -35,14 +41,25 @@ type Excluded struct {
 }
 
 type Selection struct {
-	Candidates []Candidate
-	Excluded   []Excluded
+	Candidates      []Candidate
+	Excluded        []Excluded
+	MatchedRule     string
+	SessionKeyFound bool
+	SessionHit      bool
+	Seed            int64
+
+	// Err is internal only. HTTP callers deliberately translate it to the
+	// generic no_available_upstream response instead of exposing request facts.
+	Err error `json:"-"`
 }
 
 type SelectionOptions struct {
-	// Offset is used only by round-robin selection. Failover always starts at
-	// the first eligible policy member.
-	Offset int64
+	// Offset and Seed are reserved once per real request and reused by retries.
+	Offset   int64
+	Seed     int64
+	Request  selection.RequestFacts
+	Inflight map[string]int64
+	Usage    map[string]selection.UsageWindows
 }
 
 // EffectiveOrder resolves the actual ordering behavior of a stored policy.
@@ -50,12 +67,45 @@ func EffectiveOrder(policy domain.Policy) domain.SelectionOrder {
 	return policy.EffectiveStrategy().Order
 }
 
+// NeedsOffset reports whether this particular request can consume a persistent
+// cursor. Fallbacks are inspected directly rather than recursively selecting,
+// so a malformed rule_based fallback can never cause recursion.
+func NeedsOffset(policy domain.Policy, request selection.RequestFacts) bool {
+	order := EffectiveOrder(policy)
+	switch order {
+	case domain.OrderRoundRobin, domain.OrderWeightedRoundRobin, domain.OrderAdaptive:
+		return true
+	case domain.OrderSessionAffinity:
+		if request.SessionKey != "" || policy.Custom == nil || policy.Custom.Affinity == nil {
+			return false
+		}
+		return fallbackNeedsOffset(policy.Custom.Affinity.Normalize().Fallback)
+	case domain.OrderRuleBased:
+		if policy.Custom == nil || policy.Custom.Rule == nil {
+			return false
+		}
+		return fallbackNeedsOffset(policy.Custom.Rule.Normalize().FallbackOrder)
+	default:
+		return false
+	}
+}
+
+func fallbackNeedsOffset(order string) bool {
+	switch domain.SelectionOrder(order) {
+	case domain.OrderRoundRobin, domain.OrderWeightedRoundRobin, domain.OrderAdaptive:
+		return true
+	default:
+		return false
+	}
+}
+
 func Select(route domain.Route, states map[string]domain.Runtime, protocol domain.Protocol, tried map[string]bool, options SelectionOptions) Selection {
 	return SelectAt(route, states, protocol, tried, options, time.Now())
 }
 
-// SelectAt filters policy members in persistent position order and only then
-// applies round-robin rotation. It never reads or advances a persistent cursor.
+// SelectAt preserves the persistent policy filters and position ordering before
+// delegating all strategy-specific ordering to the pure selection package. It
+// never reads or advances persistent cursors or inflight/runtime state.
 func SelectAt(route domain.Route, states map[string]domain.Runtime, protocol domain.Protocol, tried map[string]bool, options SelectionOptions, now time.Time) Selection {
 	policy := route.Policy.Policy
 	upstreams := append([]domain.RouteUpstream(nil), route.Policy.Upstreams...)
@@ -69,11 +119,20 @@ func SelectAt(route domain.Route, states map[string]domain.Runtime, protocol dom
 		return upstreams[i].Upstream.ID < upstreams[j].Upstream.ID
 	})
 
-	selection := Selection{Candidates: make([]Candidate, 0), Excluded: make([]Excluded, 0)}
+	result := Selection{
+		Candidates: make([]Candidate, 0), Excluded: make([]Excluded, 0), Seed: options.Seed,
+	}
+	candidates := make([]selection.Candidate, 0, len(upstreams))
+	byID := make(map[string]Candidate, len(upstreams))
 	for _, edge := range upstreams {
 		upstream := edge.Upstream
+		candidate := Candidate{
+			Upstream: upstream, PolicyID: policy.ID, PolicyName: policy.Name,
+			UpstreamPosition: edge.Position, Weight: edge.Weight,
+		}
+		byID[upstream.ID] = candidate
 		excluded := func(reason ExcludeReason) {
-			selection.Excluded = append(selection.Excluded, Excluded{
+			result.Excluded = append(result.Excluded, Excluded{
 				UpstreamID: upstream.ID, Name: upstream.Name,
 				PolicyID: policy.ID, PolicyName: policy.Name, Reason: reason,
 			})
@@ -93,26 +152,116 @@ func SelectAt(route domain.Route, states map[string]domain.Runtime, protocol dom
 		case tried[upstream.ID]:
 			excluded(AlreadyTried)
 		default:
-			selection.Candidates = append(selection.Candidates, Candidate{
-				Upstream: upstream, PolicyID: policy.ID, PolicyName: policy.Name,
-				UpstreamPosition: edge.Position,
+			inflight := state.Inflight
+			if options.Inflight != nil {
+				inflight = options.Inflight[upstream.ID]
+			}
+			usage, hasUsage := options.Usage[upstream.ID]
+			candidate.Inflight = inflight
+			candidates = append(candidates, selection.Candidate{
+				UpstreamID: upstream.ID, Name: upstream.Name, Position: edge.Position,
+				Weight: edge.Weight, Inflight: inflight, Routing: upstream.Routing,
+				Performance: selectionPerformance(state), Usage: selectionUsage(state, usage, hasUsage),
 			})
+			byID[upstream.ID] = candidate
 		}
 	}
 
-	if EffectiveOrder(policy) == domain.OrderRoundRobin && len(selection.Candidates) > 0 {
-		start := int(options.Offset % int64(len(selection.Candidates)))
-		if start < 0 {
-			start += len(selection.Candidates)
+	strategyOptions := selection.Options{}
+	if policy.Custom != nil {
+		strategyOptions.Adaptive = policy.Custom.Adaptive
+		strategyOptions.Affinity = policy.Custom.Affinity
+		strategyOptions.Cost = policy.Custom.Cost
+		strategyOptions.Rule = policy.Custom.Rule
+	}
+	request := options.Request
+	if request.Protocol == "" {
+		request.Protocol = string(protocol)
+	}
+	order := EffectiveOrder(policy)
+	selected, err := selection.Select(string(order), candidates, request, strategyOptions, options.Offset, options.Seed)
+	if err != nil {
+		result.Err = err
+		return result
+	}
+	result.MatchedRule = selected.MatchedRule
+	result.SessionKeyFound = selected.SessionKeyFound
+	result.SessionHit = selected.SessionKeyFound
+
+	// Keep the two fixed policy modes byte-for-byte compatible with their
+	// historical ordering, including case-sensitive name tie-breaking.
+	ordered := selected.Candidates
+	switch order {
+	case domain.OrderFailover:
+		ordered = candidates
+	case domain.OrderRoundRobin:
+		ordered = rotate(candidates, options.Offset)
+	}
+	for _, item := range ordered {
+		candidate, ok := byID[item.UpstreamID]
+		if !ok {
+			continue
 		}
-		if start > 0 {
-			rotated := make([]Candidate, 0, len(selection.Candidates))
-			rotated = append(rotated, selection.Candidates[start:]...)
-			rotated = append(rotated, selection.Candidates[:start]...)
-			selection.Candidates = rotated
+		result.Candidates = append(result.Candidates, candidate)
+	}
+	for _, exclusion := range selected.Excluded {
+		candidate, ok := byID[exclusion.UpstreamID]
+		if !ok {
+			continue
+		}
+		reason := ExcludeReason(exclusion.Reason)
+		switch reason {
+		case QuotaExhausted, RuleUnmatched, UpstreamMetadataMismatch:
+			result.Excluded = append(result.Excluded, Excluded{
+				UpstreamID: exclusion.UpstreamID, Name: candidate.Upstream.Name,
+				PolicyID: policy.ID, PolicyName: policy.Name, Reason: reason,
+			})
 		}
 	}
-	return selection
+	return result
+}
+
+func rotate(candidates []selection.Candidate, offset int64) []selection.Candidate {
+	if len(candidates) == 0 {
+		return make([]selection.Candidate, 0)
+	}
+	start := int(offset % int64(len(candidates)))
+	if start < 0 {
+		start += len(candidates)
+	}
+	rotated := make([]selection.Candidate, 0, len(candidates))
+	rotated = append(rotated, candidates[start:]...)
+	rotated = append(rotated, candidates[:start]...)
+	return rotated
+}
+
+func selectionPerformance(state domain.Runtime) selection.Performance {
+	performance := selection.Performance{
+		ThroughputSamples: state.ThroughputSamples, LatencySamples: state.LatencySamples,
+	}
+	if state.TTFTEWMA != nil {
+		performance.TTFTEWMA = state.TTFTEWMA.Seconds()
+	}
+	if state.ThroughputEWMA != nil {
+		performance.ThroughputEWMA = *state.ThroughputEWMA
+	}
+	return performance
+}
+
+func selectionUsage(state domain.Runtime, override selection.UsageWindows, hasOverride bool) selection.UsageWindows {
+	if hasOverride {
+		return override
+	}
+	usage := selection.UsageWindows{}
+	if state.WindowUsage != nil {
+		usage.MinuteRequests = state.WindowUsage.RequestCount
+		usage.MinuteTokens = usageTokens(*state.WindowUsage)
+	}
+	return usage
+}
+
+func usageTokens(usage domain.Usage) int64 {
+	return usage.InputTokens + usage.OutputTokens
 }
 
 // SupportedProtocols derives model discovery from the downstream's one policy.

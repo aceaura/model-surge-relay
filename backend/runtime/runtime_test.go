@@ -12,6 +12,65 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/store"
 )
 
+func TestInflightReleaseIsIdempotentAndSnapshotIsIsolated(t *testing.T) {
+	manager := &Manager{}
+	releaseFirst := manager.BeginAttempt("upstream")
+	releaseSecond := manager.BeginAttempt("upstream")
+	releaseOther := manager.BeginAttempt("other")
+	snapshot := manager.InflightSnapshot()
+	if snapshot["upstream"] != 2 || snapshot["other"] != 1 {
+		t.Fatalf("inflight snapshot = %+v", snapshot)
+	}
+	snapshot["upstream"] = 99
+	if manager.InflightSnapshot()["upstream"] != 2 {
+		t.Fatal("snapshot aliases manager state")
+	}
+	releaseFirst()
+	releaseFirst()
+	if got := manager.InflightSnapshot(); got["upstream"] != 1 || got["other"] != 1 {
+		t.Fatalf("idempotent release = %+v", got)
+	}
+	releaseSecond()
+	releaseOther()
+	if got := manager.InflightSnapshot(); len(got) != 0 {
+		t.Fatalf("released attempts left inflight entries: %+v", got)
+	}
+}
+
+func TestPerformanceEWMAFirstAndSubsequentSamples(t *testing.T) {
+	state := domain.Runtime{}
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	applyPerformance(&state, domain.AttemptMetrics{TTFT: 100 * time.Millisecond, ThroughputTPS: 50, FirstByte: true}, now)
+	if state.LastTTFT == nil || *state.LastTTFT != 100*time.Millisecond || state.TTFTEWMA == nil || *state.TTFTEWMA != 100*time.Millisecond ||
+		state.LastThroughputTPS == nil || *state.LastThroughputTPS != 50 || state.ThroughputEWMA == nil || *state.ThroughputEWMA != 50 ||
+		state.LatencySamples != 1 || state.ThroughputSamples != 1 || state.PerformanceUpdatedAt == nil || !state.PerformanceUpdatedAt.Equal(now) {
+		t.Fatalf("first performance sample = %+v", state)
+	}
+	applyPerformance(&state, domain.AttemptMetrics{TTFT: 200 * time.Millisecond, ThroughputTPS: 100, FirstByte: true}, now.Add(time.Second))
+	if got := *state.TTFTEWMA; got != 120*time.Millisecond {
+		t.Fatalf("TTFT EWMA = %v, want 120ms", got)
+	}
+	if got := *state.ThroughputEWMA; got != 60 {
+		t.Fatalf("throughput EWMA = %v, want 60", got)
+	}
+	if *state.LastTTFT != 200*time.Millisecond || *state.LastThroughputTPS != 100 || state.LatencySamples != 2 || state.ThroughputSamples != 2 {
+		t.Fatalf("second performance sample = %+v", state)
+	}
+}
+
+func TestInvalidPerformanceMetricsDoNotInventSamples(t *testing.T) {
+	state := domain.Runtime{}
+	applyPerformance(&state, domain.AttemptMetrics{TTFT: time.Second, ThroughputTPS: 20}, time.Now())
+	if state.TTFTEWMA != nil || state.ThroughputEWMA != nil || state.PerformanceUpdatedAt != nil {
+		t.Fatalf("missing first byte invented samples: %+v", state)
+	}
+	applyPerformance(&state, domain.AttemptMetrics{TTFT: time.Second, ThroughputTPS: 20, FirstByte: true}, time.Now())
+	applyPerformance(&state, domain.AttemptMetrics{TTFT: -time.Second, ThroughputTPS: -1, FirstByte: true}, time.Now())
+	if state.LatencySamples != 1 || state.ThroughputSamples != 1 || *state.LastTTFT != time.Second || *state.LastThroughputTPS != 20 {
+		t.Fatalf("invalid samples changed performance: %+v", state)
+	}
+}
+
 type fixture struct {
 	store    *store.Store
 	manager  *Manager
@@ -48,7 +107,7 @@ func createPolicy(t *testing.T, st *store.Store, name, upstreamID string) domain
 func newFixture(t *testing.T, threshold int) *fixture {
 	t.Helper()
 	st := testenv.Open(t)
-	if _, err := st.Pool().Exec(context.Background(), `TRUNCATE upstream_runtime, policy_cursors,
+	if _, err := st.Pool().Exec(context.Background(), `TRUNCATE upstream_usage_windows, upstream_runtime, policy_cursors,
 		downstreams, policy_upstreams, policies, upstreams CASCADE`); err != nil {
 		t.Fatalf("truncate policy runtime tables: %v", err)
 	}
@@ -298,6 +357,218 @@ func TestConcurrentManagersFailureAndUsageDoNotLoseUpdates(t *testing.T) {
 	state = f.state(t)
 	if state.ConsecutiveFailures != 0 || state.CoolingUntil != nil || state.Usage != want {
 		t.Fatalf("reset changed cumulative usage: %+v", state)
+	}
+}
+
+func TestPerformancePersistenceNullableListAndReset(t *testing.T) {
+	f := newFixture(t, 3)
+	ctx := context.Background()
+	views, err := f.manager.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if views[0].TTFTMS != nil || views[0].ThroughputTPS != nil || views[0].WindowUsage != nil {
+		t.Fatalf("empty performance/window should be null: %+v", views[0])
+	}
+	if err := f.manager.RecordSuccessWithMetrics(ctx, f.upstream.ID, domain.Usage{InputTokens: 4, OutputTokens: 8},
+		domain.AttemptMetrics{TTFT: 100 * time.Millisecond, ThroughputTPS: 40, FirstByte: true}); err != nil {
+		t.Fatal(err)
+	}
+	state := f.state(t)
+	if state.TTFTEWMA == nil || *state.TTFTEWMA != 100*time.Millisecond || state.LastTTFT == nil || *state.LastTTFT != 100*time.Millisecond ||
+		state.ThroughputEWMA == nil || *state.ThroughputEWMA != 40 || state.LastThroughputTPS == nil || *state.LastThroughputTPS != 40 ||
+		state.LatencySamples != 1 || state.ThroughputSamples != 1 || state.PerformanceUpdatedAt == nil {
+		t.Fatalf("persisted first sample = %+v", state)
+	}
+	if err := f.manager.RecordFinalWithMetrics(ctx, f.upstream.ID, domain.Usage{},
+		domain.AttemptMetrics{TTFT: 200 * time.Millisecond, ThroughputTPS: 80, FirstByte: true}); err != nil {
+		t.Fatal(err)
+	}
+	state = f.state(t)
+	if *state.TTFTEWMA != 120*time.Millisecond || *state.ThroughputEWMA != 48 || state.LatencySamples != 2 || state.ThroughputSamples != 2 {
+		t.Fatalf("persisted EWMA = %+v", state)
+	}
+	views, err = f.manager.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if views[0].TTFTMS == nil || *views[0].TTFTMS != 120 || views[0].ThroughputTPS == nil || *views[0].ThroughputTPS != 48 ||
+		views[0].WindowUsage == nil || views[0].WindowUsage.RequestCount != 2 {
+		t.Fatalf("runtime performance view = %+v", views[0])
+	}
+	if err := f.manager.ResetHealth(ctx, f.upstream.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state(t); got.TTFTEWMA == nil || *got.TTFTEWMA != 120*time.Millisecond || got.ThroughputEWMA == nil || *got.ThroughputEWMA != 48 ||
+		got.WindowUsage == nil || got.WindowUsage.RequestCount != 2 {
+		t.Fatalf("reset discarded performance/windows: %+v", got)
+	}
+}
+
+func TestUsageWindowsAndRequestCountSemantics(t *testing.T) {
+	f := newFixture(t, 100)
+	ctx := context.Background()
+	if err := f.manager.RecordFailure(ctx, f.upstream.ID, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	if err := f.store.Pool().QueryRow(ctx, `SELECT count(*) FROM upstream_usage_windows`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("transport failure created %d usage windows", rows)
+	}
+	// Response methods own request_count; a payload's RequestCount is ignored.
+	if err := f.manager.RecordSuccess(ctx, f.upstream.ID, domain.Usage{InputTokens: 10, OutputTokens: 5, CacheReadTokens: 2, RequestCount: 99}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.manager.RecordFailure(ctx, f.upstream.ID, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.manager.AddUsage(ctx, f.upstream.ID, domain.Usage{InputTokens: 1, OutputTokens: 2, CacheReadTokens: 3, RequestCount: 4}); err != nil {
+		t.Fatal(err)
+	}
+	windows, err := f.manager.CurrentUsageWindows(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := windows[f.upstream.ID].Minute; got == nil || *got != (domain.Usage{InputTokens: 11, OutputTokens: 7, CacheReadTokens: 5, RequestCount: 6}) {
+		t.Fatalf("initial minute window = %+v", got)
+	}
+	if got := windows[f.upstream.ID].Day; got == nil || *got != *windows[f.upstream.ID].Minute {
+		t.Fatalf("initial day window = %+v", got)
+	}
+
+	f.now = f.now.Add(time.Minute)
+	if err := f.manager.RecordFinal(ctx, f.upstream.ID, domain.Usage{OutputTokens: 1, RequestCount: 99}); err != nil {
+		t.Fatal(err)
+	}
+	windows, err = f.manager.CurrentUsageWindows(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := windows[f.upstream.ID].Minute; got == nil || *got != (domain.Usage{OutputTokens: 1, RequestCount: 1}) {
+		t.Fatalf("next minute window = %+v", got)
+	}
+	if got := windows[f.upstream.ID].Day; got == nil || *got != (domain.Usage{InputTokens: 11, OutputTokens: 8, CacheReadTokens: 5, RequestCount: 7}) {
+		t.Fatalf("aggregated UTC day window = %+v", got)
+	}
+	previousDay := f.now.UTC().Truncate(24 * time.Hour)
+	f.now = f.now.Add(24 * time.Hour)
+	if err := f.manager.RecordSuccess(ctx, f.upstream.ID, domain.Usage{}); err != nil {
+		t.Fatal(err)
+	}
+	windows, err = f.manager.CurrentUsageWindows(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := windows[f.upstream.ID].Day; got == nil || *got != (domain.Usage{RequestCount: 1}) {
+		t.Fatalf("next UTC day window = %+v", got)
+	}
+	var previous domain.Usage
+	if err := f.store.Pool().QueryRow(ctx, `SELECT input_tokens, output_tokens, cache_read_tokens, request_count
+		FROM upstream_usage_windows WHERE upstream_id = $1 AND window_kind = 'day' AND window_start = $2`,
+		f.upstream.ID, previousDay).Scan(&previous.InputTokens, &previous.OutputTokens, &previous.CacheReadTokens, &previous.RequestCount); err != nil {
+		t.Fatal(err)
+	}
+	if previous != (domain.Usage{InputTokens: 11, OutputTokens: 8, CacheReadTokens: 5, RequestCount: 7}) {
+		t.Fatalf("previous day was overwritten: %+v", previous)
+	}
+	if got := f.state(t).Usage.RequestCount; got != 8 {
+		t.Fatalf("cumulative request count = %d, want 8", got)
+	}
+}
+
+func TestOldCumulativeRowsDoNotInventWindows(t *testing.T) {
+	f := newFixture(t, 3)
+	if _, err := f.store.Pool().Exec(context.Background(), `INSERT INTO upstream_runtime
+		(upstream_id, input_tokens, output_tokens, cache_read_tokens, request_count, updated_at)
+		VALUES ($1, 100, 200, 300, 400, $2)`, f.upstream.ID, f.now); err != nil {
+		t.Fatal(err)
+	}
+	windows, err := f.manager.CurrentUsageWindows(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(windows) != 0 {
+		t.Fatalf("cumulative row invented current windows: %+v", windows)
+	}
+	state := f.state(t)
+	if state.WindowUsage != nil || state.Usage.RequestCount != 400 {
+		t.Fatalf("old cumulative state = %+v", state)
+	}
+}
+
+func TestConcurrentPerformanceUpdatesKeepEverySample(t *testing.T) {
+	f := newFixture(t, 3)
+	other := New(testenv.Open(t), 3, time.Minute)
+	other.Now = func() time.Time { return f.now }
+	ctx := context.Background()
+	const workers = 20
+	start := make(chan struct{})
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			manager := f.manager
+			if i%2 == 1 {
+				manager = other
+			}
+			err := manager.RecordSuccessWithMetrics(ctx, f.upstream.ID, domain.Usage{InputTokens: 1},
+				domain.AttemptMetrics{TTFT: 100 * time.Millisecond, ThroughputTPS: 25, FirstByte: true})
+			errs <- err
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("concurrent performance update: %v", err)
+		}
+	}
+	state := f.state(t)
+	if state.LatencySamples != workers || state.ThroughputSamples != workers || state.TTFTEWMA == nil || *state.TTFTEWMA != 100*time.Millisecond ||
+		state.ThroughputEWMA == nil || *state.ThroughputEWMA != 25 || state.Usage.RequestCount != workers || state.Usage.InputTokens != workers {
+		t.Fatalf("concurrent performance samples lost: %+v", state)
+	}
+	windows, err := f.manager.CurrentUsageWindows(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := windows[f.upstream.ID].Minute; got == nil || got.RequestCount != workers || got.InputTokens != workers {
+		t.Fatalf("concurrent window updates lost: %+v", got)
+	}
+}
+
+func TestStatesAndListProjectInflightWithoutRuntimeRecord(t *testing.T) {
+	f := newFixture(t, 3)
+	release := f.manager.BeginAttempt(f.upstream.ID)
+	states, err := f.manager.States(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := states[f.upstream.ID].Inflight; got != 1 {
+		t.Fatalf("states inflight = %d, want 1", got)
+	}
+	views, err := f.manager.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if views[0].Inflight != 1 || views[0].HasRecord || views[0].UpdatedAt != nil {
+		t.Fatalf("inflight-only view = %+v", views[0])
+	}
+	release()
+	release()
+	views, err = f.manager.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if views[0].Inflight != 0 {
+		t.Fatalf("released inflight view = %+v", views[0])
 	}
 }
 

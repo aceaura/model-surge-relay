@@ -1,0 +1,228 @@
+// Package selection implements deterministic, side-effect-free upstream selection.
+package selection
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Selection order names accepted by Select.
+const (
+	OrderFailover           = "failover"
+	OrderRoundRobin         = "round_robin"
+	OrderRandom             = "random"
+	OrderWeightedRandom     = "weighted_random"
+	OrderWeightedRoundRobin = "weighted_round_robin"
+	OrderLeastInflight      = "least_inflight"
+	OrderAdaptive           = "adaptive"
+	OrderQuotaAware         = "quota_aware"
+	OrderCostFirst          = "cost_first"
+	OrderSessionAffinity    = "session_affinity"
+	OrderRuleBased          = "rule_based"
+)
+
+// Routing contains upstream metadata and gateway-observed quota settings.
+type Routing struct {
+	Pricing      Pricing           `json:"pricing"`
+	Quota        Quota             `json:"quota"`
+	Region       string            `json:"region"`
+	Compliance   []string          `json:"compliance"`
+	Capabilities []string          `json:"capabilities"`
+	Tags         map[string]string `json:"tags"`
+}
+
+// Pricing uses integer micros in Currency per million tokens, except RequestMicros.
+type Pricing struct {
+	Currency                  string `json:"currency"`
+	InputMicrosPerMillion     uint64 `json:"input_micros_per_million"`
+	OutputMicrosPerMillion    uint64 `json:"output_micros_per_million"`
+	CacheReadMicrosPerMillion uint64 `json:"cache_read_micros_per_million"`
+	RequestMicros             uint64 `json:"request_micros"`
+}
+
+// Quota limits are local gateway observations. A zero limit means unlimited.
+type Quota struct {
+	RequestsPerMinute int64 `json:"requests_per_minute"`
+	TokensPerMinute   int64 `json:"tokens_per_minute"`
+	RequestsPerDay    int64 `json:"requests_per_day"`
+	TokensPerDay      int64 `json:"tokens_per_day"`
+}
+
+// AdaptiveConfig controls warm-up, exploration and output estimation.
+type AdaptiveConfig struct {
+	MinSamples          int64 `json:"min_samples"`
+	ExploreEvery        int64 `json:"explore_every"`
+	DefaultOutputTokens int64 `json:"default_output_tokens"`
+}
+
+// Normalize returns a copy with zero-valued settings replaced by their defaults.
+func (config AdaptiveConfig) Normalize() AdaptiveConfig {
+	if config.MinSamples == 0 {
+		config.MinSamples = 3
+	}
+	if config.ExploreEvery == 0 {
+		config.ExploreEvery = 16
+	}
+	if config.DefaultOutputTokens == 0 {
+		config.DefaultOutputTokens = 1024
+	}
+	return config
+}
+
+// Validate rejects values that cannot define a meaningful adaptive strategy.
+func (config AdaptiveConfig) Validate() error {
+	if config.MinSamples < 1 {
+		return fmt.Errorf("adaptive min_samples must be at least 1")
+	}
+	if config.ExploreEvery < 1 {
+		return fmt.Errorf("adaptive explore_every must be at least 1")
+	}
+	if config.DefaultOutputTokens < 1 {
+		return fmt.Errorf("adaptive default_output_tokens must be at least 1")
+	}
+	return nil
+}
+
+// AffinityConfig optionally derives a key when RequestFacts.SessionKey is empty.
+type AffinityConfig struct {
+	Headers   []string `json:"headers"`
+	BodyPaths []string `json:"body_paths"`
+	Fallback  string   `json:"fallback"`
+}
+
+// Normalize returns a copy with the default fallback applied.
+func (config AffinityConfig) Normalize() AffinityConfig {
+	config.Fallback = strings.TrimSpace(config.Fallback)
+	if config.Fallback == "" {
+		config.Fallback = OrderFailover
+	}
+	return config
+}
+
+// Validate rejects fallbacks that could recurse or are not supported.
+func (config AffinityConfig) Validate() error {
+	switch config.Normalize().Fallback {
+	case OrderFailover, OrderRoundRobin, OrderRandom, OrderWeightedRandom,
+		OrderWeightedRoundRobin, OrderLeastInflight, OrderAdaptive,
+		OrderQuotaAware, OrderCostFirst:
+		return nil
+	default:
+		return fmt.Errorf("affinity fallback %q is not supported", config.Fallback)
+	}
+}
+
+// CostConfig controls currency matching and default output estimation.
+type CostConfig struct {
+	Currency            string `json:"currency"`
+	DefaultOutputTokens int64  `json:"default_output_tokens"`
+}
+
+// Normalize returns a copy with defaults and canonical whitespace applied.
+func (config CostConfig) Normalize() CostConfig {
+	config.Currency = strings.TrimSpace(config.Currency)
+	if config.DefaultOutputTokens == 0 {
+		config.DefaultOutputTokens = 1024
+	}
+	return config
+}
+
+// Validate rejects a non-positive default output estimate.
+func (config CostConfig) Validate() error {
+	if config.DefaultOutputTokens < 1 {
+		return fmt.Errorf("cost default_output_tokens must be at least 1")
+	}
+	return nil
+}
+
+// RuleConfig controls first-match rules and unmatched behavior.
+type RuleConfig struct {
+	Rules         []Rule `json:"rules"`
+	Unmatched     string `json:"unmatched"`
+	FallbackOrder string `json:"fallback_order"`
+}
+
+// Rule matches all When conditions, then constrains candidates with Where.
+type Rule struct {
+	Name  string      `json:"name"`
+	When  []Condition `json:"when"`
+	Where RuleWhere   `json:"where"`
+}
+
+// Condition evaluates a fact extracted from the request.
+type Condition struct {
+	Source string `json:"source"`
+	Key    string `json:"key"`
+	Op     string `json:"op"`
+	Value  any    `json:"value"`
+	Values []any  `json:"values"`
+}
+
+// RuleWhere requires every specified metadata constraint to match.
+type RuleWhere struct {
+	Regions      []string          `json:"regions"`
+	Compliance   []string          `json:"compliance"`
+	Capabilities []string          `json:"capabilities"`
+	Tags         map[string]string `json:"tags"`
+}
+
+// Candidate is a detached value used by the selector. Weight <= 0 defaults to 1.
+type Candidate struct {
+	UpstreamID  string       `json:"upstream_id"`
+	Name        string       `json:"name"`
+	Position    int          `json:"position"`
+	Weight      int          `json:"weight"`
+	Inflight    int64        `json:"inflight"`
+	Routing     Routing      `json:"routing"`
+	Performance Performance  `json:"performance"`
+	Usage       UsageWindows `json:"usage"`
+}
+
+// Performance contains gateway-observed latency and throughput EWMA values.
+type Performance struct {
+	TTFTEWMA          float64 `json:"ttft_ewma"`
+	ThroughputEWMA    float64 `json:"throughput_ewma"`
+	LatencySamples    int64   `json:"latency_samples"`
+	ThroughputSamples int64   `json:"throughput_samples"`
+}
+
+// UsageWindows contains the current local minute and day counters.
+type UsageWindows struct {
+	MinuteRequests int64 `json:"minute_requests"`
+	MinuteTokens   int64 `json:"minute_tokens"`
+	DayRequests    int64 `json:"day_requests"`
+	DayTokens      int64 `json:"day_tokens"`
+}
+
+// RequestFacts is the complete, already-decoded input needed by every strategy.
+type RequestFacts struct {
+	Protocol     string            `json:"protocol"`
+	Stream       bool              `json:"stream"`
+	Headers      map[string]string `json:"headers"`
+	Body         map[string]any    `json:"body"`
+	Text         string            `json:"text"`
+	RawBytes     int64             `json:"raw_bytes"`
+	OutputTokens int64             `json:"output_tokens"`
+	SessionKey   string            `json:"session_key"`
+}
+
+// Options contains independent strategy configuration. Nil pointers use defaults.
+type Options struct {
+	Adaptive *AdaptiveConfig `json:"adaptive,omitempty"`
+	Affinity *AffinityConfig `json:"affinity,omitempty"`
+	Cost     *CostConfig     `json:"cost,omitempty"`
+	Rule     *RuleConfig     `json:"rule,omitempty"`
+}
+
+// Exclusion records why an upstream is absent from Candidates.
+type Exclusion struct {
+	UpstreamID string `json:"upstream_id"`
+	Reason     string `json:"reason"`
+}
+
+// Result always contains non-nil Candidates and Excluded slices.
+type Result struct {
+	Candidates      []Candidate `json:"candidates"`
+	Excluded        []Exclusion `json:"excluded"`
+	MatchedRule     string      `json:"matched_rule,omitempty"`
+	SessionKeyFound bool        `json:"session_key_found"`
+}
