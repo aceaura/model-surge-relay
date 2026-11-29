@@ -119,6 +119,8 @@ class _PolicyFormState extends State<PolicyForm> {
   bool get _weighted =>
       const {'weighted_random', 'weighted_round_robin'}.contains(_mode);
 
+  bool get _dragOrder => _mode == 'failover' || _mode == 'round_robin';
+
   String get _initialName =>
       widget.editing?.name ??
       (widget.copyFrom == null ? '' : '${widget.copyFrom!.name}-copy');
@@ -466,6 +468,16 @@ class _PolicyFormState extends State<PolicyForm> {
     _mutate(() {
       final binding = _bindings.removeAt(index);
       _bindings.insert(target, binding);
+    });
+  }
+
+  void _reorder(int oldIndex, int newIndex) {
+    if (newIndex == oldIndex || newIndex < 0 || newIndex >= _bindings.length) {
+      return;
+    }
+    _mutate(() {
+      final binding = _bindings.removeAt(oldIndex);
+      _bindings.insert(newIndex, binding);
     });
   }
 
@@ -964,7 +976,9 @@ class _PolicyFormState extends State<PolicyForm> {
         ),
         const SizedBox(height: 4),
         Text(
-          '使用上下按钮排序；成员启停只影响当前策略，不修改上游全局状态。',
+          _dragOrder
+              ? '拖动排序图标，或使用上下按钮；成员启停只影响当前策略。'
+              : '使用上下按钮排序；成员启停只影响当前策略，不修改上游全局状态。',
           style: TextStyle(fontSize: 12, color: context.tokens.faint),
         ),
         const SizedBox(height: 10),
@@ -983,10 +997,7 @@ class _PolicyFormState extends State<PolicyForm> {
             ),
           )
         else
-          for (var index = 0; index < _bindings.length; index++) ...[
-            if (index > 0) const SizedBox(height: 8),
-            _memberRow(index),
-          ],
+          _selectedMembers(),
         if (_upstreamsError != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
@@ -998,6 +1009,35 @@ class _PolicyFormState extends State<PolicyForm> {
       ],
     ),
   );
+
+  Widget _selectedMembers() {
+    if (!_dragOrder) {
+      return Column(
+        children: [
+          for (var index = 0; index < _bindings.length; index++) ...[
+            if (index > 0) const SizedBox(height: 8),
+            _memberRow(index),
+          ],
+        ],
+      );
+    }
+    return ReorderableListView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      buildDefaultDragHandles: false,
+      itemCount: _bindings.length,
+      onReorderItem: _reorder,
+      itemBuilder: (context, index) => KeyedSubtree(
+        key: Key('policy-member-reorder-${_bindings[index].upstreamId}'),
+        child: Padding(
+          padding: EdgeInsets.only(
+            bottom: index + 1 == _bindings.length ? 0 : 8,
+          ),
+          child: _memberRow(index, draggable: true),
+        ),
+      ),
+    );
+  }
 
   Widget _upstreamCatalog() {
     final visible = _visibleUpstreams;
@@ -1069,7 +1109,7 @@ class _PolicyFormState extends State<PolicyForm> {
     );
   }
 
-  Widget _memberRow(int index) {
+  Widget _memberRow(int index, {bool draggable = false}) {
     final binding = _bindings[index];
     final upstream = binding.upstream;
     final t = context.tokens;
@@ -1150,6 +1190,18 @@ class _PolicyFormState extends State<PolicyForm> {
                     ),
                   ),
           ),
+          if (draggable)
+            ReorderableDragStartListener(
+              key: Key('policy-member-drag-${binding.upstreamId}'),
+              index: index,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.grab,
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Icon(Icons.drag_indicator, size: 19, color: t.faint),
+                ),
+              ),
+            ),
           IconButton(
             key: Key('policy-member-up-${binding.upstreamId}'),
             tooltip: '上移 ${upstream.name}',

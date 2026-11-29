@@ -463,6 +463,54 @@ void main() {
     expect(find.text('Ordered pool'), findsOneWidget);
   });
 
+  testWidgets('故障转移和轮询可拖动成员并按新顺序保存', (tester) async {
+    final server = _Server(policies: const []);
+    await _pump(tester, server);
+    for (final entry in const {
+      'failover': '故障转移',
+      'round_robin': '轮询',
+    }.entries) {
+      await _openCreate(tester);
+      await _enter(
+        tester,
+        find.byKey(const Key('policy-name-field')),
+        'Drag ${entry.key}',
+      );
+      await _selectDropdown(
+        tester,
+        const Key('policy-mode-field'),
+        entry.value,
+      );
+      await _selectOption(tester, 'u1');
+      await _selectOption(tester, 'u2');
+      expect(find.byKey(const Key('policy-member-drag-u1')), findsOneWidget);
+      expect(find.byKey(const Key('policy-member-drag-u2')), findsOneWidget);
+
+      final handle = find.byKey(const Key('policy-member-drag-u1'));
+      await tester.ensureVisible(handle);
+      await tester.pumpAndSettle();
+      final gesture = await tester.startGesture(tester.getCenter(handle));
+      await tester.pump();
+      for (var step = 0; step < 5; step++) {
+        await gesture.moveBy(const Offset(0, 26));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await gesture.up();
+      await tester.pumpAndSettle();
+      await _save(tester);
+      expect(server.writeBody()['mode'], entry.key);
+      expect(server.writeBody()['upstreams'], [
+        {'upstream_id': 'u2', 'enabled': true, 'weight': 1},
+        {'upstream_id': 'u1', 'enabled': true, 'weight': 1},
+      ]);
+    }
+
+    await _openCreate(tester);
+    await _selectDropdown(tester, const Key('policy-mode-field'), '随机');
+    await _selectOption(tester, 'u1');
+    expect(find.byKey(const Key('policy-member-drag-u1')), findsNothing);
+  });
+
   testWidgets('唯一调度模式下拉完整展示十二种 mode 与中文标签', (tester) async {
     final server = _Server(policies: const []);
     await _pump(tester, server);
