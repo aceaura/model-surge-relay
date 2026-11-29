@@ -478,7 +478,7 @@ class DownstreamsPageState extends State<DownstreamsPage> {
                   ),
                   const SizedBox(height: 5),
                   Text(
-                    '分组 ${downstream.policyName} · ${downstream.upstreamCount} 个上游成员',
+                    '分组 ${downstream.policyName} · ${downstream.upstreamCount} 个上游模型',
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 12, color: t.dim),
                   ),

@@ -390,7 +390,7 @@ void main() {
     expect(find.text('自定义'), findsNothing);
     expect(find.text('自适应: 1'), findsOneWidget);
     expect(find.text('随机: 0'), findsNothing);
-    expect(find.text('上游成员 2 个 · 下游引用 2 个'), findsOneWidget);
+    expect(find.text('上游模型 2 个 · 下游引用 2 个'), findsOneWidget);
     expect(
       tester.getSize(find.byKey(const Key('policy-p1'))).height,
       lessThanOrEqualTo(80),
@@ -1107,7 +1107,7 @@ void main() {
       'Empty pool',
     );
     await _save(tester);
-    expect(find.text('启用分组至少需要一个上游成员'), findsOneWidget);
+    expect(find.text('启用分组至少需要一个上游模型'), findsOneWidget);
     expect(server.writes, isEmpty);
 
     await _selectOption(tester, 'u1');
@@ -1300,7 +1300,7 @@ void main() {
       {'upstream_id': 'u1', 'enabled': true, 'weight': 1},
       {'upstream_id': 'u2', 'enabled': false, 'weight': 1},
     ]);
-    expect(find.text('上游成员 2 个 · 下游引用 2 个'), findsOneWidget);
+    expect(find.text('上游模型 2 个 · 下游引用 2 个'), findsOneWidget);
 
     await tester.tap(find.byTooltip('删除分组'));
     await tester.pumpAndSettle();

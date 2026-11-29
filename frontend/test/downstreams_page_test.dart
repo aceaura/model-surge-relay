@@ -237,7 +237,7 @@ void main() {
     await _pump(tester, server);
 
     expect(find.textContaining('Primary pool'), findsWidgets);
-    expect(find.text('分组 Primary pool · 2 个上游成员'), findsOneWidget);
+    expect(find.text('分组 Primary pool · 2 个上游模型'), findsOneWidget);
     expect(find.text('组绑定'), findsNothing);
     await tester.tap(find.byKey(const Key('downstreams-create')));
     await tester.pumpAndSettle();
@@ -265,7 +265,7 @@ void main() {
 
     expect(find.text('Backup pool'), findsWidgets);
     expect(find.textContaining('模式 故障转移'), findsOneWidget);
-    expect(find.textContaining('3 个上游成员'), findsWidgets);
+    expect(find.textContaining('3 个上游模型'), findsWidgets);
     expect(find.textContaining('最多 4 次尝试'), findsOneWidget);
     await tester.tap(find.text('创建'));
     await tester.pumpAndSettle();

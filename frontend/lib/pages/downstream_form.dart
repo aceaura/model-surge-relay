@@ -147,7 +147,7 @@ class _DownstreamFormState extends State<DownstreamForm> {
   String get _policySubtitle {
     final policy = _selectedPolicy;
     if (policy == null) return '必选 · 每个公开模型只引用一个分组';
-    return '${policy.name} · ${policyModeLabel(policy.mode)} · ${policy.upstreamCount} 个上游成员';
+    return '${policy.name} · ${policyModeLabel(policy.mode)} · ${policy.upstreamCount} 个上游模型';
   }
 
   @override
@@ -304,7 +304,7 @@ class _DownstreamFormState extends State<DownstreamForm> {
     }
     final details = [
       '模式 ${policyModeLabel(policy.mode)}',
-      '${policy.upstreamCount} 个上游成员',
+      '${policy.upstreamCount} 个上游模型',
       policy.enabled ? '分组已启用' : '分组已禁用',
       if (policy.config == null || policy.config!.maxAttempts == 0)
         '全部有效候选'

@@ -389,7 +389,7 @@ class PoliciesPageState extends State<PoliciesPage> {
           ),
         Expanded(
           child: policies.isEmpty
-              ? _empty('还没有分组，点击右上角新建并选择上游成员。')
+              ? _empty('还没有分组，点击右上角新建并选择上游模型。')
               : visible.isEmpty
               ? _empty('没有符合当前搜索与过滤条件的分组。')
               : ListView.separated(
@@ -463,7 +463,7 @@ class PoliciesPageState extends State<PoliciesPage> {
                       ),
                       const SizedBox(width: 10),
                       Text(
-                        '上游成员 ${policy.upstreamCount} 个 · 下游引用 ${policy.downstreamCount} 个',
+                        '上游模型 ${policy.upstreamCount} 个 · 下游引用 ${policy.downstreamCount} 个',
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 11.5, color: t.faint),
                       ),

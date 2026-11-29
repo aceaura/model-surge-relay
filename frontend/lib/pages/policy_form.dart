@@ -336,7 +336,7 @@ class _PolicyFormState extends State<PolicyForm> {
   Future<void> _submit() async {
     if (_busy || !(_formKey.currentState?.validate() ?? false)) return;
     final upstreamsError = _enabled && _bindings.isEmpty
-        ? '启用分组至少需要一个上游成员'
+        ? '启用分组至少需要一个上游模型'
         : null;
     final attempts = int.parse(_maxAttempts.text.trim());
     final retryError = attempts != 1 && _retryOn.isEmpty
@@ -895,7 +895,7 @@ class _PolicyFormState extends State<PolicyForm> {
   Widget _memberMetadataSummary() {
     if (_bindings.isEmpty) {
       return Text(
-        '尚未选择上游成员；保存启用分组前请先选择成员。',
+        '尚未选择上游模型；保存启用分组前请先选择成员。',
         style: TextStyle(fontSize: 12, color: context.tokens.faint),
       );
     }
@@ -962,7 +962,7 @@ class _PolicyFormState extends State<PolicyForm> {
   Widget _upstreamsSection() => CollapsibleSection(
     key: const Key('policy-upstreams-section'),
     icon: Icons.dns_outlined,
-    title: '上游成员',
+    title: '上游模型',
     subtitle: '${_bindings.length} 个已选成员 · 只管理上游目录与数量',
     initiallyExpanded: true,
     child: Column(
