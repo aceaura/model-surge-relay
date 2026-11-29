@@ -418,6 +418,7 @@ void main() {
 
     expect(find.byType(FormPage), findsOneWidget);
     expect(find.byType(CollapsibleSection), findsNWidgets(3));
+    expect(find.text('拖拽顺序'), findsOneWidget);
     expect(find.text('启用分组'), findsNothing);
     await _enter(
       tester,
@@ -561,6 +562,14 @@ void main() {
       final handle = find.byKey(const Key('policy-member-drag-u1'));
       await tester.ensureVisible(handle);
       await tester.pumpAndSettle();
+      final barRect = tester.getRect(handle);
+      expect(barRect.width, greaterThan(300));
+      expect(
+        tester
+            .getRect(find.byKey(const Key('policy-member-drag-icon-u1')))
+            .left,
+        lessThan(barRect.left + 40),
+      );
       final gesture = await tester.startGesture(tester.getCenter(handle));
       await tester.pump();
       for (var step = 0; step < 5; step++) {

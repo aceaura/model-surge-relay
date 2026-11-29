@@ -697,7 +697,7 @@ class _PolicyFormState extends State<PolicyForm> {
 
   Widget _memberOrderSection() => FormSection(
     key: const Key('policy-member-order-section'),
-    title: '成员顺序',
+    title: '拖拽顺序',
     desc: _dragOrder
         ? '${_bindings.length} 个已选成员 · 拖动排序图标，或使用上下按钮'
         : '${_bindings.length} 个已选成员 · 使用上下按钮调整顺序',
@@ -1181,7 +1181,7 @@ class _PolicyFormState extends State<PolicyForm> {
     final binding = _bindings[index];
     final upstream = binding.upstream;
     final t = context.tokens;
-    return Container(
+    final row = Container(
       key: Key('policy-member-${binding.upstreamId}'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
@@ -1191,6 +1191,16 @@ class _PolicyFormState extends State<PolicyForm> {
       ),
       child: Row(
         children: [
+          if (draggable)
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: Icon(
+                Icons.drag_indicator,
+                key: Key('policy-member-drag-icon-${binding.upstreamId}'),
+                size: 19,
+                color: t.faint,
+              ),
+            ),
           SizedBox(
             width: 26,
             child: Text(
@@ -1258,18 +1268,6 @@ class _PolicyFormState extends State<PolicyForm> {
                     ),
                   ),
           ),
-          if (draggable)
-            ReorderableDragStartListener(
-              key: Key('policy-member-drag-${binding.upstreamId}'),
-              index: index,
-              child: MouseRegion(
-                cursor: SystemMouseCursors.grab,
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Icon(Icons.drag_indicator, size: 19, color: t.faint),
-                ),
-              ),
-            ),
           IconButton(
             key: Key('policy-member-up-${binding.upstreamId}'),
             tooltip: '上移 ${upstream.name}',
@@ -1300,6 +1298,12 @@ class _PolicyFormState extends State<PolicyForm> {
           ),
         ],
       ),
+    );
+    if (!draggable) return row;
+    return ReorderableDragStartListener(
+      key: Key('policy-member-drag-${binding.upstreamId}'),
+      index: index,
+      child: MouseRegion(cursor: SystemMouseCursors.grab, child: row),
     );
   }
 }
