@@ -637,9 +637,13 @@ class _PolicyFormState extends State<PolicyForm> {
           hint: '默认全选；0 或多次尝试至少选择一项，单次尝试可以为空。未命中的响应按原生状态与 body 返回',
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final width = constraints.maxWidth >= 520
-                  ? (constraints.maxWidth - 12) / 2
-                  : constraints.maxWidth;
+              final columns = constraints.maxWidth >= 520
+                  ? 3
+                  : constraints.maxWidth >= 320
+                  ? 2
+                  : 1;
+              final width =
+                  (constraints.maxWidth - 12 * (columns - 1)) / columns;
               return Wrap(
                 spacing: 12,
                 children: [
@@ -651,10 +655,10 @@ class _PolicyFormState extends State<PolicyForm> {
                         value: _retryOn.contains(condition),
                         enabled: !_busy,
                         dense: true,
+                        visualDensity: const VisualDensity(vertical: -2),
                         contentPadding: EdgeInsets.zero,
                         controlAffinity: ListTileControlAffinity.leading,
                         title: Text(retryConditionLabel(condition)),
-                        subtitle: Text(condition),
                         onChanged: (selected) {
                           _mutate(() {
                             if (selected ?? false) {

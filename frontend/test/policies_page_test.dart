@@ -1123,6 +1123,20 @@ void main() {
         isTrue,
       );
     }
+    for (final condition in retryConditions) {
+      expect(find.text(condition), findsNothing);
+    }
+    final firstRetry = tester.getCenter(
+      find.byKey(const Key('policy-retry-transport')),
+    );
+    final secondRetry = tester.getCenter(
+      find.byKey(const Key('policy-retry-status_401')),
+    );
+    final thirdRetry = tester.getCenter(
+      find.byKey(const Key('policy-retry-status_403')),
+    );
+    expect(firstRetry.dy, closeTo(secondRetry.dy, 0.1));
+    expect(secondRetry.dy, closeTo(thirdRetry.dy, 0.1));
 
     await _enter(tester, attemptsField, '-1');
     await _save(tester);
