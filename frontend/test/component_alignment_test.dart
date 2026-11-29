@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:msr_admin/theme.dart';
 import 'package:msr_admin/ui/collapsible_section.dart';
 import 'package:msr_admin/ui/page_entrance.dart';
+import 'package:msr_admin/ui/page_header.dart';
 import 'package:msr_admin/ui/styled_dropdown.dart';
 import 'package:msr_admin/ui/summary_band.dart';
 import 'package:msr_admin/ui/top_toast.dart';
@@ -58,6 +59,21 @@ void main() {
     await tester.tap(find.text('blue'));
     await tester.pump();
     expect(queries.last, 'prod 启用');
+  });
+
+  testWidgets('PageHeader 复用 Upstream 的 crumb 路径与数量样式', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: const Scaffold(
+          body: PageHeader(title: '上游', count: 2, crumb: '管理', trailing: []),
+        ),
+      ),
+    );
+    expect(find.text('管理'), findsOneWidget);
+    expect(find.text('上游'), findsOneWidget);
+    expect(find.text('2 个'), findsOneWidget);
+    expect(find.byIcon(Icons.chevron_right), findsOneWidget);
   });
 
   testWidgets('StyledDropdown 禁用且 FormField 跟随外部值', (tester) async {

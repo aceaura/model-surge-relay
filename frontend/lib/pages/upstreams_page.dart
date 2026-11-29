@@ -272,6 +272,7 @@ class UpstreamsPageState extends State<UpstreamsPage> {
       children: [
         PageHeader(
           title: '上游',
+          crumb: '管理',
           count: upstreams.length,
           trailing: [
             FilledButton.icon(

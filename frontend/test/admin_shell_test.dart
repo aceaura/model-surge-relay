@@ -30,7 +30,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('ModelSurge Relay'), findsOneWidget);
-    expect(find.text('管理'), findsOneWidget);
+    expect(find.text('管理'), findsWidgets);
     expect(find.text('系统'), findsOneWidget);
     expect(find.text('上游'), findsWidgets);
     expect(find.text('策略'), findsOneWidget);

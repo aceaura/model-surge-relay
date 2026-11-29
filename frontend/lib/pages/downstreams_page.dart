@@ -288,6 +288,7 @@ class DownstreamsPageState extends State<DownstreamsPage> {
       children: [
         PageHeader(
           title: '下游',
+          crumb: '管理',
           count: downstreams.length,
           trailing: [
             FilledButton.icon(
