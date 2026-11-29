@@ -477,6 +477,10 @@ void main() {
       ),
     );
     expect(dropdown.options, selectionOrders);
+    expect(dropdown.tooltipOf, isNotNull);
+    for (final order in selectionOrders) {
+      expect(dropdown.tooltipOf!(order), policyModeDescription(order));
+    }
     await _tap(tester, find.byKey(const Key('policy-mode-field')));
     for (final order in selectionOrders) {
       expect(find.text(policyModeLabel(order)), findsWidgets);
@@ -534,10 +538,7 @@ void main() {
       ),
     );
     expect(dropdown.value, 'sticky_failover');
-    expect(
-      find.text('失败切换；上游完整成功后保持为后续首选，恢复后不自动回切'),
-      findsOneWidget,
-    );
+    expect(find.text('失败切换；上游完整成功后保持为后续首选，恢复后不自动回切'), findsOneWidget);
     expect(
       tester
           .widget<TextFormField>(
@@ -576,13 +577,13 @@ void main() {
     final server = _Server(policies: const []);
     await _pump(tester, server);
     await _openCreate(tester);
-    await _enter(tester, find.byKey(const Key('policy-name-field')), 'Weighted');
-    await _selectOption(tester, 'u1');
-    await _selectDropdown(
+    await _enter(
       tester,
-      const Key('policy-mode-field'),
-      '加权随机',
+      find.byKey(const Key('policy-name-field')),
+      'Weighted',
     );
+    await _selectOption(tester, 'u1');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '加权随机');
     final weight = find.byKey(const Key('policy-member-weight-u1'));
     expect(weight, findsOneWidget);
     await _enter(tester, weight, '0');
@@ -590,11 +591,7 @@ void main() {
     expect(find.text('权重必须是 1 至 10000 的整数'), findsOneWidget);
     expect(server.writes, isEmpty);
     await _enter(tester, weight, '250');
-    await _selectDropdown(
-      tester,
-      const Key('policy-mode-field'),
-      '加权轮询',
-    );
+    await _selectDropdown(tester, const Key('policy-mode-field'), '加权轮询');
     expect(weight, findsOneWidget);
     await _selectDropdown(tester, const Key('policy-mode-field'), '轮询');
     expect(weight, findsNothing);
@@ -610,7 +607,11 @@ void main() {
     final server = _Server(policies: const []);
     await _pump(tester, server);
     await _openCreate(tester);
-    await _enter(tester, find.byKey(const Key('policy-name-field')), 'Advanced');
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-name-field')),
+      'Advanced',
+    );
     await _selectOption(tester, 'u1');
     const advanced = <String, String>{
       '自适应': 'adaptive',
@@ -619,11 +620,7 @@ void main() {
       '规则路由': 'rule',
     };
     for (final entry in advanced.entries) {
-      await _selectDropdown(
-        tester,
-        const Key('policy-mode-field'),
-        entry.key,
-      );
+      await _selectDropdown(tester, const Key('policy-mode-field'), entry.key);
       for (final name in advanced.values) {
         expect(
           find.byKey(Key('policy-$name-field')),
@@ -660,37 +657,37 @@ void main() {
     await _selectDropdown(tester, const Key('policy-mode-field'), '规则路由');
     const ruleJson =
         '{"rules":[{"name":"cn","when":[{"source":"header","key":"x-region","op":"eq","value":"cn"}],"where":{"regions":["cn"],"compliance":[],"capabilities":["tools"],"tags":{}}}],"unmatched":"all","fallback_order":"failover"}';
-    await _enter(
-      tester,
-      _jsonInput(const Key('policy-rule-field')),
-      ruleJson,
-    );
+    await _enter(tester, _jsonInput(const Key('policy-rule-field')), ruleJson);
     await _selectDropdown(tester, const Key('policy-mode-field'), '自适应');
     expect(
-      tester.widget<TextField>(
-        _jsonInput(const Key('policy-adaptive-field')),
-      ).controller!.text,
+      tester
+          .widget<TextField>(_jsonInput(const Key('policy-adaptive-field')))
+          .controller!
+          .text,
       '{"min_samples":5}',
     );
     await _selectDropdown(tester, const Key('policy-mode-field'), '成本优先');
     expect(
-      tester.widget<TextField>(
-        _jsonInput(const Key('policy-cost-field')),
-      ).controller!.text,
+      tester
+          .widget<TextField>(_jsonInput(const Key('policy-cost-field')))
+          .controller!
+          .text,
       '{"currency":"USD","default_output_tokens":512}',
     );
     await _selectDropdown(tester, const Key('policy-mode-field'), '会话亲和');
     expect(
-      tester.widget<TextField>(
-        _jsonInput(const Key('policy-affinity-field')),
-      ).controller!.text,
+      tester
+          .widget<TextField>(_jsonInput(const Key('policy-affinity-field')))
+          .controller!
+          .text,
       '{"headers":["x-session"]}',
     );
     await _selectDropdown(tester, const Key('policy-mode-field'), '规则路由');
     expect(
-      tester.widget<TextField>(
-        _jsonInput(const Key('policy-rule-field')),
-      ).controller!.text,
+      tester
+          .widget<TextField>(_jsonInput(const Key('policy-rule-field')))
+          .controller!
+          .text,
       ruleJson,
     );
 
@@ -703,9 +700,10 @@ void main() {
     expect(find.textContaining('write rejected'), findsWidgets);
     await _selectDropdown(tester, const Key('policy-mode-field'), '规则路由');
     expect(
-      tester.widget<TextField>(
-        _jsonInput(const Key('policy-rule-field')),
-      ).controller!.text,
+      tester
+          .widget<TextField>(_jsonInput(const Key('policy-rule-field')))
+          .controller!
+          .text,
       ruleJson,
     );
     await _selectDropdown(tester, const Key('policy-mode-field'), '粘性故障转移');
@@ -740,9 +738,7 @@ void main() {
     await _pump(tester, server);
     await tester.tap(find.byTooltip('编辑策略'));
     await tester.pumpAndSettle();
-    final adaptiveInput = _jsonInput(
-      const Key('policy-adaptive-field'),
-    );
+    final adaptiveInput = _jsonInput(const Key('policy-adaptive-field'));
     expect(
       tester.widget<TextField>(adaptiveInput).controller!.text,
       contains('"min_samples": 5'),
@@ -768,18 +764,17 @@ void main() {
       tester.widget<TextField>(adaptiveInput).controller!.text,
       contains('"min_samples": 9'),
     );
-    await _selectDropdown(
-      tester,
-      const Key('policy-mode-field'),
-      '加权随机',
-    );
+    await _selectDropdown(tester, const Key('policy-mode-field'), '加权随机');
     expect(
-      tester.widget<TextField>(
-        find.descendant(
-          of: find.byKey(const Key('policy-member-weight-u1')),
-          matching: find.byType(TextField),
-        ),
-      ).controller!.text,
+      tester
+          .widget<TextField>(
+            find.descendant(
+              of: find.byKey(const Key('policy-member-weight-u1')),
+              matching: find.byType(TextField),
+            ),
+          )
+          .controller!
+          .text,
       '7',
     );
   });
@@ -1182,16 +1177,10 @@ void main() {
     );
     await _selectOption(tester, 'u1');
     await _selectOption(tester, 'u2');
-    await _selectDropdown(
-      tester,
-      const Key('policy-mode-field'),
-      '加权随机',
-    );
+    await _selectDropdown(tester, const Key('policy-mode-field'), '加权随机');
     expect(find.byKey(const Key('policy-member-weight-u1')), findsOneWidget);
     await _selectDropdown(tester, const Key('policy-mode-field'), '自适应');
-    await tester.ensureVisible(
-      find.byKey(const Key('policy-adaptive-field')),
-    );
+    await tester.ensureVisible(find.byKey(const Key('policy-adaptive-field')));
     await _selectDropdown(tester, const Key('policy-mode-field'), '粘性故障转移');
     expect(find.byKey(const Key('policy-adaptive-field')), findsNothing);
     await _tap(tester, find.byKey(const Key('policy-member-up-u2')));

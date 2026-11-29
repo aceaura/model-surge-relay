@@ -100,10 +100,8 @@ class _PolicyFormState extends State<PolicyForm> {
   bool _dirty = false;
   bool _busy = false;
 
-  bool get _weighted => const {
-    'weighted_random',
-    'weighted_round_robin',
-  }.contains(_mode);
+  bool get _weighted =>
+      const {'weighted_random', 'weighted_round_robin'}.contains(_mode);
 
   String? get _advancedName => switch (_mode) {
     'adaptive' => 'adaptive',
@@ -508,6 +506,7 @@ class _PolicyFormState extends State<PolicyForm> {
               value: _mode,
               options: selectionOrders,
               labelOf: policyModeLabel,
+              tooltipOf: policyModeDescription,
               enabled: !_busy,
               decoration: const InputDecoration(border: OutlineInputBorder()),
               onChanged: (value) {
@@ -584,7 +583,8 @@ class _PolicyFormState extends State<PolicyForm> {
             name: 'adaptive',
             controller: _adaptive,
             label: 'adaptive JSON（可选）',
-            helper: '缺省值：min_samples=3、explore_every=16、default_output_tokens=1024',
+            helper:
+                '缺省值：min_samples=3、explore_every=16、default_output_tokens=1024',
           ),
         ],
         if (_mode == 'session_affinity') ...[
@@ -611,7 +611,8 @@ class _PolicyFormState extends State<PolicyForm> {
             name: 'rule',
             controller: _rule,
             label: 'rule JSON（可选）',
-            helper: '配置 rules、unmatched（reject/all）与 fallback_order；规则条件与过滤条件保持后端 JSON 结构',
+            helper:
+                '配置 rules、unmatched（reject/all）与 fallback_order；规则条件与过滤条件保持后端 JSON 结构',
           ),
         ],
       ],

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -13,6 +14,7 @@ class StyledDropdown extends StatefulWidget {
     required this.onChanged,
     this.decoration,
     this.labelOf,
+    this.tooltipOf,
     this.showValue = true,
     this.dropUp = false,
     this.enabled = true,
@@ -24,6 +26,7 @@ class StyledDropdown extends StatefulWidget {
   final ValueChanged<String?> onChanged;
   final InputDecoration? decoration;
   final String Function(String)? labelOf;
+  final String? Function(String)? tooltipOf;
   final bool showValue;
   final bool dropUp;
   final bool enabled;
@@ -37,6 +40,8 @@ class _StyledDropdownState extends State<StyledDropdown> {
   final LayerLink _link = LayerLink();
   final GlobalKey _triggerKey = GlobalKey();
   OverlayEntry? _entry;
+  OverlayEntry? _tooltipEntry;
+  Timer? _tooltipTimer;
 
   String _label(String option) => widget.labelOf?.call(option) ?? option;
   bool get _open => _entry != null;
@@ -46,6 +51,7 @@ class _StyledDropdownState extends State<StyledDropdown> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.value != widget.value ||
         oldWidget.options != widget.options) {
+      _hideTooltip();
       _entry?.markNeedsBuild();
     }
     if (oldWidget.enabled && !widget.enabled && _open) _close();
@@ -174,53 +180,116 @@ class _StyledDropdownState extends State<StyledDropdown> {
 
   Widget _item(AppTokens t, String option) {
     final selected = option == widget.value;
+    final tooltip = widget.tooltipOf?.call(option);
+    final item = InkResponse(
+      borderRadius: BorderRadius.circular(8),
+      highlightShape: BoxShape.rectangle,
+      hoverColor: t.primarySoft,
+      splashColor: Colors.transparent,
+      highlightColor: Colors.transparent,
+      onTap: () {
+        _close();
+        widget.onChanged(option);
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: selected
+            ? BoxDecoration(
+                color: t.primarySoft,
+                borderRadius: BorderRadius.circular(8),
+              )
+            : null,
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                _label(option),
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: selected ? t.primaryInk : t.ink,
+                  fontWeight: selected ? FontWeight.w600 : null,
+                  fontFamily: AppConst.fontFamily,
+                  fontFamilyFallback: AppConst.fontFallback,
+                ),
+              ),
+            ),
+            if (selected) Icon(Icons.check, size: 15, color: t.primary),
+          ],
+        ),
+      ),
+    );
     return SizedBox(
       height: 38,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 2),
-        child: InkResponse(
-          borderRadius: BorderRadius.circular(8),
-          highlightShape: BoxShape.rectangle,
-          hoverColor: t.primarySoft,
-          splashColor: Colors.transparent,
-          highlightColor: Colors.transparent,
-          onTap: () {
-            _close();
-            widget.onChanged(option);
-          },
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: selected
-                ? BoxDecoration(
-                    color: t.primarySoft,
-                    borderRadius: BorderRadius.circular(8),
-                  )
-                : null,
-            child: Row(
-              children: [
-                Expanded(
+        child: tooltip == null || tooltip.isEmpty
+            ? item
+            : Builder(
+                builder: (itemContext) => MouseRegion(
+                  onEnter: (_) => _scheduleTooltip(itemContext, option),
+                  onExit: (_) => _hideTooltip(),
+                  child: item,
+                ),
+              ),
+      ),
+    );
+  }
+
+  void _scheduleTooltip(BuildContext itemContext, String option) {
+    _hideTooltip();
+    _tooltipTimer = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted || !_open || !itemContext.mounted) return;
+      final renderObject = itemContext.findRenderObject();
+      if (renderObject is! RenderBox || !renderObject.attached) return;
+      final message = widget.tooltipOf?.call(option);
+      if (message == null || message.isEmpty) return;
+      final anchor =
+          renderObject.localToGlobal(Offset.zero) & renderObject.size;
+      final t = context.tokens;
+      _tooltipEntry = OverlayEntry(
+        builder: (_) => Positioned.fill(
+          child: IgnorePointer(
+            child: CustomSingleChildLayout(
+              delegate: _DropdownTooltipLayoutDelegate(anchor),
+              child: Material(
+                color: t.ink,
+                borderRadius: BorderRadius.circular(8),
+                elevation: 6,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
                   child: Text(
-                    _label(option),
-                    overflow: TextOverflow.ellipsis,
+                    message,
                     style: TextStyle(
-                      fontSize: 13,
-                      color: selected ? t.primaryInk : t.ink,
-                      fontWeight: selected ? FontWeight.w600 : null,
+                      fontSize: 12.5,
+                      height: 1.45,
+                      color: t.surface,
                       fontFamily: AppConst.fontFamily,
                       fontFamilyFallback: AppConst.fontFallback,
                     ),
                   ),
                 ),
-                if (selected) Icon(Icons.check, size: 15, color: t.primary),
-              ],
+              ),
             ),
           ),
         ),
-      ),
-    );
+      );
+      Overlay.of(context).insert(_tooltipEntry!);
+    });
+  }
+
+  void _hideTooltip() {
+    _tooltipTimer?.cancel();
+    _tooltipTimer = null;
+    _tooltipEntry?.remove();
+    _tooltipEntry = null;
   }
 
   void _close() {
+    _hideTooltip();
     if (_entry == null) return;
     _entry!.remove();
     _entry = null;
@@ -229,6 +298,7 @@ class _StyledDropdownState extends State<StyledDropdown> {
 
   @override
   void dispose() {
+    _hideTooltip();
     _entry?.remove();
     _entry = null;
     super.dispose();
@@ -292,6 +362,38 @@ class _StyledDropdownState extends State<StyledDropdown> {
   }
 }
 
+class _DropdownTooltipLayoutDelegate extends SingleChildLayoutDelegate {
+  const _DropdownTooltipLayoutDelegate(this.anchor);
+
+  final Rect anchor;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      BoxConstraints(
+        maxWidth: math.min(320.0, math.max(0.0, constraints.maxWidth - 16)),
+        maxHeight: math.max(0.0, constraints.maxHeight - 16),
+      );
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    const margin = 8.0;
+    final maxLeft = math.max(margin, size.width - childSize.width - margin);
+    final maxTop = math.max(margin, size.height - childSize.height - margin);
+    var left = anchor.right + margin;
+    if (left + childSize.width > size.width - margin) {
+      left = anchor.left - childSize.width - margin;
+    }
+    return Offset(
+      left.clamp(margin, maxLeft),
+      anchor.top.clamp(margin, maxTop),
+    );
+  }
+
+  @override
+  bool shouldRelayout(_DropdownTooltipLayoutDelegate oldDelegate) =>
+      anchor != oldDelegate.anchor;
+}
+
 class StyledDropdownFormField extends FormField<String> {
   StyledDropdownFormField({
     super.key,
@@ -300,6 +402,7 @@ class StyledDropdownFormField extends FormField<String> {
     required ValueChanged<String?> onChanged,
     InputDecoration decoration = const InputDecoration(),
     String Function(String)? labelOf,
+    String? Function(String)? tooltipOf,
     bool enabled = true,
     super.validator,
   }) : super(
@@ -308,6 +411,7 @@ class StyledDropdownFormField extends FormField<String> {
            value: field.value,
            options: options,
            labelOf: labelOf,
+           tooltipOf: tooltipOf,
            showValue: field.value != null,
            enabled: enabled,
            decoration: decoration.copyWith(

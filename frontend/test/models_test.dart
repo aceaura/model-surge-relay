@@ -4,6 +4,13 @@ import 'package:msr_admin/models.dart';
 import 'test_support.dart';
 
 void main() {
+  test('十二种调度模式均有不同的悬停原理说明', () {
+    final descriptions = selectionOrders.map(policyModeDescription).toList();
+    expect(descriptions, everyElement(isNotEmpty));
+    expect(descriptions.toSet(), hasLength(selectionOrders.length));
+    expect(policyModeDescription('unknown'), isEmpty);
+  });
+
   test('Policy 与 Downstream 解析策略摘要和单策略引用', () {
     final policy = Policy.fromJson(
       policyJson(upstreamCount: 2, downstreamCount: 3),
@@ -79,12 +86,13 @@ void main() {
 
     final malformed = Upstream.fromJson({
       ...upstreamJson(id: 'u1'),
-      'efforts': [null, {'name': 'low', 'value': 'high'}],
+      'efforts': [
+        null,
+        {'name': 'low', 'value': 'high'},
+      ],
       'effort_budgets': {'low': 1024.0, 'bad': '4096'},
     });
-    expect(malformed.efforts, [
-      const EffortEntry(name: 'low', value: 'high'),
-    ]);
+    expect(malformed.efforts, [const EffortEntry(name: 'low', value: 'high')]);
     expect(malformed.effortBudgets, {'low': 1024});
   });
 
@@ -156,21 +164,16 @@ void main() {
   test('Logo 支持缺省、默认、内置与自定义 JSON，草稿拷贝保留标识', () {
     expect(Upstream.fromJson(upstreamJson(id: 'u1')).logo.kind, 'default');
     expect(Logo.fromJson(const {}).toWriteJson(), {'kind': 'default'});
-    expect(
-      Logo.fromJson(const {'kind': 'unknown'}).toWriteJson(),
-      {'kind': 'default'},
-    );
+    expect(Logo.fromJson(const {'kind': 'unknown'}).toWriteJson(), {
+      'kind': 'default',
+    });
 
     const builtin = Logo(kind: 'builtin', vendor: 'openai');
     expect(Logo.fromJson(builtin.toWriteJson()), builtin);
     expect(builtin.toWriteJson(), {'kind': 'builtin', 'vendor': 'openai'});
     expect(builtin.copyWith(vendor: 'gemini').vendor, 'gemini');
 
-    const custom = Logo(
-      kind: 'custom',
-      data: 'aGVsbG8=',
-      mime: 'image/png',
-    );
+    const custom = Logo(kind: 'custom', data: 'aGVsbG8=', mime: 'image/png');
     final upstream = Upstream.fromJson({
       ...upstreamJson(id: 'u1'),
       'logo': custom.toWriteJson(),
@@ -257,7 +260,10 @@ void main() {
     expect(draft.toWriteJson()['config'], config.toWriteJson('round_robin'));
     expect(draft.toWriteJson().containsKey('custom'), isFalse);
     expect(
-      const PolicyDraft(name: 'default', mode: 'failover').toWriteJson()['config'],
+      const PolicyDraft(
+        name: 'default',
+        mode: 'failover',
+      ).toWriteJson()['config'],
       {'max_attempts': 0, 'retry_on': retryConditions},
     );
     expect(
@@ -297,10 +303,7 @@ void main() {
     ]);
     expect((write['upstreams'] as List).first.containsKey('position'), isFalse);
     expect(write.containsKey('custom'), isFalse);
-    expect(write['config'], {
-      'max_attempts': 0,
-      'retry_on': retryConditions,
-    });
+    expect(write['config'], {'max_attempts': 0, 'retry_on': retryConditions});
   });
 
   test('Selection 解析 dry-run 策略元数据、候选顺序与排除原因', () {
@@ -384,7 +387,10 @@ void main() {
     });
     expect(legacy.activeUpstreamId, isEmpty);
     expect(legacy.candidates.single.active, isFalse);
-    expect(Selection.fromJson(const {'active_upstream_id': null}).activeUpstreamId, isEmpty);
+    expect(
+      Selection.fromJson(const {'active_upstream_id': null}).activeUpstreamId,
+      isEmpty,
+    );
     expect(Candidate.fromJson(const {'active': null}).active, isFalse);
   });
 
@@ -469,10 +475,10 @@ void main() {
       'fallback': 'failover',
     });
     expect(affinityWrite.containsKey('adaptive'), isFalse);
-    expect(
-      config.toWriteJson('cost_first')['cost'],
-      {'currency': 'USD', 'default_output_tokens': 512},
-    );
+    expect(config.toWriteJson('cost_first')['cost'], {
+      'currency': 'USD',
+      'default_output_tokens': 512,
+    });
     final ruleWrite = config.toWriteJson('rule_based');
     expect(ruleWrite['rule'], config.rule!.toJson());
     expect(ruleWrite.containsKey('adaptive'), isFalse);
@@ -514,8 +520,10 @@ void main() {
     expect(copied.routing.region, 'cn-east-1');
     expect(copied.routing.compliance, ['gdpr']);
     expect(copied.routing.capabilities, ['tools', 'vision']);
-    expect(copied.copyWith(apiKey: 'secret').toWriteJson()['routing'],
-        routing.toJson());
+    expect(
+      copied.copyWith(apiKey: 'secret').toWriteJson()['routing'],
+      routing.toJson(),
+    );
     expect(
       UpstreamDraft(
         name: 'new',

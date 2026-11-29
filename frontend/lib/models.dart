@@ -59,6 +59,23 @@ String policyModeLabel(String mode) => switch (mode) {
   _ => mode.isEmpty ? '未知模式' : mode,
 };
 
+/// 调度模式的真实候选排序原理，用于菜单悬停小窗。
+String policyModeDescription(String mode) => switch (mode) {
+  'failover' => '严格按成员顺序尝试；只有命中允许切换的错误，才继续尝试下一个上游。',
+  'round_robin' => '每个新请求按成员顺序轮换起点；同一次请求的重试不会再次推进轮询游标。',
+  'random' => '根据本次请求的随机种子重排全部候选，不考虑权重；相同种子可复现相同顺序。',
+  'weighted_random' => '按成员权重进行无放回随机排序，权重越大越可能靠前，同一次请求不会重复选择。',
+  'weighted_round_robin' => '按权重构造循环序列，高权重成员更常成为新请求起点；同一次请求内不重复选择。',
+  'least_inflight' => '按当前进程内正在处理的请求数从少到多排序；数量相同时保持成员顺序。',
+  'adaptive' => '冷启动优先采集样本，随后按首 token 时延和吞吐估算完成时间，并定期探索其他上游。',
+  'quota_aware' => '按网关记录的分钟与每日请求数、Token 配额利用率从低到高排序，并排除已耗尽的上游。',
+  'cost_first' => '按输入、预期输出和单次请求价格估算成本，低价优先；未配置可用价格的上游排在末尾。',
+  'session_affinity' => '从配置的 Header 或 Body 提取会话键，通过一致性哈希固定首选；缺少会话键时使用后备模式。',
+  'rule_based' => '从上到下使用第一条命中的规则，按请求条件筛选区域、合规、能力或标签；未命中时拒绝或使用全部候选。',
+  'sticky_failover' => '首次按成员顺序尝试，成功后钉住该上游；失败时从其原位置向后环绕，恢复后不自动回切。',
+  _ => '',
+};
+
 String exclusionReasonLabel(String reason) => switch (reason) {
   'disabled' => '上游已禁用',
   'policy_disabled' => '策略已禁用',
@@ -151,10 +168,8 @@ class EffortEntry {
 
   Map<String, dynamic> toJson() => {'name': name, 'value': value};
 
-  EffortEntry copyWith({String? name, String? value}) => EffortEntry(
-    name: name ?? this.name,
-    value: value ?? this.value,
-  );
+  EffortEntry copyWith({String? name, String? value}) =>
+      EffortEntry(name: name ?? this.name, value: value ?? this.value);
 
   @override
   bool operator ==(Object other) =>
