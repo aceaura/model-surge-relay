@@ -379,6 +379,10 @@ void main() {
     expect(find.text('轮询'), findsOneWidget);
     expect(find.text('自定义'), findsOneWidget);
     expect(find.text('上游成员 2 个 · 下游引用 2 个'), findsOneWidget);
+    expect(
+      tester.getSize(find.byKey(const Key('policy-p1'))).height,
+      lessThanOrEqualTo(80),
+    );
 
     await tester.enterText(
       find.byKey(const Key('summary-search-field')),

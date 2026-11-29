@@ -451,18 +451,24 @@ class PoliciesPageState extends State<PoliciesPage> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 5),
-                  Text(
-                    policy.note.isEmpty ? '无备注' : policy.note,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: t.dim),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    '上游成员 ${policy.upstreamCount} 个 · 下游引用 ${policy.downstreamCount} 个',
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5, color: t.faint),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          policy.note.isEmpty ? '无备注' : policy.note,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: t.dim),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        '上游成员 ${policy.upstreamCount} 个 · 下游引用 ${policy.downstreamCount} 个',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11.5, color: t.faint),
+                      ),
+                    ],
                   ),
                 ],
               ),
