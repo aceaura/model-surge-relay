@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"reflect"
 	"strings"
@@ -120,6 +122,97 @@ func TestEffectiveStrategyDefaultsAndCustomIsolation(t *testing.T) {
 	effective.RetryOn[0] = RetryStatus429
 	if policy.Custom.RetryOn[0] != RetryTransport {
 		t.Fatal("effective custom strategy aliases policy retry conditions")
+	}
+}
+
+func customLogo(mime string, decoded []byte) Logo {
+	return Logo{Kind: LogoCustom, Data: base64.StdEncoding.EncodeToString(decoded), MIME: mime}
+}
+
+func TestLogoValidationDefaultsVendorsAndCustomFormats(t *testing.T) {
+	legacy := Logo{}
+	if got := legacy.Normalized(); got != (Logo{Kind: LogoDefault}) {
+		t.Fatalf("normalized legacy logo = %+v", got)
+	}
+	if err := ValidateLogo(legacy); err != nil {
+		t.Fatalf("legacy zero logo rejected: %v", err)
+	}
+	for _, vendor := range []string{"anthropic", "openai", "gemini", "kimi", "kiro", "deepseek", "opencode", "ark", "bailian"} {
+		t.Run("builtin/"+vendor, func(t *testing.T) {
+			if err := ValidateLogo(Logo{Kind: LogoBuiltin, Vendor: vendor}); err != nil {
+				t.Fatalf("builtin vendor %q rejected: %v", vendor, err)
+			}
+		})
+	}
+	formats := []struct {
+		mime string
+		data []byte
+	}{
+		{"image/png", []byte("\x89PNG\r\n\x1a\n")},
+		{"image/jpeg", []byte{0xff, 0xd8, 0xff}},
+		{"image/webp", []byte("RIFF\x00\x00\x00\x00WEBP")},
+	}
+	for _, format := range formats {
+		t.Run("custom/"+format.mime, func(t *testing.T) {
+			if err := ValidateLogo(customLogo(format.mime, format.data)); err != nil {
+				t.Fatalf("valid custom logo rejected: %v", err)
+			}
+			atLimit := make([]byte, 256<<10)
+			copy(atLimit, format.data)
+			if err := ValidateLogo(customLogo(format.mime, atLimit)); err != nil {
+				t.Fatalf("256 KiB custom logo rejected: %v", err)
+			}
+		})
+	}
+	readJSON, err := json.Marshal((Upstream{}).Read())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(readJSON), `"logo":{"kind":"default"}`) {
+		t.Fatalf("zero upstream read did not normalize logo: %s", readJSON)
+	}
+}
+
+func TestLogoValidationRejectsInvalidShapesWithoutLeakingData(t *testing.T) {
+	tooLarge := bytes.Repeat([]byte{0x11}, 256<<10+1)
+	copy(tooLarge, []byte("\x89PNG\r\n\x1a\n"))
+	customWithVendor := customLogo("image/png", []byte("\x89PNG\r\n\x1a\n"))
+	customWithVendor.Vendor = "openai"
+	tests := []struct {
+		name string
+		logo Logo
+	}{
+		{"unknown kind", Logo{Kind: "other"}},
+		{"default vendor", Logo{Kind: LogoDefault, Vendor: "openai"}},
+		{"default data", Logo{Kind: LogoDefault, Data: "secret-data"}},
+		{"default mime", Logo{Kind: LogoDefault, MIME: "image/png"}},
+		{"builtin missing vendor", Logo{Kind: LogoBuiltin}},
+		{"builtin unknown vendor", Logo{Kind: LogoBuiltin, Vendor: "unknown"}},
+		{"builtin data", Logo{Kind: LogoBuiltin, Vendor: "openai", Data: "secret-data"}},
+		{"builtin mime", Logo{Kind: LogoBuiltin, Vendor: "openai", MIME: "image/png"}},
+		{"custom vendor", customWithVendor},
+		{"custom missing data", Logo{Kind: LogoCustom, MIME: "image/png"}},
+		{"custom missing mime", Logo{Kind: LogoCustom, Data: "secret-data"}},
+		{"custom mime", Logo{Kind: LogoCustom, Data: "secret-data", MIME: "image/gif"}},
+		{"invalid base64", Logo{Kind: LogoCustom, Data: "not-base64-secret!", MIME: "image/png"}},
+		{"noncanonical base64", Logo{Kind: LogoCustom, Data: "Zh==", MIME: "image/jpeg"}},
+		{"data URL", Logo{Kind: LogoCustom, Data: "data:image/png;base64,secret", MIME: "image/png"}},
+		{"too large", customLogo("image/png", tooLarge)},
+		{"PNG magic", customLogo("image/png", []byte("not a PNG secret"))},
+		{"JPEG magic", customLogo("image/jpeg", []byte("not a JPEG secret"))},
+		{"WebP magic", customLogo("image/webp", []byte("RIFF\x00\x00\x00\x00AVI "))},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := ValidateLogo(test.logo)
+			got := apperr.From(err)
+			if got.Code != apperr.InvalidRequest || got.Field != "logo" {
+				t.Fatalf("logo error = %+v", got)
+			}
+			if test.logo.Data != "" && strings.Contains(got.Message, test.logo.Data) {
+				t.Fatalf("logo error leaked data: %+v", got)
+			}
+		})
 	}
 }
 

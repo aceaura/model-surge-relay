@@ -9,9 +9,13 @@ import 'package:msr_admin/models.dart';
 import 'package:msr_admin/pages/upstreams_page.dart';
 import 'package:msr_admin/ui/collapsible_section.dart';
 import 'package:msr_admin/ui/draft_guard.dart';
-import 'package:msr_admin/ui/form_page.dart';
+import 'package:msr_admin/ui/logo_picker.dart';
+import 'package:msr_admin/ui/upstream_avatar.dart';
 
 import 'test_support.dart';
+
+const _pngBase64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
 Map<String, dynamic> _upstreamJson({
   required String id,
@@ -25,6 +29,7 @@ Map<String, dynamic> _upstreamJson({
   Map<String, dynamic> defaults = const {},
   Map<String, dynamic> overrides = const {},
   List<String> strip = const [],
+  Map<String, dynamic>? logo,
 }) => {
   'id': id,
   'name': name ?? id,
@@ -37,6 +42,7 @@ Map<String, dynamic> _upstreamJson({
   'overrides': overrides,
   'strip': strip,
   'enabled': enabled,
+  'logo': ?logo,
   'created_at': '2026-11-28T08:00:00Z',
   'updated_at': '2026-11-28T09:00:00Z',
 };
@@ -67,6 +73,7 @@ class _Server {
       defaults: Map<String, dynamic>.from(write['defaults'] as Map),
       overrides: Map<String, dynamic>.from(write['overrides'] as Map),
       strip: List<String>.from(write['strip'] as List),
+      logo: Map<String, dynamic>.from(write['logo'] as Map),
     );
   }
 
@@ -230,7 +237,8 @@ void main() {
 
     await _openCreate(tester);
     expect(find.byKey(const Key('upstream-group-field')), findsNothing);
-    expect(find.text('API Key（必填）'), findsOneWidget);
+    expect(find.text('API Key'), findsOneWidget);
+    expect(find.text('API Key（必填）'), findsNothing);
     await _fillRequired(tester, 'New endpoint', apiKey: null);
 
     await tester.tap(find.text('创建'));
@@ -284,11 +292,73 @@ void main() {
     expect(created.containsKey('id'), isFalse);
     expect(created.containsKey('group_id'), isFalse);
     expect(created['api_key'], 'create-secret');
+    expect(created['logo'], {'kind': 'default'});
     expect(created['headers'], {'X-Region': 'eu'});
     expect(created['defaults'], {'temperature': 0.2});
     expect(created['overrides'], {'stream': true});
     expect(created['strip'], ['metadata.user_id']);
     expect(find.text('New endpoint'), findsOneWidget);
+  });
+
+  testWidgets('Logo 选择即时更新表单与列表头像，并随创建请求保存', (tester) async {
+    final server = _Server(upstreams: const []);
+    await _pump(tester, server);
+    await _openCreate(tester);
+
+    expect(
+      tester
+          .widget<UpstreamAvatar>(
+            find.byKey(const Key('upstream-form-avatar')),
+          )
+          .logo
+          .kind,
+      'default',
+    );
+    expect(find.byType(LogoPicker), findsOneWidget);
+    for (final vendor in logoVendors) {
+      expect(find.byKey(Key('logo-vendor-$vendor')), findsOneWidget);
+    }
+
+    await tester.ensureVisible(find.byKey(const Key('logo-vendor-deepseek')));
+    await tester.tap(find.byKey(const Key('logo-vendor-deepseek')));
+    await tester.pumpAndSettle();
+    const selectedLogo = Logo(kind: 'builtin', vendor: 'deepseek');
+    expect(
+      tester
+          .widget<UpstreamAvatar>(
+            find.byKey(const Key('upstream-form-avatar')),
+          )
+          .logo,
+      selectedLogo,
+    );
+    expect(
+      tester
+          .widget<UpstreamAvatar>(find.byKey(const Key('logo-picker-preview')))
+          .logo,
+      selectedLogo,
+    );
+    final selectedDecoration =
+        tester
+                .widget<AnimatedContainer>(
+                  find.byKey(const Key('logo-vendor-deepseek')),
+                )
+                .decoration
+            as BoxDecoration;
+    expect((selectedDecoration.border! as Border).top.width, 2);
+
+    await _fillRequired(tester, 'Logo endpoint');
+    await tester.tap(find.text('创建'));
+    await tester.pumpAndSettle();
+
+    expect(server.writeBody()['logo'], {
+      'kind': 'builtin',
+      'vendor': 'deepseek',
+    });
+    expect(find.text('Logo endpoint'), findsOneWidget);
+    expect(
+      tester.widget<UpstreamAvatar>(find.byType(UpstreamAvatar)).logo,
+      selectedLogo,
+    );
   });
 
   testWidgets('模型配置采用 Upstream 分区布局，折叠保留输入草稿', (tester) async {
@@ -297,7 +367,8 @@ void main() {
     await tester.tap(find.byTooltip('编辑上游'));
     await tester.pumpAndSettle();
 
-    expect(find.byType(ModelConfigAvatar), findsOneWidget);
+    expect(find.byKey(const Key('upstream-form-avatar')), findsOneWidget);
+    expect(find.byType(LogoPicker), findsOneWidget);
     expect(find.byType(CollapsibleSection), findsNWidgets(4));
     expect(find.text('基本信息'), findsOneWidget);
     expect(find.text('自定义 headers'), findsOneWidget);
@@ -340,6 +411,7 @@ void main() {
           defaults: const {'temperature': 0.1},
           overrides: const {'stream': false},
           strip: const ['metadata.user_id'],
+          logo: const {'kind': 'builtin', 'vendor': 'openai'},
         ),
         _upstreamJson(id: 'm2', name: 'Beta'),
       ],
@@ -348,6 +420,14 @@ void main() {
     await tester.tap(find.byTooltip('编辑上游').first);
     await tester.pumpAndSettle();
 
+    expect(
+      tester
+          .widget<UpstreamAvatar>(
+            find.byKey(const Key('upstream-form-avatar')),
+          )
+          .logo,
+      const Logo(kind: 'builtin', vendor: 'openai'),
+    );
     final keyInput = find.descendant(
       of: find.byKey(const Key('upstream-api-key-field')),
       matching: find.byType(TextField),
@@ -392,6 +472,7 @@ void main() {
     expect(saved['id'], 'm1');
     expect(saved.containsKey('group_id'), isFalse);
     expect(saved['api_key'], 'replacement-secret');
+    expect(saved['logo'], {'kind': 'builtin', 'vendor': 'openai'});
     expect(saved['defaults'], {'temperature': 0.8});
     expect(saved['overrides'], {'stream': false});
     expect(saved['strip'], ['metadata.user_id']);
@@ -458,13 +539,30 @@ void main() {
   testWidgets('拷贝从空密钥开始，必填且不携带来源 id 或绑定', (tester) async {
     final server = _Server(
       upstreams: [
-        _upstreamJson(id: 'm1', name: 'Alpha', apiKeyConfigured: true),
+        _upstreamJson(
+          id: 'm1',
+          name: 'Alpha',
+          apiKeyConfigured: true,
+          logo: const {
+            'kind': 'custom',
+            'data': _pngBase64,
+            'mime': 'image/png',
+          },
+        ),
       ],
     );
     await _pump(tester, server);
     await tester.tap(find.byTooltip('拷贝创建'));
     await tester.pumpAndSettle();
 
+    expect(
+      tester
+          .widget<UpstreamAvatar>(
+            find.byKey(const Key('upstream-form-avatar')),
+          )
+          .logo,
+      const Logo(kind: 'custom', data: _pngBase64, mime: 'image/png'),
+    );
     expect(find.byKey(const Key('upstream-clear-key')), findsNothing);
     expect(find.byKey(const Key('upstream-group-field')), findsNothing);
     expect(
@@ -507,6 +605,11 @@ void main() {
     expect(copied.containsKey('id'), isFalse);
     expect(copied.containsKey('group_id'), isFalse);
     expect(copied['api_key'], 'copy-secret');
+    expect(copied['logo'], {
+      'kind': 'custom',
+      'data': _pngBase64,
+      'mime': 'image/png',
+    });
     expect(copied['native_model'], 'native-m1');
     expect(copied['headers'], {'X-Region': 'cn'});
   });
@@ -522,9 +625,11 @@ void main() {
     );
 
     expect(tester.widget<TextField>(input).obscureText, isTrue);
+    await tester.ensureVisible(find.byTooltip('显示 API Key'));
     await tester.tap(find.byTooltip('显示 API Key'));
     await tester.pump();
     expect(tester.widget<TextField>(input).obscureText, isFalse);
+    await tester.ensureVisible(find.byTooltip('隐藏 API Key'));
     await tester.tap(find.byTooltip('隐藏 API Key'));
     await tester.pump();
     expect(tester.widget<TextField>(input).obscureText, isTrue);

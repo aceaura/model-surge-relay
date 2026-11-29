@@ -59,6 +59,48 @@ void main() {
     expect(write.containsKey('position'), isFalse);
   });
 
+  test('Logo 支持缺省、默认、内置与自定义 JSON，草稿拷贝保留标识', () {
+    expect(Upstream.fromJson(upstreamJson(id: 'u1')).logo.kind, 'default');
+    expect(Logo.fromJson(const {}).toWriteJson(), {'kind': 'default'});
+    expect(
+      Logo.fromJson(const {'kind': 'unknown'}).toWriteJson(),
+      {'kind': 'default'},
+    );
+
+    const builtin = Logo(kind: 'builtin', vendor: 'openai');
+    expect(Logo.fromJson(builtin.toWriteJson()), builtin);
+    expect(builtin.toWriteJson(), {'kind': 'builtin', 'vendor': 'openai'});
+    expect(builtin.copyWith(vendor: 'gemini').vendor, 'gemini');
+
+    const custom = Logo(
+      kind: 'custom',
+      data: 'aGVsbG8=',
+      mime: 'image/png',
+    );
+    final upstream = Upstream.fromJson({
+      ...upstreamJson(id: 'u1'),
+      'logo': custom.toWriteJson(),
+    });
+    expect(upstream.logo, custom);
+    expect(custom.toWriteJson(), {
+      'kind': 'custom',
+      'data': 'aGVsbG8=',
+      'mime': 'image/png',
+    });
+
+    final write = UpstreamDraft.fromUpstream(
+      upstream,
+    ).copyWith(apiKey: 'secret').toWriteJson();
+    expect(write['logo'], custom.toWriteJson());
+    expect(write['api_key'], 'secret');
+    expect(
+      UpstreamDraft.fromUpstream(
+        upstream,
+      ).copyWith(logo: const Logo()).logo.kind,
+      'default',
+    );
+  });
+
   test('UpstreamDraft 始终提交非空 api_key 与完整参数', () {
     final existing = UpstreamDraft.fromUpstream(
       Upstream.fromJson(upstreamJson(id: 'u1')),

@@ -2,6 +2,17 @@
 library;
 
 const protocols = <String>['openai_chat', 'openai_responses', 'anthropic'];
+const logoVendors = <String>[
+  'anthropic',
+  'openai',
+  'gemini',
+  'kimi',
+  'kiro',
+  'deepseek',
+  'opencode',
+  'ark',
+  'bailian',
+];
 const policyModes = <String>['failover', 'round_robin', 'custom'];
 const selectionOrders = <String>['failover', 'round_robin'];
 const retryConditions = <String>[
@@ -224,6 +235,63 @@ class PolicyDraft {
   };
 }
 
+/// 上游标识图片。data 始终是未经 Data URL 包装的 raw base64。
+class Logo {
+  const Logo({
+    this.kind = 'default',
+    this.vendor = '',
+    this.data = '',
+    this.mime = '',
+  });
+
+  final String kind;
+  final String vendor;
+  final String data;
+  final String mime;
+
+  factory Logo.fromJson(Map<String, dynamic> json) {
+    final rawKind = _str(json['kind']);
+    final kind = const {'default', 'builtin', 'custom'}.contains(rawKind)
+        ? rawKind
+        : 'default';
+    return Logo(
+      kind: kind,
+      vendor: _str(json['vendor']),
+      data: _str(json['data']),
+      mime: _str(json['mime']),
+    );
+  }
+
+  Map<String, dynamic> toWriteJson() => switch (kind) {
+    'builtin' => {'kind': kind, if (vendor.isNotEmpty) 'vendor': vendor},
+    'custom' => {
+      'kind': kind,
+      if (data.isNotEmpty) 'data': data,
+      if (mime.isNotEmpty) 'mime': mime,
+    },
+    _ => const {'kind': 'default'},
+  };
+
+  Logo copyWith({String? kind, String? vendor, String? data, String? mime}) =>
+      Logo(
+        kind: kind ?? this.kind,
+        vendor: vendor ?? this.vendor,
+        data: data ?? this.data,
+        mime: mime ?? this.mime,
+      );
+
+  @override
+  bool operator ==(Object other) =>
+      other is Logo &&
+      other.kind == kind &&
+      other.vendor == vendor &&
+      other.data == data &&
+      other.mime == mime;
+
+  @override
+  int get hashCode => Object.hash(kind, vendor, data, mime);
+}
+
 class Upstream {
   const Upstream({
     required this.id,
@@ -232,6 +300,7 @@ class Upstream {
     required this.baseUrl,
     required this.apiKeyConfigured,
     required this.nativeModel,
+    this.logo = const Logo(),
     this.headers = const {},
     this.defaults = const {},
     this.overrides = const {},
@@ -247,6 +316,7 @@ class Upstream {
   final String baseUrl;
   final bool apiKeyConfigured;
   final String nativeModel;
+  final Logo logo;
   final Map<String, String> headers;
   final Map<String, dynamic> defaults;
   final Map<String, dynamic> overrides;
@@ -262,6 +332,9 @@ class Upstream {
     baseUrl: _str(json['base_url']),
     apiKeyConfigured: _bool(json['api_key_configured']),
     nativeModel: _str(json['native_model']),
+    logo: json['logo'] is Map<String, dynamic>
+        ? Logo.fromJson(json['logo'] as Map<String, dynamic>)
+        : const Logo(),
     headers: _headers(json['headers']),
     defaults: _object(json['defaults']),
     overrides: _object(json['overrides']),
@@ -282,6 +355,7 @@ class UpstreamDraft {
     required this.baseUrl,
     required this.nativeModel,
     required this.apiKey,
+    this.logo = const Logo(),
     this.headers = const {},
     this.defaults = const {},
     this.overrides = const {},
@@ -295,6 +369,7 @@ class UpstreamDraft {
   final String baseUrl;
   final String nativeModel;
   final String apiKey;
+  final Logo logo;
   final Map<String, String> headers;
   final Map<String, dynamic> defaults;
   final Map<String, dynamic> overrides;
@@ -308,6 +383,7 @@ class UpstreamDraft {
     baseUrl: upstream.baseUrl,
     nativeModel: upstream.nativeModel,
     apiKey: '',
+    logo: upstream.logo,
     headers: upstream.headers,
     defaults: upstream.defaults,
     overrides: upstream.overrides,
@@ -321,6 +397,7 @@ class UpstreamDraft {
     String? baseUrl,
     String? nativeModel,
     String? apiKey,
+    Logo? logo,
     Map<String, String>? headers,
     Map<String, dynamic>? defaults,
     Map<String, dynamic>? overrides,
@@ -333,6 +410,7 @@ class UpstreamDraft {
     baseUrl: baseUrl ?? this.baseUrl,
     nativeModel: nativeModel ?? this.nativeModel,
     apiKey: apiKey ?? this.apiKey,
+    logo: logo ?? this.logo,
     headers: headers ?? this.headers,
     defaults: defaults ?? this.defaults,
     overrides: overrides ?? this.overrides,
@@ -352,6 +430,7 @@ class UpstreamDraft {
       'base_url': baseUrl,
       'api_key': key,
       'native_model': nativeModel,
+      'logo': logo.toWriteJson(),
       'headers': headers,
       'defaults': defaults,
       'overrides': overrides,

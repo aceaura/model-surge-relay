@@ -2,7 +2,9 @@
 package domain
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"time"
@@ -267,6 +269,100 @@ type PolicySummary struct {
 	DownstreamCount int `json:"downstream_count"`
 }
 
+// LogoKind selects the shared default, a built-in vendor asset, or an uploaded image.
+type LogoKind string
+
+const (
+	LogoDefault LogoKind = "default"
+	LogoBuiltin LogoKind = "builtin"
+	LogoCustom  LogoKind = "custom"
+)
+
+// Logo contains custom image data as strict base64 without a data URL prefix.
+type Logo struct {
+	Kind   LogoKind `json:"kind"`
+	Vendor string   `json:"vendor,omitempty"`
+	Data   string   `json:"data,omitempty"`
+	MIME   string   `json:"mime,omitempty"`
+}
+
+// Normalized maps the zero value used by legacy inputs to the default logo.
+func (logo Logo) Normalized() Logo {
+	if logo.Kind == "" {
+		logo.Kind = LogoDefault
+	}
+	return logo
+}
+
+// ValidateLogo enforces the public logo contract without echoing uploaded data.
+func ValidateLogo(logo Logo) error {
+	logo = logo.Normalized()
+	switch logo.Kind {
+	case LogoDefault:
+		if logo.Vendor != "" || logo.Data != "" || logo.MIME != "" {
+			return invalidLogo("default logo must not include vendor, data or mime")
+		}
+		return nil
+	case LogoBuiltin:
+		if !validBuiltinLogoVendor(logo.Vendor) {
+			return invalidLogo("builtin logo vendor is invalid")
+		}
+		if logo.Data != "" || logo.MIME != "" {
+			return invalidLogo("builtin logo must not include data or mime")
+		}
+		return nil
+	case LogoCustom:
+		if logo.Vendor != "" {
+			return invalidLogo("custom logo vendor must be empty")
+		}
+		if logo.Data == "" || logo.MIME == "" {
+			return invalidLogo("custom logo data and mime are required")
+		}
+		if logo.MIME != "image/png" && logo.MIME != "image/jpeg" && logo.MIME != "image/webp" {
+			return invalidLogo("custom logo mime must be image/png, image/jpeg or image/webp")
+		}
+		decoded, err := base64.StdEncoding.Strict().DecodeString(logo.Data)
+		if err != nil {
+			return invalidLogo("custom logo data must be strict base64")
+		}
+		if len(decoded) > 256<<10 {
+			return invalidLogo("custom logo data must not exceed 256 KiB")
+		}
+		if !validLogoMagic(logo.MIME, decoded) {
+			return invalidLogo("custom logo data does not match its mime")
+		}
+		return nil
+	default:
+		return invalidLogo("logo kind must be default, builtin or custom")
+	}
+}
+
+func invalidLogo(message string) error {
+	return apperr.Field(apperr.InvalidRequest, "logo", message)
+}
+
+func validBuiltinLogoVendor(vendor string) bool {
+	switch vendor {
+	case "anthropic", "openai", "gemini", "kimi", "kiro", "deepseek", "opencode", "ark", "bailian":
+		return true
+	default:
+		return false
+	}
+}
+
+func validLogoMagic(mime string, decoded []byte) bool {
+	switch mime {
+	case "image/png":
+		return bytes.HasPrefix(decoded, []byte("\x89PNG\r\n\x1a\n"))
+	case "image/jpeg":
+		return bytes.HasPrefix(decoded, []byte{0xff, 0xd8, 0xff})
+	case "image/webp":
+		return len(decoded) >= 12 && bytes.Equal(decoded[:4], []byte("RIFF")) && bytes.Equal(decoded[8:12], []byte("WEBP"))
+	default:
+		return false
+	}
+}
+
 // Upstream is an independently managed native endpoint. APIKey must never be
 // serialized by a read API; admin responses use UpstreamRead instead.
 type Upstream struct {
@@ -276,6 +372,7 @@ type Upstream struct {
 	BaseURL     string            `json:"base_url"`
 	APIKey      string            `json:"-"`
 	NativeModel string            `json:"native_model"`
+	Logo        Logo              `json:"logo"`
 	Headers     map[string]string `json:"headers"`
 	Defaults    map[string]any    `json:"defaults"`
 	Overrides   map[string]any    `json:"overrides"`
@@ -294,6 +391,7 @@ type UpstreamInput struct {
 	BaseURL     string            `json:"base_url"`
 	APIKey      *string           `json:"api_key,omitempty"`
 	NativeModel string            `json:"native_model"`
+	Logo        Logo              `json:"logo"`
 	Headers     map[string]string `json:"headers"`
 	Defaults    map[string]any    `json:"defaults"`
 	Overrides   map[string]any    `json:"overrides"`
@@ -308,6 +406,7 @@ type UpstreamRead struct {
 	BaseURL          string            `json:"base_url"`
 	APIKeyConfigured bool              `json:"api_key_configured"`
 	NativeModel      string            `json:"native_model"`
+	Logo             Logo              `json:"logo"`
 	Headers          map[string]string `json:"headers"`
 	Defaults         map[string]any    `json:"defaults"`
 	Overrides        map[string]any    `json:"overrides"`
@@ -324,7 +423,7 @@ func (u Upstream) Read() UpstreamRead {
 	}
 	return UpstreamRead{
 		ID: u.ID, Name: u.Name, Protocol: u.Protocol, BaseURL: u.BaseURL,
-		APIKeyConfigured: u.APIKey != "", NativeModel: u.NativeModel, Headers: headers,
+		APIKeyConfigured: u.APIKey != "", NativeModel: u.NativeModel, Logo: u.Logo.Normalized(), Headers: headers,
 		Defaults: cloneObject(u.Defaults), Overrides: cloneObject(u.Overrides),
 		Strip: append([]string{}, u.Strip...), Enabled: u.Enabled,
 		CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,

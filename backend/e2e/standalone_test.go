@@ -84,9 +84,12 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 	}
 	secret := "e2e-upstream-secret"
 	bindings := make([]domain.PolicyUpstreamBindingInput, 0, 3)
+	logos := make(map[string]domain.Logo, 3)
+	vendors := map[domain.Protocol]string{domain.OpenAIChat: "openai", domain.OpenAIResponses: "ark", domain.Anthropic: "anthropic"}
 	var response *http.Response
 	for _, p := range domain.Protocols() {
-		response = adminRequest(http.MethodPost, "/admin/upstreams", domain.UpstreamInput{Name: string(p), Protocol: p, BaseURL: upstreams[p].URL, APIKey: &secret, NativeModel: "native-" + string(p), Headers: map[string]string{}, Enabled: true})
+		logo := domain.Logo{Kind: domain.LogoBuiltin, Vendor: vendors[p]}
+		response = adminRequest(http.MethodPost, "/admin/upstreams", domain.UpstreamInput{Name: string(p), Protocol: p, BaseURL: upstreams[p].URL, APIKey: &secret, NativeModel: "native-" + string(p), Logo: logo, Headers: map[string]string{}, Enabled: true})
 		rawUpstream, _ := io.ReadAll(response.Body)
 		response.Body.Close()
 		if response.StatusCode != 201 || bytes.Contains(rawUpstream, []byte(secret)) || bytes.Contains(rawUpstream, []byte(`"api_key":`)) {
@@ -96,6 +99,10 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 		if err := json.Unmarshal(rawUpstream, &created); err != nil {
 			t.Fatal(err)
 		}
+		if created.Logo != logo {
+			t.Fatalf("upstream logo = %+v, want %+v", created.Logo, logo)
+		}
+		logos[created.ID] = logo
 		bindings = append(bindings, domain.PolicyUpstreamBindingInput{UpstreamID: created.ID, Enabled: true})
 	}
 	response = adminRequest(http.MethodPost, "/admin/policies", domain.PolicyInput{
@@ -157,6 +164,12 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 	st = testenv.Open(t)
 	defer st.Close()
 	states = runtimepkg.New(st, 3, time.Minute)
+	for _, binding := range bindings {
+		upstream, err := st.GetUpstream(context.Background(), binding.UpstreamID)
+		if err != nil || upstream.Logo != logos[binding.UpstreamID] {
+			t.Fatalf("restart upstream logo = %+v, %v; want %+v", upstream.Logo, err, logos[binding.UpstreamID])
+		}
+	}
 	persisted, err := states.List(context.Background())
 	if err != nil || len(persisted) != 3 {
 		t.Fatalf("restart runtime = %+v, %v", persisted, err)

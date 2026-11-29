@@ -3,6 +3,7 @@ package store_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -132,6 +133,7 @@ func TestV3RouteCacheHitRetainsSecretAndNeverReadsV2Groups(t *testing.T) {
 	st2 := testenv.Open(t, cache.New(backend, time.Minute))
 	input := testUpstreamInput("cached upstream", domain.OpenAIChat)
 	input.APIKey = stringPointer("route-cache-secret")
+	input.Logo = domain.Logo{Kind: domain.LogoCustom, Data: base64.StdEncoding.EncodeToString([]byte("RIFF\x00\x00\x00\x00WEBPcache")), MIME: "image/webp"}
 	input.Headers = map[string]string{"X-Team": "relay"}
 	input.Defaults = map[string]any{"integer": json.Number("9007199254740993"), "nested": map[string]any{"default": true}}
 	input.Overrides = map[string]any{"top_p": json.Number("0.8")}
@@ -147,13 +149,14 @@ func TestV3RouteCacheHitRetainsSecretAndNeverReadsV2Groups(t *testing.T) {
 		t.Fatalf("initial v3 route = %+v, %v", route, err)
 	}
 	got := route.Policy.Upstreams[0].Upstream
-	if got.APIKey != "route-cache-secret" || got.Headers["X-Team"] != "relay" ||
+	if got.APIKey != "route-cache-secret" || got.Headers["X-Team"] != "relay" || !reflect.DeepEqual(got.Logo, input.Logo) ||
 		!reflect.DeepEqual(got.Defaults, input.Defaults) || !reflect.DeepEqual(got.Overrides, input.Overrides) ||
 		!reflect.DeepEqual(got.Strip, input.Strip) {
 		t.Fatalf("private v3 route lost secret or parameters: %+v", got)
 	}
 	raw, ok := backend.value(store.RoutesCacheKey)
 	if !ok || !bytes.Contains(raw, []byte("route-cache-secret")) || !bytes.Contains(raw, []byte(`"api_key"`)) ||
+		!bytes.Contains(raw, []byte(`"logo":{"kind":"custom","data":"`+input.Logo.Data+`","mime":"image/webp"}`)) ||
 		!bytes.Contains(raw, []byte("9007199254740993")) || !bytes.Contains(raw, []byte(`"policy"`)) ||
 		bytes.Contains(raw, []byte(`"groups"`)) || bytes.Contains(raw, []byte(`"group_id"`)) {
 		t.Fatalf("single private v3 route snapshot = %s, present=%v", raw, ok)
@@ -190,6 +193,7 @@ func TestPolicyAndDownstreamWritesInvalidateV3AcrossStores(t *testing.T) {
 	st2 := testenv.Open(t, cache.New(backend, time.Minute))
 	firstInput := testUpstreamInput("first", domain.OpenAIChat)
 	firstInput.APIKey = stringPointer("retained-secret")
+	firstInput.Logo = domain.Logo{Kind: domain.LogoBuiltin, Vendor: "openai"}
 	firstInput.Defaults = map[string]any{"version": json.Number("1")}
 	first := createTestUpstream(t, st1, firstInput)
 	second := createTestUpstream(t, st1, testUpstreamInput("second", domain.Anthropic))
@@ -203,6 +207,7 @@ func TestPolicyAndDownstreamWritesInvalidateV3AcrossStores(t *testing.T) {
 	updatedInput := testUpstreamInput("first updated", domain.OpenAIResponses)
 	updatedInput.BaseURL = "https://updated.example"
 	updatedInput.NativeModel = "updated-native"
+	updatedInput.Logo = domain.Logo{Kind: domain.LogoBuiltin, Vendor: "kimi"}
 	updatedInput.Defaults = map[string]any{"version": json.Number("2"), "big": json.Number("9007199254740993")}
 	updatedInput.Overrides = map[string]any{"top_p": json.Number("0.4")}
 	updatedInput.Strip = []string{"new.strip"}
@@ -218,18 +223,18 @@ func TestPolicyAndDownstreamWritesInvalidateV3AcrossStores(t *testing.T) {
 	}
 	updated := route.Policy.Upstreams[0].Upstream
 	if updated.APIKey != "replacement-secret" || updated.BaseURL != "https://updated.example" || updated.Enabled ||
-		!reflect.DeepEqual(updated.Defaults, updatedInput.Defaults) || !reflect.DeepEqual(updated.Overrides, updatedInput.Overrides) {
+		updated.Logo != updatedInput.Logo || !reflect.DeepEqual(updated.Defaults, updatedInput.Defaults) || !reflect.DeepEqual(updated.Overrides, updatedInput.Overrides) {
 		t.Fatalf("second Store saw stale upstream: %+v", updated)
 	}
 
 	toggled, err := st1.SetUpstreamEnabled(ctx, first.ID, true)
-	if err != nil || !toggled.Enabled || toggled.APIKey != "replacement-secret" {
+	if err != nil || !toggled.Enabled || toggled.APIKey != "replacement-secret" || toggled.Logo != updatedInput.Logo {
 		t.Fatalf("enabled-only update = %+v, %v", toggled, err)
 	}
 	requireRouteCacheMiss(t, backend)
 	route, err = st2.Route(ctx, downstream.Name)
 	if err != nil || len(route.Policy.Upstreams) != 1 || !route.Policy.Upstreams[0].Upstream.Enabled ||
-		route.Policy.Upstreams[0].Upstream.APIKey != "replacement-secret" {
+		route.Policy.Upstreams[0].Upstream.APIKey != "replacement-secret" || route.Policy.Upstreams[0].Upstream.Logo != updatedInput.Logo {
 		t.Fatalf("route after enabled-only update = %+v, %v", route, err)
 	}
 
@@ -414,6 +419,7 @@ func TestRealRedisV3RouteSnapshotRetainsPrivateConfig(t *testing.T) {
 	st := testStore(t, cache.New(backend, time.Minute))
 	input := testUpstreamInput("redis upstream", domain.OpenAIChat)
 	input.APIKey = stringPointer("redis-private-secret")
+	input.Logo = domain.Logo{Kind: domain.LogoBuiltin, Vendor: "deepseek"}
 	input.Defaults = map[string]any{"integer": json.Number("9007199254740993")}
 	input.Overrides = map[string]any{"enabled": true}
 	input.Strip = []string{"private.path"}
@@ -426,12 +432,12 @@ func TestRealRedisV3RouteSnapshotRetainsPrivateConfig(t *testing.T) {
 	}
 	second, err := st.Route(ctx, downstream.Name)
 	if err != nil || !reflect.DeepEqual(second, first) || second.Policy.Upstreams[0].Upstream.APIKey != "redis-private-secret" ||
-		!reflect.DeepEqual(second.Policy.Upstreams[0].Upstream.Defaults, input.Defaults) {
+		second.Policy.Upstreams[0].Upstream.Logo != input.Logo || !reflect.DeepEqual(second.Policy.Upstreams[0].Upstream.Defaults, input.Defaults) {
 		t.Fatalf("real Redis v3 route hit = %+v, %v", second, err)
 	}
 	raw, err := backend.Get(ctx, store.RoutesCacheKey)
 	if err != nil || !bytes.Contains(raw, []byte("redis-private-secret")) || !bytes.Contains(raw, []byte("9007199254740993")) ||
-		bytes.Contains(raw, []byte(`"groups"`)) {
+		!bytes.Contains(raw, []byte(`"logo":{"kind":"builtin","vendor":"deepseek"}`)) || bytes.Contains(raw, []byte(`"groups"`)) {
 		t.Fatalf("real Redis private v3 snapshot = %s, %v", raw, err)
 	}
 }

@@ -46,6 +46,7 @@ type routeUpstreamConfig struct {
 	BaseURL     string            `json:"base_url"`
 	APIKey      string            `json:"api_key"`
 	NativeModel string            `json:"native_model"`
+	Logo        domain.Logo       `json:"logo"`
 	Headers     map[string]string `json:"headers"`
 	Defaults    map[string]any    `json:"defaults"`
 	Overrides   map[string]any    `json:"overrides"`
@@ -57,7 +58,7 @@ type routeUpstreamConfig struct {
 
 func newRouteUpstreamConfig(upstream domain.Upstream) routeUpstreamConfig {
 	return routeUpstreamConfig{ID: upstream.ID, Name: upstream.Name, Protocol: upstream.Protocol,
-		BaseURL: upstream.BaseURL, APIKey: upstream.APIKey, NativeModel: upstream.NativeModel,
+		BaseURL: upstream.BaseURL, APIKey: upstream.APIKey, NativeModel: upstream.NativeModel, Logo: upstream.Logo.Normalized(),
 		Headers: nonNilHeaders(upstream.Headers), Defaults: nonNilObject(upstream.Defaults),
 		Overrides: nonNilObject(upstream.Overrides), Strip: nonNilStrip(upstream.Strip),
 		Enabled: upstream.Enabled, CreatedAt: upstream.CreatedAt, UpdatedAt: upstream.UpdatedAt}
@@ -65,7 +66,7 @@ func newRouteUpstreamConfig(upstream domain.Upstream) routeUpstreamConfig {
 
 func (config routeUpstreamConfig) upstream() domain.Upstream {
 	return domain.Upstream{ID: config.ID, Name: config.Name, Protocol: config.Protocol,
-		BaseURL: config.BaseURL, APIKey: config.APIKey, NativeModel: config.NativeModel,
+		BaseURL: config.BaseURL, APIKey: config.APIKey, NativeModel: config.NativeModel, Logo: config.Logo.Normalized(),
 		Headers: nonNilHeaders(config.Headers), Defaults: nonNilObject(config.Defaults),
 		Overrides: nonNilObject(config.Overrides), Strip: nonNilStrip(config.Strip),
 		Enabled: config.Enabled, CreatedAt: config.CreatedAt, UpdatedAt: config.UpdatedAt}
@@ -162,7 +163,7 @@ func (s *Store) loadRoutes(ctx context.Context, tx pgx.Tx) ([]routeDownstream, e
 
 	policyUpstreams := make(map[string][]routeUpstream)
 	rows, err := tx.Query(ctx, `SELECT pu.policy_id, pu.enabled, pu.position, u.id, u.name,
-		u.protocol, u.base_url, u.api_key, u.native_model, u.headers_json, u.defaults,
+		u.protocol, u.base_url, u.api_key, u.native_model, u.logo, u.headers_json, u.defaults,
 		u.overrides, u.strip, u.enabled, u.created_at, u.updated_at
 		FROM policy_upstreams pu JOIN upstreams u ON u.id = pu.upstream_id
 		ORDER BY pu.policy_id, pu.position, lower(u.name), u.id`)
@@ -174,15 +175,15 @@ func (s *Store) loadRoutes(ctx context.Context, tx pgx.Tx) ([]routeDownstream, e
 		var edge routeUpstream
 		var upstream domain.Upstream
 		var protocol string
-		var headers, defaults, overrides, strip []byte
+		var headers, defaults, overrides, strip, logo []byte
 		if err := rows.Scan(&policyID, &edge.Enabled, &edge.Position, &upstream.ID, &upstream.Name,
-			&protocol, &upstream.BaseURL, &upstream.APIKey, &upstream.NativeModel, &headers,
+			&protocol, &upstream.BaseURL, &upstream.APIKey, &upstream.NativeModel, &logo, &headers,
 			&defaults, &overrides, &strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		upstream.Protocol = domain.Protocol(protocol)
-		if err := decodeUpstreamJSON(&upstream, headers, defaults, overrides, strip); err != nil {
+		if err := decodeUpstreamJSON(&upstream, logo, headers, defaults, overrides, strip); err != nil {
 			rows.Close()
 			return nil, err
 		}

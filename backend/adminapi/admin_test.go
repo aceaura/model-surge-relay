@@ -3,6 +3,7 @@ package adminapi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -196,6 +197,7 @@ func TestUpstreamContractKeyReplacementParamsAndNoSecret(t *testing.T) {
 	secret := "upstream-super-secret"
 	first := upstreamDraft("first", domain.OpenAIChat)
 	first.APIKey = stringKey(secret)
+	first.Logo = domain.Logo{Kind: domain.LogoCustom, Data: base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nadmin")), MIME: "image/png"}
 	first.Defaults = map[string]any{"temperature": json.Number("0.2")}
 	first.Overrides = map[string]any{"top_p": json.Number("0.8")}
 	first.Strip = []string{"metadata.remove"}
@@ -204,16 +206,18 @@ func TestUpstreamContractKeyReplacementParamsAndNoSecret(t *testing.T) {
 		t.Fatalf("create upstream = %d %s", created.Code, created.Body.String())
 	}
 	read := decodeBody[domain.UpstreamRead](t, created)
-	if !read.APIKeyConfigured || read.Defaults["temperature"] != 0.2 || read.Overrides["top_p"] != 0.8 || len(read.Strip) != 1 {
+	if !read.APIKeyConfigured || read.Logo != first.Logo || read.Defaults["temperature"] != 0.2 || read.Overrides["top_p"] != 0.8 || len(read.Strip) != 1 {
 		t.Fatalf("upstream read = %+v", read)
 	}
 	first.APIKey = stringKey("replacement-secret")
+	first.Logo = domain.Logo{Kind: domain.LogoBuiltin, Vendor: "kimi"}
 	updated := f.request(t, http.MethodPut, "/admin/upstreams/"+read.ID, first)
-	if updated.Code != 200 || strings.Contains(updated.Body.String(), secret) || strings.Contains(updated.Body.String(), "replacement-secret") {
+	updatedRead := decodeBody[domain.UpstreamRead](t, updated)
+	if updated.Code != 200 || updatedRead.Logo != first.Logo || strings.Contains(updated.Body.String(), secret) || strings.Contains(updated.Body.String(), "replacement-secret") {
 		t.Fatalf("update = %d %s", updated.Code, updated.Body.String())
 	}
 	stored, err := f.store.GetUpstream(context.Background(), read.ID)
-	if err != nil || stored.APIKey != "replacement-secret" {
+	if err != nil || stored.APIKey != "replacement-secret" || stored.Logo != first.Logo {
 		t.Fatalf("complete update did not replace key: %q, %v", stored.APIKey, err)
 	}
 	bad := upstreamDraft("bad", domain.OpenAIChat)
@@ -276,21 +280,66 @@ func TestUpstreamAPIKeyRequiredForCreateAndCompleteUpdate(t *testing.T) {
 	}
 }
 
+func TestUpstreamLogoLegacyDefaultAndValidationErrors(t *testing.T) {
+	f := newFixture(t)
+	legacy := map[string]any{
+		"name": "legacy-default", "protocol": domain.OpenAIChat, "base_url": "https://upstream.invalid",
+		"api_key": "legacy-logo-secret", "native_model": "native", "headers": map[string]string{}, "enabled": true,
+	}
+	created := f.request(t, http.MethodPost, "/admin/upstreams", legacy)
+	read := decodeBody[domain.UpstreamRead](t, created)
+	if created.Code != http.StatusCreated || read.Logo != (domain.Logo{Kind: domain.LogoDefault}) ||
+		strings.Contains(created.Body.String(), "legacy-logo-secret") || strings.Contains(created.Body.String(), `"api_key":`) {
+		t.Fatalf("legacy logo create = %d %+v", created.Code, read)
+	}
+
+	tooLarge := make([]byte, 256<<10+1)
+	copy(tooLarge, []byte("\x89PNG\r\n\x1a\n"))
+	tests := []struct {
+		name string
+		logo domain.Logo
+	}{
+		{"base64", domain.Logo{Kind: domain.LogoCustom, Data: "invalid-base64-secret!", MIME: "image/png"}},
+		{"mime", domain.Logo{Kind: domain.LogoCustom, Data: base64.StdEncoding.EncodeToString([]byte("GIF89a-secret")), MIME: "image/gif"}},
+		{"magic", domain.Logo{Kind: domain.LogoCustom, Data: base64.StdEncoding.EncodeToString([]byte("wrong-magic-secret")), MIME: "image/png"}},
+		{"size", domain.Logo{Kind: domain.LogoCustom, Data: base64.StdEncoding.EncodeToString(tooLarge), MIME: "image/png"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			input := upstreamDraft("invalid-logo-"+test.name, domain.OpenAIChat)
+			input.Logo = test.logo
+			response := f.request(t, http.MethodPost, "/admin/upstreams", input)
+			body := decodeBody[struct {
+				Error struct {
+					Code  string `json:"code"`
+					Field string `json:"field"`
+				} `json:"error"`
+			}](t, response)
+			if response.Code != http.StatusBadRequest || body.Error.Code != "invalid_request" || body.Error.Field != "logo" ||
+				strings.Contains(response.Body.String(), test.logo.Data) {
+				t.Fatalf("invalid logo response = %d %+v", response.Code, body.Error)
+			}
+		})
+	}
+}
+
 func TestSetUpstreamEnabledContractNeedsNoAPIKey(t *testing.T) {
 	f := newFixture(t)
-	created, err := f.store.CreateUpstream(context.Background(), upstreamDraft("toggle", domain.OpenAIChat))
+	input := upstreamDraft("toggle", domain.OpenAIChat)
+	input.Logo = domain.Logo{Kind: domain.LogoBuiltin, Vendor: "bailian"}
+	created, err := f.store.CreateUpstream(context.Background(), input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, enabled := range []bool{false, true} {
 		response := f.request(t, http.MethodPatch, "/admin/upstreams/"+created.ID+"/enabled", map[string]any{"enabled": enabled})
 		read := decodeBody[domain.UpstreamRead](t, response)
-		if response.Code != http.StatusOK || read.Enabled != enabled || !read.APIKeyConfigured ||
+		if response.Code != http.StatusOK || read.Enabled != enabled || !read.APIKeyConfigured || read.Logo != input.Logo ||
 			strings.Contains(response.Body.String(), "test-upstream-secret") || strings.Contains(response.Body.String(), `"api_key":`) {
 			t.Fatalf("set enabled=%v = %d %s", enabled, response.Code, response.Body.String())
 		}
 		stored, err := f.store.GetUpstream(context.Background(), created.ID)
-		if err != nil || stored.Enabled != enabled || stored.APIKey != "test-upstream-secret" {
+		if err != nil || stored.Enabled != enabled || stored.APIKey != "test-upstream-secret" || stored.Logo != input.Logo {
 			t.Fatalf("stored toggle = %+v, %v", stored, err)
 		}
 	}
@@ -301,7 +350,7 @@ func TestSetUpstreamEnabledContractNeedsNoAPIKey(t *testing.T) {
 		t.Fatalf("enabled endpoint accepted extra API key = %d %s", response.Code, response.Body.String())
 	}
 	stored, err := f.store.GetUpstream(context.Background(), created.ID)
-	if err != nil || !stored.Enabled || stored.APIKey != "test-upstream-secret" {
+	if err != nil || !stored.Enabled || stored.APIKey != "test-upstream-secret" || stored.Logo != input.Logo {
 		t.Fatalf("rejected enabled request changed upstream: %+v, %v", stored, err)
 	}
 	response = f.request(t, http.MethodPatch, "/admin/upstreams/missing/enabled", map[string]any{"enabled": false})

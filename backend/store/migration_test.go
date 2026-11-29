@@ -225,8 +225,10 @@ func TestMigrationPreservesSingleGroupIdentityOrderAndRuntime(t *testing.T) {
 	}
 	if len(policy.Upstreams) != 2 || policy.Upstreams[0].UpstreamID != "upstream-early" || policy.Upstreams[0].Position != 2 ||
 		policy.Upstreams[0].Enabled || policy.Upstreams[0].Upstream.APIKey != "" || policy.Upstreams[0].Upstream.Read().APIKeyConfigured ||
+		policy.Upstreams[0].Upstream.Logo != (domain.Logo{Kind: domain.LogoDefault}) ||
 		policy.Upstreams[1].UpstreamID != "upstream-late" || policy.Upstreams[1].Position != 9 ||
-		!policy.Upstreams[1].Enabled || policy.Upstreams[1].Upstream.APIKey != "legacy-secret" {
+		!policy.Upstreams[1].Enabled || policy.Upstreams[1].Upstream.APIKey != "legacy-secret" ||
+		policy.Upstreams[1].Upstream.Logo != (domain.Logo{Kind: domain.LogoDefault}) {
 		t.Fatalf("migrated member order = %+v", policy.Upstreams)
 	}
 	downstream, err := st.GetDownstream(ctx, "downstream-id")

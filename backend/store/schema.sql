@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS upstreams (
     base_url     TEXT NOT NULL,
     api_key      TEXT NOT NULL DEFAULT '',
     native_model TEXT NOT NULL,
+    logo         JSONB NOT NULL DEFAULT '{"kind":"default"}'::jsonb,
     headers_json JSONB NOT NULL DEFAULT '{}'::jsonb,
     defaults     JSONB NOT NULL DEFAULT '{}'::jsonb,
     overrides    JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -37,6 +38,8 @@ CREATE TABLE IF NOT EXISTS upstreams (
     created_at   TIMESTAMPTZ NOT NULL,
     updated_at   TIMESTAMPTZ NOT NULL
 );
+
+ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS logo JSONB NOT NULL DEFAULT '{"kind":"default"}'::jsonb;
 
 CREATE TABLE IF NOT EXISTS upstream_runtime (
     upstream_id          TEXT PRIMARY KEY REFERENCES upstreams(id) ON DELETE CASCADE,

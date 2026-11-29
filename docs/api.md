@@ -84,6 +84,7 @@ Upstream 读字段：
 | `protocol` | string | `openai_chat` / `openai_responses` / `anthropic` |
 | `base_url` | string | HTTP(S) 上游 Base URL |
 | `api_key_configured` | bool | 是否已保存密钥；读响应永不返回 `api_key` |
+| `logo` | object | 上游标识：`default`、`builtin` 或 `custom` |
 | `native_model` | string | 转发给上游的真实模型名 |
 | `headers` | object | 非认证自定义请求头 |
 | `defaults` | object | 默认参数，仅客户端根键缺失时填入 |
@@ -100,6 +101,7 @@ Upstream 读字段：
   "protocol":"openai_chat",
   "base_url":"https://api.example.com",
   "api_key":"secret",
+  "logo":{"kind":"default"},
   "native_model":"gpt-5.2",
   "headers":{"x-tenant":"demo"},
   "defaults":{"temperature":0.6},
@@ -110,6 +112,8 @@ Upstream 读字段：
 ```
 
 POST 返回 201 + UpstreamRead。GET 返回 `{"upstreams":[...]}`。`api_key` 是必填字段，必须手动提交非空、非空白字符串；缺省、空串或纯空白均返回 400 + `field=api_key`。读取响应永不返回密钥明文。
+
+Logo 使用统一对象 `{kind,vendor?,data?,mime?}`。`default` 不携带其他字段；`builtin.vendor` 支持 `anthropic/openai/gemini/kimi/kiro/deepseek/opencode/ark/bailian`；`custom` 使用原始 base64 `data` 和 `mime`，仅支持 PNG/JPEG/WebP 且解码后不超过 256 KiB。缺省 Logo 按 `{"kind":"default"}` 处理，旧数据启动迁移后同样使用默认标识。
 
 ### 查询、修改或删除
 

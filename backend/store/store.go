@@ -117,7 +117,7 @@ func validateDownstreamName(name string) error {
 }
 
 // Upstream CRUD. Upstreams remain independent of every Policy.
-const upstreamColumns = `id, name, protocol, base_url, api_key, native_model,
+const upstreamColumns = `id, name, protocol, base_url, api_key, native_model, logo,
 	headers_json, defaults, overrides, strip, enabled, created_at, updated_at`
 
 func (s *Store) CreateUpstream(ctx context.Context, input domain.UpstreamInput) (domain.Upstream, error) {
@@ -129,15 +129,16 @@ func (s *Store) CreateUpstream(ctx context.Context, input domain.UpstreamInput) 
 		return domain.Upstream{}, err
 	}
 	now := pgTime(time.Now())
+	logo, _ := json.Marshal(input.Logo.Normalized())
 	headers, _ := json.Marshal(nonNilHeaders(input.Headers))
 	defaults, _ := json.Marshal(nonNilObject(input.Defaults))
 	overrides, _ := json.Marshal(nonNilObject(input.Overrides))
 	strip, _ := json.Marshal(nonNilStrip(input.Strip))
 	upstream, err := scanUpstream(s.pool.QueryRow(ctx, `INSERT INTO upstreams
-		(id, name, protocol, base_url, api_key, native_model, headers_json, defaults, overrides, strip, enabled, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12, $13)
+		(id, name, protocol, base_url, api_key, native_model, logo, headers_json, defaults, overrides, strip, enabled, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13, $14)
 		RETURNING `+upstreamColumns, id, strings.TrimSpace(input.Name), input.Protocol, cleanBaseURL(input.BaseURL), *input.APIKey,
-		strings.TrimSpace(input.NativeModel), string(headers), string(defaults), string(overrides), string(strip), input.Enabled, now, now))
+		strings.TrimSpace(input.NativeModel), string(logo), string(headers), string(defaults), string(overrides), string(strip), input.Enabled, now, now))
 	if err != nil {
 		return domain.Upstream{}, err
 	}
@@ -168,15 +169,16 @@ func (s *Store) UpdateUpstream(ctx context.Context, id string, input domain.Upst
 		return domain.Upstream{}, err
 	}
 	now := pgTime(time.Now())
+	logo, _ := json.Marshal(input.Logo.Normalized())
 	headers, _ := json.Marshal(nonNilHeaders(input.Headers))
 	defaults, _ := json.Marshal(nonNilObject(input.Defaults))
 	overrides, _ := json.Marshal(nonNilObject(input.Overrides))
 	strip, _ := json.Marshal(nonNilStrip(input.Strip))
 	upstream, err := scanUpstream(s.pool.QueryRow(ctx, `UPDATE upstreams SET name = $1, protocol = $2, base_url = $3,
-		api_key = $4, native_model = $5, headers_json = $6::jsonb, defaults = $7::jsonb,
-		overrides = $8::jsonb, strip = $9::jsonb, enabled = $10, updated_at = $11 WHERE id = $12
+		api_key = $4, native_model = $5, logo = $6::jsonb, headers_json = $7::jsonb, defaults = $8::jsonb,
+		overrides = $9::jsonb, strip = $10::jsonb, enabled = $11, updated_at = $12 WHERE id = $13
 		RETURNING `+upstreamColumns, strings.TrimSpace(input.Name), input.Protocol, cleanBaseURL(input.BaseURL), *input.APIKey,
-		strings.TrimSpace(input.NativeModel), string(headers), string(defaults), string(overrides), string(strip), input.Enabled, now, id))
+		strings.TrimSpace(input.NativeModel), string(logo), string(headers), string(defaults), string(overrides), string(strip), input.Enabled, now, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Upstream{}, apperr.New(apperr.NotFound, "upstream not found")
 	}
@@ -229,14 +231,14 @@ func scanUpstreams(rows pgx.Rows) ([]domain.Upstream, error) {
 func scanUpstream(row scanner) (domain.Upstream, error) {
 	var upstream domain.Upstream
 	var protocol string
-	var headers, defaults, overrides, strip []byte
+	var headers, defaults, overrides, strip, logo []byte
 	if err := row.Scan(&upstream.ID, &upstream.Name, &protocol, &upstream.BaseURL, &upstream.APIKey,
-		&upstream.NativeModel, &headers, &defaults, &overrides, &strip, &upstream.Enabled,
+		&upstream.NativeModel, &logo, &headers, &defaults, &overrides, &strip, &upstream.Enabled,
 		&upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
 		return domain.Upstream{}, err
 	}
 	upstream.Protocol = domain.Protocol(protocol)
-	if err := decodeUpstreamJSON(&upstream, headers, defaults, overrides, strip); err != nil {
+	if err := decodeUpstreamJSON(&upstream, logo, headers, defaults, overrides, strip); err != nil {
 		return domain.Upstream{}, err
 	}
 	upstream.CreatedAt = upstream.CreatedAt.UTC()
@@ -244,7 +246,11 @@ func scanUpstream(row scanner) (domain.Upstream, error) {
 	return upstream, nil
 }
 
-func decodeUpstreamJSON(upstream *domain.Upstream, headers, defaults, overrides, strip []byte) error {
+func decodeUpstreamJSON(upstream *domain.Upstream, logo, headers, defaults, overrides, strip []byte) error {
+	if err := json.Unmarshal(logo, &upstream.Logo); err != nil {
+		return errors.New("decode upstream logo")
+	}
+	upstream.Logo = upstream.Logo.Normalized()
 	upstream.Headers = make(map[string]string)
 	if err := json.Unmarshal(headers, &upstream.Headers); err != nil {
 		return errors.New("decode upstream headers")
@@ -294,6 +300,9 @@ func validateUpstream(input domain.UpstreamInput) error {
 	}
 	if strings.TrimSpace(input.NativeModel) == "" {
 		return apperr.Field(apperr.InvalidRequest, "native_model", "native_model is required")
+	}
+	if err := domain.ValidateLogo(input.Logo); err != nil {
+		return err
 	}
 	for name, value := range input.Headers {
 		lower := strings.ToLower(name)

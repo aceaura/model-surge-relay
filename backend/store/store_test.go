@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -123,6 +124,8 @@ func TestUpstreamCRUDKeyReplacementJSONAndPersistence(t *testing.T) {
 	configured := testUpstreamInput("z-configured", domain.OpenAIChat)
 	configured.BaseURL = "  https://example.test/prefix/  "
 	configured.APIKey = stringPointer("upstream-secret")
+	configured.NativeModel = "native-z-configured"
+	configured.Logo = domain.Logo{Kind: domain.LogoCustom, Data: base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nstore")), MIME: "image/png"}
 	configured.Headers = map[string]string{"X-Team": "relay", "X-Unicode": "世界"}
 	configured.Defaults = map[string]any{
 		"temperature": json.Number("0.2"),
@@ -133,7 +136,7 @@ func TestUpstreamCRUDKeyReplacementJSONAndPersistence(t *testing.T) {
 	configured.Strip = []string{"metadata.remove", "obsolete"}
 	created := createTestUpstream(t, st, configured)
 	if created.ID == "" || created.APIKey != "upstream-secret" || created.BaseURL != "https://example.test/prefix" ||
-		created.CreatedAt.IsZero() || !created.CreatedAt.Equal(created.UpdatedAt) {
+		!reflect.DeepEqual(created.Logo, configured.Logo) || created.CreatedAt.IsZero() || !created.CreatedAt.Equal(created.UpdatedAt) {
 		t.Fatalf("created upstream = %+v", created)
 	}
 	if !reflect.DeepEqual(created.Headers, configured.Headers) || !reflect.DeepEqual(created.Defaults, configured.Defaults) ||
@@ -151,7 +154,7 @@ func TestUpstreamCRUDKeyReplacementJSONAndPersistence(t *testing.T) {
 	}
 
 	defaults := createTestUpstream(t, st, testUpstreamInput("a-defaults", domain.Anthropic))
-	if defaults.APIKey != "test-upstream-secret" || defaults.Headers == nil || defaults.Defaults == nil || defaults.Overrides == nil || defaults.Strip == nil ||
+	if defaults.APIKey != "test-upstream-secret" || defaults.Logo != (domain.Logo{Kind: domain.LogoDefault}) || defaults.Headers == nil || defaults.Defaults == nil || defaults.Overrides == nil || defaults.Strip == nil ||
 		len(defaults.Headers) != 0 || len(defaults.Defaults) != 0 || len(defaults.Overrides) != 0 || len(defaults.Strip) != 0 {
 		t.Fatalf("upstream defaults = %+v", defaults)
 	}
@@ -168,6 +171,7 @@ func TestUpstreamCRUDKeyReplacementJSONAndPersistence(t *testing.T) {
 	updatedInput.BaseURL = "https://new.example.test/root/"
 	updatedInput.APIKey = stringPointer("replacement-secret")
 	updatedInput.NativeModel = "native-renamed"
+	updatedInput.Logo = domain.Logo{Kind: domain.LogoBuiltin, Vendor: "ark"}
 	updatedInput.Headers = map[string]string{"X-New": "value"}
 	updatedInput.Defaults = map[string]any{"replacement": true, "integer": json.Number("7")}
 	updatedInput.Overrides = map[string]any{"max_tokens": json.Number("1024")}
@@ -175,7 +179,7 @@ func TestUpstreamCRUDKeyReplacementJSONAndPersistence(t *testing.T) {
 	updatedInput.Enabled = false
 	updated, err := st.UpdateUpstream(ctx, created.ID, updatedInput)
 	if err != nil || updated.APIKey != "replacement-secret" || updated.Protocol != domain.OpenAIResponses ||
-		updated.Enabled || !updated.CreatedAt.Equal(created.CreatedAt) || !reflect.DeepEqual(updated.Defaults, updatedInput.Defaults) ||
+		!reflect.DeepEqual(updated.Logo, updatedInput.Logo) || updated.Enabled || !updated.CreatedAt.Equal(created.CreatedAt) || !reflect.DeepEqual(updated.Defaults, updatedInput.Defaults) ||
 		!reflect.DeepEqual(updated.Overrides, updatedInput.Overrides) || !reflect.DeepEqual(updated.Strip, updatedInput.Strip) {
 		t.Fatalf("complete update must replace key and JSON: %+v, %v", updated, err)
 	}
@@ -238,16 +242,18 @@ func TestUpstreamAPIKeyRequiredForCreateAndCompleteUpdate(t *testing.T) {
 func TestSetUpstreamEnabledPreservesSecretAndConfiguration(t *testing.T) {
 	ctx := context.Background()
 	st := testStore(t)
-	created := createTestUpstream(t, st, testUpstreamInput("toggle", domain.OpenAIChat))
+	input := testUpstreamInput("toggle", domain.OpenAIChat)
+	input.Logo = domain.Logo{Kind: domain.LogoCustom, Data: base64.StdEncoding.EncodeToString([]byte{0xff, 0xd8, 0xff, 0x01}), MIME: "image/jpeg"}
+	created := createTestUpstream(t, st, input)
 
 	disabled, err := st.SetUpstreamEnabled(ctx, created.ID, false)
 	if err != nil || disabled.Enabled || disabled.APIKey != created.APIKey || disabled.Name != created.Name ||
-		!disabled.CreatedAt.Equal(created.CreatedAt) || disabled.UpdatedAt.Before(created.UpdatedAt) {
+		!reflect.DeepEqual(disabled.Logo, created.Logo) || !disabled.CreatedAt.Equal(created.CreatedAt) || disabled.UpdatedAt.Before(created.UpdatedAt) {
 		t.Fatalf("disable upstream = %+v, %v", disabled, err)
 	}
 	enabled, err := st.SetUpstreamEnabled(ctx, created.ID, true)
 	if err != nil || !enabled.Enabled || enabled.APIKey != created.APIKey || enabled.Name != created.Name ||
-		!enabled.CreatedAt.Equal(created.CreatedAt) || enabled.UpdatedAt.Before(disabled.UpdatedAt) {
+		!reflect.DeepEqual(enabled.Logo, created.Logo) || !enabled.CreatedAt.Equal(created.CreatedAt) || enabled.UpdatedAt.Before(disabled.UpdatedAt) {
 		t.Fatalf("enable upstream = %+v, %v", enabled, err)
 	}
 	_, err = st.SetUpstreamEnabled(ctx, "missing-upstream", true)
@@ -264,7 +270,7 @@ func TestLegacyEmptyAPIKeyRemainsReadableAndToggleable(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy, err := st.GetUpstream(ctx, "legacy-empty")
-	if err != nil || legacy.APIKey != "" || legacy.Read().APIKeyConfigured {
+	if err != nil || legacy.APIKey != "" || legacy.Logo != (domain.Logo{Kind: domain.LogoDefault}) || legacy.Read().APIKeyConfigured {
 		t.Fatalf("read legacy empty API key = %+v, %v", legacy, err)
 	}
 	listed, err := st.ListUpstreams(ctx)
@@ -296,6 +302,9 @@ func TestUpstreamValidationAndMissingIDs(t *testing.T) {
 		{"URL query", "base_url", func(input *domain.UpstreamInput) { input.BaseURL = "https://example.test?x=1" }},
 		{"URL fragment", "base_url", func(input *domain.UpstreamInput) { input.BaseURL = "https://example.test#fragment" }},
 		{"native model", "native_model", func(input *domain.UpstreamInput) { input.NativeModel = " " }},
+		{"logo", "logo", func(input *domain.UpstreamInput) {
+			input.Logo = domain.Logo{Kind: domain.LogoBuiltin, Vendor: "invalid"}
+		}},
 		{"protected authorization", "headers", func(input *domain.UpstreamInput) { input.Headers = map[string]string{"aUtHoRiZaTiOn": "override"} }},
 		{"protected anthropic key", "headers", func(input *domain.UpstreamInput) { input.Headers = map[string]string{"X-API-Key": "override"} }},
 		{"header name", "headers", func(input *domain.UpstreamInput) { input.Headers = map[string]string{"Bad Header": "value"} }},

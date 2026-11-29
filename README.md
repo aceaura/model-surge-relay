@@ -12,7 +12,7 @@ Go 后端：Downstream → Policy → Upstream 单策略路由、原生代理、
 PostgreSQL 16（唯一权威存储） + Redis 7（可降级配置缓存）
 ```
 
-- **Upstream**：独立协议端点，保存名称、协议、Base URL、必填 API Key、真实模型名、headers、`defaults`、`overrides`、`strip` 和启停。
+- **Upstream**：独立协议端点，保存名称、协议、Base URL、必填 API Key、真实模型名、Logo、headers、`defaults`、`overrides`、`strip` 和启停。Logo 支持内置厂商、自定义上传和默认 Relay 标识。
 - **Policy**：可复用策略分组，保存名称、备注、调度模式和启停；通过有序绑定引用任意多个 Upstream，支持固定故障转移、轮询及结构化自定义策略。
 - **Downstream**：客户端使用的公开 `model`；每个下游只引用一个 Policy，客户端协议端点只沿该策略解析候选。
 - Policy ↔ Upstream 绑定独立保存 `enabled` 和 `position`，为 N:N；Downstream → Policy 为 N:1。解除策略成员绑定不会删除 Upstream。

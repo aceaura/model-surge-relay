@@ -9,9 +9,11 @@ import '../ui/feedback.dart';
 import '../ui/form_page.dart';
 import '../ui/hover_card.dart';
 import '../ui/json_field.dart';
+import '../ui/logo_picker.dart';
 import '../ui/page_header.dart';
 import '../ui/styled_dropdown.dart';
 import '../ui/summary_band.dart';
+import '../ui/upstream_avatar.dart';
 
 /// 独立上游模型中心。策略只保存 Upstream 引用，本页所有变更都直接作用于
 /// 单个 Upstream；视觉与交互高保真对齐 ModelSurge Upstream 配置中心。
@@ -372,11 +374,7 @@ class UpstreamsPageState extends State<UpstreamsPage> {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         child: Row(
           children: [
-            CircleAvatar(
-              radius: 20,
-              backgroundColor: t.primarySoft,
-              child: Icon(Icons.dns_outlined, size: 20, color: t.primaryInk),
-            ),
+            UpstreamAvatar(logo: upstream.logo),
             const SizedBox(width: 13),
             Expanded(
               child: Column(
@@ -535,6 +533,7 @@ class _UpstreamFormState extends State<UpstreamForm> {
   final _apiKey = TextEditingController();
 
   late String _protocol = _source?.protocol ?? protocols.first;
+  late Logo _logo = _source?.logo ?? const Logo();
   late final bool _enabled = _source?.enabled ?? true;
   late final List<_StripRow> _stripRows = [
     for (final path in _source?.strip ?? const <String>[]) _StripRow(path),
@@ -604,6 +603,7 @@ class _UpstreamFormState extends State<UpstreamForm> {
   bool _computeDirty() =>
       _name.text.trim() != _initialName ||
       _protocol != (_source?.protocol ?? protocols.first) ||
+      _logo != (_source?.logo ?? const Logo()) ||
       _baseUrl.text.trim() != (_source?.baseUrl ?? '') ||
       _nativeModel.text.trim() != (_source?.nativeModel ?? '') ||
       _headers.text != prettyJson(_source?.headers) ||
@@ -694,6 +694,7 @@ class _UpstreamFormState extends State<UpstreamForm> {
       baseUrl: _baseUrl.text.trim(),
       nativeModel: _nativeModel.text.trim(),
       apiKey: _apiKey.text.trim(),
+      logo: _logo,
       headers: headers,
       defaults: defaults!,
       overrides: overrides!,
@@ -746,7 +747,11 @@ class _UpstreamFormState extends State<UpstreamForm> {
         CrumbLevel('上游', onTap: _cancel),
         CrumbLevel(title),
       ],
-      avatar: const ModelConfigAvatar(),
+      avatar: UpstreamAvatar(
+        key: const Key('upstream-form-avatar'),
+        logo: _logo,
+        size: 56,
+      ),
       onCancel: _cancel,
       onSubmit: _submit,
       submitEnabled: _headersValid && _defaultsValid && _overridesValid,
@@ -785,6 +790,19 @@ class _UpstreamFormState extends State<UpstreamForm> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        LabeledField(
+          label: 'Logo',
+          hint: '选择常用厂商，或上传不超过 256 KiB 的 PNG、JPEG、WebP 图片',
+          child: LogoPicker(
+            key: const Key('upstream-logo-picker'),
+            value: _logo,
+            onChanged: (logo) {
+              setState(() => _logo = logo);
+              _changed();
+            },
+          ),
+        ),
+        const SizedBox(height: 20),
         LabeledField(
           label: '协议',
           child: StyledDropdownFormField(
@@ -845,7 +863,7 @@ class _UpstreamFormState extends State<UpstreamForm> {
         ),
         const SizedBox(height: 20),
         LabeledField(
-          label: 'API Key（必填）',
+          label: 'API Key',
           hint: '已有密钥不会回显；创建、编辑或拷贝时都必须重新输入',
           child: TextFormField(
             key: const Key('upstream-api-key-field'),
