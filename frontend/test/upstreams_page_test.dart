@@ -684,6 +684,40 @@ void main() {
     expect(find.text('Beta'), findsOneWidget);
   });
 
+  testWidgets('上游卡片按参考图压缩为名称协议与单行详情双行布局', (tester) async {
+    final server = _Server(
+      upstreams: [
+        _upstreamJson(
+          id: 'm1',
+          name: 'Alpha',
+          nativeModel: 'gpt-4.1',
+          defaults: const {'temperature': 0.2},
+          overrides: const {'stream': true},
+          strip: const ['metadata.user_id'],
+        ),
+      ],
+    );
+    await _pump(tester, server);
+
+    final card = find.byKey(const ValueKey('upstream-m1'));
+    expect(tester.getSize(card).height, lessThanOrEqualTo(80));
+    expect(
+      find.descendant(of: card, matching: find.text('openai_chat')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: card,
+        matching: find.text(
+          'gpt-4.1 · https://m1.example.com · 默认 1 项 · 覆盖 1 项 · strip 1 条',
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('无附加参数'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('多关键字搜索、统计芯片与隐藏禁用项按 Upstream 样式联动', (tester) async {
     final server = _Server(
       upstreams: [

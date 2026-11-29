@@ -380,32 +380,32 @@ class UpstreamsPageState extends State<UpstreamsPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    upstream.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: t.ink,
-                    ),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          upstream.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: t.ink,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      _ProtocolTag(upstream.protocol),
+                    ],
                   ),
-                  const SizedBox(height: 5),
+                  const SizedBox(height: 4),
                   Text(
-                    '${protocolLabel(upstream.protocol)} · 真实模型 ${upstream.nativeModel}',
+                    [
+                      upstream.nativeModel,
+                      upstream.baseUrl,
+                      ...params,
+                    ].join(' · '),
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: t.dim),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    upstream.baseUrl,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5, color: t.faint),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    params.isEmpty ? '无附加参数' : params.join(' · '),
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5, color: t.faint),
+                    style: TextStyle(fontSize: 12, color: t.faint),
                   ),
                 ],
               ),
@@ -478,6 +478,33 @@ class UpstreamsPageState extends State<UpstreamsPage> {
     visualDensity: VisualDensity.compact,
     onPressed: onPressed,
   );
+}
+
+/// Upstream 模型卡片同款浅蓝协议标签，避免使用较高的 Material Chip。
+class _ProtocolTag extends StatelessWidget {
+  const _ProtocolTag(this.protocol);
+
+  final String protocol;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: dark ? const Color(0xFF2B4560) : const Color(0xFFE7F0FB),
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Text(
+        protocol,
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w500,
+          color: dark ? const Color(0xFF9CC6EC) : const Color(0xFF3D7BC4),
+        ),
+      ),
+    );
+  }
 }
 
 /// 上游页的内联创建/编辑表单。拷贝创建只继承非密钥配置；创建、编辑和
