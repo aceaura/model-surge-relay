@@ -428,6 +428,21 @@ func TestNeedsOffsetIncludesFallbacksWithoutRuleRecursion(t *testing.T) {
 	if NeedsOffset(rule, selection.RequestFacts{}) {
 		t.Fatal("recursive rule fallback requested an offset")
 	}
+
+	rule.Config.Rule.FallbackOrder = selection.OrderSessionAffinity
+	rule.Config.Affinity = &selection.AffinityConfig{Fallback: selection.OrderRoundRobin}
+	rule.Config.Rule.Unmatched = "reject"
+	if NeedsOffset(rule, selection.RequestFacts{}) {
+		t.Fatal("rejected rule fallback unexpectedly requested an offset")
+	}
+	rule.Config.Rule.Unmatched = "all"
+	if !NeedsOffset(rule, selection.RequestFacts{}) || NeedsOffset(rule, selection.RequestFacts{SessionKey: "present"}) {
+		t.Fatal("nested session fallback offset did not depend on a session key")
+	}
+	rule.Config.Affinity.Fallback = selection.OrderFailover
+	if NeedsOffset(rule, selection.RequestFacts{}) {
+		t.Fatal("nested failover fallback unexpectedly requested an offset")
+	}
 }
 
 func TestSupportedProtocolsDerivesEffectivePolicyMembers(t *testing.T) {

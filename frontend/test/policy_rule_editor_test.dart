@@ -340,6 +340,7 @@ void main() {
       'adaptive',
       'quota_aware',
       'cost_first',
+      'session_affinity',
     ]);
 
     await _select(tester, const Key('policy-rule-fallback-field'), '成本优先');

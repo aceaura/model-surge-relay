@@ -102,6 +102,35 @@ func TestSelectRuleBasedUnmatchedAllUsesFallback(t *testing.T) {
 	}
 }
 
+func TestSelectRuleBasedUnmatchedAllUsesSessionAffinityFallback(t *testing.T) {
+	candidates := []Candidate{{UpstreamID: "a"}, {UpstreamID: "b"}, {UpstreamID: "c"}}
+	rule := &RuleConfig{Unmatched: "all", FallbackOrder: OrderSessionAffinity, Rules: []Rule{{
+		Name: "never", When: []Condition{{Source: "protocol", Op: "eq", Value: "anthropic"}},
+	}}}
+	affinity := &AffinityConfig{Headers: []string{"X-Tenant-ID"}, Fallback: OrderRoundRobin}
+	request := RequestFacts{Protocol: "openai", Headers: map[string]string{"x-tenant-id": "tenant-42"}}
+
+	withKey, err := selectRuleBased(candidates, request, rule, Options{Affinity: affinity}, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	explicit, err := selectSessionAffinity(candidates, RequestFacts{SessionKey: "tenant-42"}, affinity, Options{}, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !withKey.SessionKeyFound || !reflect.DeepEqual(ruleCandidateIDs(withKey.Candidates), ruleCandidateIDs(explicit.Candidates)) {
+		t.Fatalf("rule session fallback = %+v, explicit = %+v", withKey, explicit)
+	}
+
+	withoutKey, err := selectRuleBased(candidates, RequestFacts{Protocol: "openai"}, rule, Options{Affinity: affinity}, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withoutKey.SessionKeyFound || withoutKey.Candidates[0].UpstreamID != "b" {
+		t.Fatalf("nested round-robin fallback = %+v, want b first", withoutKey)
+	}
+}
+
 func TestSelectRuleBasedRejectsRecursiveFallback(t *testing.T) {
 	config := &RuleConfig{Unmatched: "all", FallbackOrder: OrderRuleBased}
 	result, err := selectRuleBased([]Candidate{{UpstreamID: "a"}}, RequestFacts{}, config, Options{}, 0, 0)

@@ -415,7 +415,7 @@ void main() {
     expect(policyModeLabel(''), '未知模式');
   });
 
-  test('高级调度配置应用缺省值且只提交当前 mode 对应对象', () {
+  test('高级调度配置应用缺省值且只提交当前 mode 与后备链对应对象', () {
     expect(const AdaptiveConfig().toJson(), {
       'min_samples': 3,
       'explore_every': 16,
@@ -430,7 +430,11 @@ void main() {
         'headers': ['x-session'],
         'body_paths': ['metadata.session'],
       },
-      'cost': {'currency': 'USD', 'default_output_tokens': 512},
+      'cost': {
+        'currency': 'USD',
+        'default_output_tokens': 512,
+        'default_cache_read_tokens': 64,
+      },
       'rule': {
         'rules': [
           {
@@ -478,10 +482,58 @@ void main() {
     expect(config.toWriteJson('cost_first')['cost'], {
       'currency': 'USD',
       'default_output_tokens': 512,
+      'default_cache_read_tokens': 64,
     });
     final ruleWrite = config.toWriteJson('rule_based');
     expect(ruleWrite['rule'], config.rule!.toJson());
     expect(ruleWrite.containsKey('adaptive'), isFalse);
+
+    final sessionAdaptiveWrite = StrategyConfig(
+      maxAttempts: 3,
+      retryOn: const ['transport'],
+      adaptive: const AdaptiveConfig(minSamples: 7),
+      affinity: const AffinityConfig(fallback: 'adaptive'),
+      cost: const CostConfig(currency: 'USD'),
+    ).toWriteJson('session_affinity');
+    expect(sessionAdaptiveWrite['adaptive']['min_samples'], 7);
+    expect(sessionAdaptiveWrite.containsKey('cost'), isFalse);
+
+    final nestedCostWrite = StrategyConfig(
+      maxAttempts: 3,
+      retryOn: const ['transport'],
+      affinity: const AffinityConfig(
+        headers: ['x-session'],
+        fallback: 'cost_first',
+      ),
+      cost: const CostConfig(
+        currency: 'USD',
+        defaultOutputTokens: 512,
+        defaultCacheReadTokens: 64,
+      ),
+      rule: const RuleConfig(
+        unmatched: 'all',
+        fallbackOrder: 'session_affinity',
+      ),
+    ).toWriteJson('rule_based');
+    expect(nestedCostWrite['affinity']['fallback'], 'cost_first');
+    expect(nestedCostWrite['cost']['default_cache_read_tokens'], 64);
+    expect(nestedCostWrite['rule']['fallback_order'], 'session_affinity');
+    expect(nestedCostWrite.containsKey('adaptive'), isFalse);
+
+    final rejectedFallbackWrite = StrategyConfig(
+      maxAttempts: 3,
+      retryOn: const ['transport'],
+      affinity: const AffinityConfig(fallback: 'cost_first'),
+      cost: const CostConfig(currency: 'USD'),
+      rule: const RuleConfig(
+        unmatched: 'reject',
+        fallbackOrder: 'session_affinity',
+      ),
+    ).toWriteJson('rule_based');
+    expect(rejectedFallbackWrite.containsKey('affinity'), isFalse);
+    expect(rejectedFallbackWrite.containsKey('cost'), isFalse);
+    expect(rejectedFallbackWrite['rule']['fallback_order'], 'session_affinity');
+
     expect(config.toWriteJson('sticky_failover'), {
       'max_attempts': 3,
       'retry_on': ['transport'],

@@ -143,6 +143,42 @@ func TestSelectCostFirstUsesBuiltinDefaultOutputTokens(t *testing.T) {
 	}
 }
 
+func TestSelectCostFirstCacheReadPriceChangesOrderWithoutDoubleBilling(t *testing.T) {
+	candidates := []Candidate{
+		{UpstreamID: "cheap-cache", Routing: Routing{Pricing: Pricing{
+			Currency: "USD", InputMicrosPerMillion: 1_000_000, CacheReadMicrosPerMillion: 100_000,
+		}}},
+		{UpstreamID: "cheap-input", Routing: Routing{Pricing: Pricing{
+			Currency: "USD", InputMicrosPerMillion: 100_000, CacheReadMicrosPerMillion: 1_000_000,
+		}}},
+	}
+	request := RequestFacts{RawBytes: 400, OutputTokens: 1}
+	withoutCache, err := selectCostFirst(candidates, request, &CostConfig{DefaultCacheReadTokens: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := quotaCostCandidateIDs(withoutCache.Candidates), []string{"cheap-input", "cheap-cache"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ordinary input order = %v, want %v", got, want)
+	}
+	withCache, err := selectCostFirst(candidates, request, &CostConfig{DefaultCacheReadTokens: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := quotaCostCandidateIDs(withCache.Candidates), []string{"cheap-cache", "cheap-input"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("cache read order = %v, want %v", got, want)
+	}
+
+	cost, err := estimateRequestCost(Pricing{
+		InputMicrosPerMillion: 1_000_000, CacheReadMicrosPerMillion: 100_000, RequestMicros: 7,
+	}, 100, 40, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cost != 71 {
+		t.Fatalf("partial cache cost = %d, want 60 ordinary input + 4 cache + 7 request = 71", cost)
+	}
+}
+
 func TestSelectCostFirstChecksArithmeticOverflow(t *testing.T) {
 	candidates := []Candidate{{
 		UpstreamID: "overflow",

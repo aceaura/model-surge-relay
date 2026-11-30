@@ -230,19 +230,26 @@ class AffinityConfig {
 }
 
 class CostConfig {
-  const CostConfig({this.currency = '', this.defaultOutputTokens = 0});
+  const CostConfig({
+    this.currency = '',
+    this.defaultOutputTokens = 0,
+    this.defaultCacheReadTokens = 0,
+  });
 
   final String currency;
   final int defaultOutputTokens;
+  final int defaultCacheReadTokens;
 
   factory CostConfig.fromJson(Map<String, dynamic> json) => CostConfig(
     currency: _str(json['currency']),
     defaultOutputTokens: _int(json['default_output_tokens']),
+    defaultCacheReadTokens: _int(json['default_cache_read_tokens']),
   );
 
   Map<String, dynamic> toJson() => {
     'currency': currency,
     'default_output_tokens': defaultOutputTokens,
+    'default_cache_read_tokens': defaultCacheReadTokens,
   };
 }
 
@@ -390,15 +397,37 @@ class StrategyConfig {
         : null,
   );
 
-  Map<String, dynamic> toWriteJson(String mode) => {
-    'max_attempts': maxAttempts,
-    'retry_on': retryOn,
-    if (mode == 'adaptive' && adaptive != null) 'adaptive': adaptive!.toJson(),
-    if (mode == 'session_affinity' && affinity != null)
-      'affinity': affinity!.toJson(),
-    if (mode == 'cost_first' && cost != null) 'cost': cost!.toJson(),
-    if (mode == 'rule_based' && rule != null) 'rule': rule!.toJson(),
-  };
+  Map<String, dynamic> toWriteJson(String mode) {
+    final fallback = switch (mode) {
+      'session_affinity' => affinity?.fallback ?? 'failover',
+      'rule_based' =>
+        rule?.unmatched == 'all' ? rule?.fallbackOrder ?? 'failover' : '',
+      _ => '',
+    };
+    final nestedFallback =
+        mode == 'rule_based' && fallback == 'session_affinity'
+        ? affinity?.fallback ?? 'failover'
+        : '';
+    final needsAdaptive =
+        mode == 'adaptive' ||
+        fallback == 'adaptive' ||
+        nestedFallback == 'adaptive';
+    final needsAffinity =
+        mode == 'session_affinity' ||
+        (mode == 'rule_based' && fallback == 'session_affinity');
+    final needsCost =
+        mode == 'cost_first' ||
+        fallback == 'cost_first' ||
+        nestedFallback == 'cost_first';
+    return {
+      'max_attempts': maxAttempts,
+      'retry_on': retryOn,
+      if (needsAdaptive && adaptive != null) 'adaptive': adaptive!.toJson(),
+      if (needsAffinity && affinity != null) 'affinity': affinity!.toJson(),
+      if (needsCost && cost != null) 'cost': cost!.toJson(),
+      if (mode == 'rule_based' && rule != null) 'rule': rule!.toJson(),
+    };
+  }
 }
 
 class Policy {

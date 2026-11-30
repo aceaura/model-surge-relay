@@ -118,6 +118,10 @@ func selectCostFirst(candidates []Candidate, request RequestFacts, config *CostC
 	if request.OutputTokens > 0 {
 		outputTokens = uint64(request.OutputTokens)
 	}
+	cacheReadTokens := uint64(normalized.DefaultCacheReadTokens)
+	if cacheReadTokens > inputTokens {
+		cacheReadTokens = inputTokens
+	}
 
 	currency := normalized.Currency
 
@@ -135,7 +139,7 @@ func selectCostFirst(candidates []Candidate, request RequestFacts, config *CostC
 		if !known {
 			continue
 		}
-		cost, err := estimateRequestCost(pricing, inputTokens, outputTokens)
+		cost, err := estimateRequestCost(pricing, inputTokens, cacheReadTokens, outputTokens)
 		if err != nil {
 			return quotaCostEmptyResult(), fmt.Errorf("estimate cost for upstream %q: %w", candidate.UpstreamID, err)
 		}
@@ -159,23 +163,31 @@ func selectCostFirst(candidates []Candidate, request RequestFacts, config *CostC
 	return Result{Candidates: ordered, Excluded: make([]Exclusion, 0)}, nil
 }
 
-func estimateRequestCost(pricing Pricing, inputTokens, outputTokens uint64) (uint64, error) {
-	inputCost, err := tokenCostMicros(inputTokens, pricing.InputMicrosPerMillion)
+func estimateRequestCost(pricing Pricing, inputTokens, cacheReadTokens, outputTokens uint64) (uint64, error) {
+	if cacheReadTokens > inputTokens {
+		cacheReadTokens = inputTokens
+	}
+	ordinaryInputTokens := inputTokens - cacheReadTokens
+	inputCost, err := tokenCostMicros(ordinaryInputTokens, pricing.InputMicrosPerMillion)
 	if err != nil {
 		return 0, fmt.Errorf("input token cost overflows uint64")
+	}
+	cacheReadCost, err := tokenCostMicros(cacheReadTokens, pricing.CacheReadMicrosPerMillion)
+	if err != nil {
+		return 0, fmt.Errorf("cache read token cost overflows uint64")
 	}
 	outputCost, err := tokenCostMicros(outputTokens, pricing.OutputMicrosPerMillion)
 	if err != nil {
 		return 0, fmt.Errorf("output token cost overflows uint64")
 	}
 
-	total, carry := bits.Add64(pricing.RequestMicros, inputCost, 0)
-	if carry != 0 {
-		return 0, fmt.Errorf("request and input costs overflow uint64")
-	}
-	total, carry = bits.Add64(total, outputCost, 0)
-	if carry != 0 {
-		return 0, fmt.Errorf("total cost overflows uint64")
+	total := pricing.RequestMicros
+	for _, cost := range []uint64{inputCost, cacheReadCost, outputCost} {
+		var carry uint64
+		total, carry = bits.Add64(total, cost, 0)
+		if carry != 0 {
+			return 0, fmt.Errorf("total cost overflows uint64")
+		}
 	}
 	return total, nil
 }

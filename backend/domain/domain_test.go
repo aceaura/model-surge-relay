@@ -306,6 +306,73 @@ func TestSelectionOrdersWeightsAndConfigAssociations(t *testing.T) {
 	}
 }
 
+func TestFallbackStrategyConfigAssociations(t *testing.T) {
+	adaptive := func() *selection.AdaptiveConfig {
+		return &selection.AdaptiveConfig{MinSamples: 2, ExploreEvery: 4, DefaultOutputTokens: 128}
+	}
+	cost := func() *selection.CostConfig {
+		return &selection.CostConfig{Currency: "USD", DefaultOutputTokens: 256, DefaultCacheReadTokens: 64}
+	}
+	tests := []struct {
+		name   string
+		mode   SelectionOrder
+		config *StrategyConfig
+	}{
+		{"session adaptive", OrderSessionAffinity, &StrategyConfig{MaxAttempts: 1,
+			Adaptive: adaptive(), Affinity: &selection.AffinityConfig{Fallback: selection.OrderAdaptive}}},
+		{"session cost", OrderSessionAffinity, &StrategyConfig{MaxAttempts: 1,
+			Cost: cost(), Affinity: &selection.AffinityConfig{Fallback: selection.OrderCostFirst}}},
+		{"rule adaptive", OrderRuleBased, &StrategyConfig{MaxAttempts: 1,
+			Adaptive: adaptive(), Rule: &selection.RuleConfig{Unmatched: "all", FallbackOrder: selection.OrderAdaptive}}},
+		{"rule cost", OrderRuleBased, &StrategyConfig{MaxAttempts: 1,
+			Cost: cost(), Rule: &selection.RuleConfig{Unmatched: "all", FallbackOrder: selection.OrderCostFirst}}},
+		{"rule session nested adaptive", OrderRuleBased, &StrategyConfig{MaxAttempts: 1,
+			Adaptive: adaptive(), Affinity: &selection.AffinityConfig{Fallback: selection.OrderAdaptive},
+			Rule: &selection.RuleConfig{Unmatched: "all", FallbackOrder: selection.OrderSessionAffinity}}},
+		{"rule session nested cost", OrderRuleBased, &StrategyConfig{MaxAttempts: 1,
+			Cost: cost(), Affinity: &selection.AffinityConfig{Fallback: selection.OrderCostFirst},
+			Rule: &selection.RuleConfig{Unmatched: "all", FallbackOrder: selection.OrderSessionAffinity}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			input := validPolicyInput()
+			input.Mode = test.mode
+			input.Config = test.config
+			if err := ValidatePolicyInput(input.Normalized()); err != nil {
+				t.Fatalf("fallback config rejected: %v", err)
+			}
+		})
+	}
+
+	unrelated := []struct {
+		name   string
+		mode   SelectionOrder
+		config *StrategyConfig
+		field  string
+	}{
+		{"unused session adaptive", OrderSessionAffinity, &StrategyConfig{MaxAttempts: 1,
+			Adaptive: adaptive(), Affinity: &selection.AffinityConfig{Fallback: selection.OrderRoundRobin}}, "config.adaptive"},
+		{"unused rule affinity", OrderRuleBased, &StrategyConfig{MaxAttempts: 1,
+			Affinity: &selection.AffinityConfig{}, Rule: &selection.RuleConfig{FallbackOrder: selection.OrderFailover}}, "config.affinity"},
+		{"unused nested cost", OrderRuleBased, &StrategyConfig{MaxAttempts: 1,
+			Cost: cost(), Affinity: &selection.AffinityConfig{Fallback: selection.OrderFailover},
+			Rule: &selection.RuleConfig{Unmatched: "all", FallbackOrder: selection.OrderSessionAffinity}}, "config.cost"},
+		{"reject rule adaptive", OrderRuleBased, &StrategyConfig{MaxAttempts: 1,
+			Adaptive: adaptive(), Rule: &selection.RuleConfig{Unmatched: "reject", FallbackOrder: selection.OrderAdaptive}}, "config.adaptive"},
+		{"reject nested affinity", OrderRuleBased, &StrategyConfig{MaxAttempts: 1,
+			Cost: cost(), Affinity: &selection.AffinityConfig{Fallback: selection.OrderCostFirst},
+			Rule: &selection.RuleConfig{Unmatched: "reject", FallbackOrder: selection.OrderSessionAffinity}}, "config.affinity"},
+	}
+	for _, test := range unrelated {
+		t.Run(test.name, func(t *testing.T) {
+			input := validPolicyInput()
+			input.Mode = test.mode
+			input.Config = test.config
+			requirePolicyField(t, ValidatePolicyInput(input.Normalized()), test.field)
+		})
+	}
+}
+
 func TestRejectsInvalidStrategyConfigAtWriteBoundary(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -321,6 +388,9 @@ func TestRejectsInvalidStrategyConfigAtWriteBoundary(t *testing.T) {
 		}},
 		{"cost output", OrderCostFirst, "config.cost", func(config *StrategyConfig) {
 			config.Cost = &selection.CostConfig{DefaultOutputTokens: -1}
+		}},
+		{"cost cache read", OrderCostFirst, "config.cost", func(config *StrategyConfig) {
+			config.Cost = &selection.CostConfig{DefaultCacheReadTokens: -1}
 		}},
 		{"rule regex", OrderRuleBased, "config.rule", func(config *StrategyConfig) {
 			config.Rule = &selection.RuleConfig{Rules: []selection.Rule{{Name: "bad-regex", When: []selection.Condition{{Source: "text", Op: "regex", Value: "["}}}}}

@@ -209,11 +209,11 @@ GET 列表返回 `{"policies":[...]}`，每项包含 Policy 本体及 `upstream_
 | `least_inflight` | 每次尝试选择当前进程内在途最少的上游，并列保持成员基序 |
 | `adaptive` | 冷启动轮换，采样充足后按 TTFT 与吞吐 EWMA 排序，并周期探索 |
 | `quota_aware` | 达到分钟/日请求或 token 限额即排除，其余按配额利用率排序 |
-| `cost_first` | 按请求、估算输入和输出 token 的整数 micros 成本排序，未知价格置后 |
+| `cost_first` | 按请求、估算普通输入、缓存读取和输出 token 的整数 micros 成本排序，未知价格置后 |
 | `session_affinity` | 有会话键时一致性哈希；无键时使用 `affinity.fallback` |
 | `rule_based` | 首条规则条件命中后按上游元数据过滤；默认未匹配即拒绝 |
 
-对应可选配置分别为 `adaptive`、`affinity`、`cost`、`rule`，只允许出现在同名 mode 上，保存时校验数值、回退、规则条件、RE2 正则与敏感 header。权重范围为 1–10000，缺省为 1；非加权策略不读取权重。`least_inflight` 是当前进程视图，配额是本网关观测，成本输入 token 是 body 字节数估算，均不代表远端账单或余额。启动迁移会把旧 `mode=custom` 转为旧 `custom.order`，保留原尝试、重试和高级配置；固定 failover/round_robin 不变，路由缓存升级为 `msr:v5:routes`。
+对应可选配置分别为 `adaptive`、`affinity`、`cost`、`rule`。除同名主模式外，`session_affinity` 的后备为 `adaptive` 或 `cost_first` 时可同时携带对应对象；`rule_based` 未匹配使用全部候选时也可为后备携带这些对象。规则后备支持 `session_affinity`，并可继续按 `affinity.fallback` 携带自适应或成本配置；与当前主模式和后备链无关的对象仍会被拒绝。保存时校验数值、回退、规则条件、RE2 正则与敏感 header。权重范围为 1–10000，缺省为 1；主模式或任一后备为加权策略时读取成员权重。`least_inflight` 是当前进程视图，配额是本网关观测，成本输入 token 是 body 字节数估算，均不代表远端账单或余额。`cost.default_output_tokens` 缺省为 1024；`cost.default_cache_read_tokens` 缺省为 0，表示不估算缓存读取，大于输入估算时按输入量封顶，缓存部分不再重复计普通输入价。启动迁移会把旧 `mode=custom` 转为旧 `custom.order`，保留原尝试、重试和高级配置；固定 failover/round_robin 不变，路由缓存升级为 `msr:v5:routes`。
 
 `sticky_failover` 的活动记录保存在 `policy_active_upstreams`，按 `policy_id + protocol` 唯一。只有完整 2xx 成功才写入；普通错误、传输失败、中断流和客户端取消均不换钉。并发时最后完整成功者成为活动上游。活动项被禁用、冷却、协议不符或已尝试时，仍按剩余成员正常切换；恢复后不因旧优先级自动回切。dry-run 可额外返回 `active_upstream_id` 和候选 `active`，但不修改活动记录。
 

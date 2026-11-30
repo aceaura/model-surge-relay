@@ -18,6 +18,7 @@ const _fallbackOptions = [
   'adaptive',
   'quota_aware',
   'cost_first',
+  'session_affinity',
 ];
 const _conditionSources = ['protocol', 'stream', 'text', 'header', 'body'];
 const _conditionOps = [
@@ -201,6 +202,7 @@ class _PolicyRuleEditorState extends State<PolicyRuleEditor> {
               value: _fallbackOrder,
               options: _fallbackOptions,
               labelOf: policyModeLabel,
+              tooltipOf: policyModeDescription,
               enabled: widget.enabled && _unmatched == 'all',
               decoration: const InputDecoration(border: OutlineInputBorder()),
               onChanged: (value) {

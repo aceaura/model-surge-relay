@@ -90,8 +90,8 @@ func TestConfigNormalizeAndValidate(t *testing.T) {
 		t.Fatal("rule_based affinity fallback should be invalid")
 	}
 
-	cost := (CostConfig{Currency: " USD "}).Normalize()
-	if cost.Currency != "USD" || cost.DefaultOutputTokens != 1024 {
+	cost := (CostConfig{Currency: " USD ", DefaultCacheReadTokens: 64}).Normalize()
+	if cost.Currency != "USD" || cost.DefaultOutputTokens != 1024 || cost.DefaultCacheReadTokens != 64 {
 		t.Fatalf("unexpected cost defaults: %#v", cost)
 	}
 	if err := cost.Validate(); err != nil {
@@ -99,5 +99,8 @@ func TestConfigNormalizeAndValidate(t *testing.T) {
 	}
 	if err := (CostConfig{DefaultOutputTokens: -1}).Validate(); err == nil {
 		t.Fatal("negative default_output_tokens should be invalid")
+	}
+	if err := (CostConfig{DefaultCacheReadTokens: -1}).Validate(); err == nil {
+		t.Fatal("negative default_cache_read_tokens should be invalid")
 	}
 }

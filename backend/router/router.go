@@ -87,7 +87,18 @@ func NeedsOffset(policy domain.Policy, request selection.RequestFacts) bool {
 		if policy.Config == nil || policy.Config.Rule == nil {
 			return false
 		}
-		return fallbackNeedsOffset(policy.Config.Rule.Normalize().FallbackOrder)
+		rule := policy.Config.Rule.Normalize()
+		if rule.Unmatched != "all" {
+			return false
+		}
+		fallback := rule.FallbackOrder
+		if fallback != selection.OrderSessionAffinity {
+			return fallbackNeedsOffset(fallback)
+		}
+		if request.SessionKey != "" || policy.Config.Affinity == nil {
+			return false
+		}
+		return fallbackNeedsOffset(policy.Config.Affinity.Normalize().Fallback)
 	default:
 		return false
 	}

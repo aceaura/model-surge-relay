@@ -558,12 +558,13 @@ void main() {
     expect(second.width, closeTo(third.width, 0.1));
   });
 
-  testWidgets('故障转移和轮询可拖动成员并按新顺序保存', (tester) async {
+  testWidgets('故障转移、轮询和粘性故障转移可拖动成员并按新顺序保存', (tester) async {
     final server = _Server(policies: const []);
     await _pump(tester, server);
     for (final entry in const {
       'failover': '故障转移',
       'round_robin': '轮询',
+      'sticky_failover': '粘性故障转移',
     }.entries) {
       await _openCreate(tester);
       await _enter(
@@ -976,6 +977,8 @@ void main() {
             'currency': 'USD',
             'input_micros_per_million': 100,
             'output_micros_per_million': 200,
+            'cache_read_micros_per_million': 20,
+            'request_micros': 3,
           },
           'quota': {
             'requests_per_minute': 60,
@@ -1005,6 +1008,8 @@ void main() {
     expect(find.byKey(const Key('policy-member-weight-u1')), findsNothing);
     await _selectDropdown(tester, const Key('policy-mode-field'), '成本优先');
     expect(find.textContaining('输入 100'), findsOneWidget);
+    expect(find.textContaining('缓存 20'), findsOneWidget);
+    expect(find.textContaining('单次请求 3'), findsOneWidget);
     await _enter(
       tester,
       find.byKey(const Key('policy-cost-currency-field')),
@@ -1015,10 +1020,24 @@ void main() {
       find.byKey(const Key('policy-cost-output-tokens-field')),
       '512',
     );
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-cost-cache-read-tokens-field')),
+      '-1',
+    );
+    await _save(tester);
+    expect(find.text('必须是大于或等于 0 的整数'), findsOneWidget);
+    expect(server.writes, isEmpty);
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-cost-cache-read-tokens-field')),
+      '256',
+    );
     await _save(tester);
     expect(server.writeBody()['config']['cost'], {
       'currency': 'USD',
       'default_output_tokens': 512,
+      'default_cache_read_tokens': 256,
     });
   });
 
@@ -1096,6 +1115,165 @@ void main() {
       'unmatched': 'reject',
       'fallback_order': 'failover',
     });
+  });
+
+  testWidgets('后备模式动态展示权重、自适应、成本及嵌套会话配置并完整保存', (tester) async {
+    final server = _Server(policies: const []);
+    await _pump(tester, server);
+
+    await _openCreate(tester);
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-name-field')),
+      'Session adaptive fallback',
+    );
+    await _selectOption(tester, 'u1');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '会话亲和');
+    await _selectDropdown(
+      tester,
+      const Key('policy-affinity-fallback-field'),
+      '自适应',
+    );
+    expect(find.text('后备自适应参数'), findsOneWidget);
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-adaptive-min-samples-field')),
+      '7',
+    );
+    await _save(tester);
+    expect(server.writeBody()['config']['affinity']['fallback'], 'adaptive');
+    expect(server.writeBody()['config']['adaptive']['min_samples'], 7);
+    expect(server.writeBody()['config'].containsKey('cost'), isFalse);
+
+    await _openCreate(tester);
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-name-field')),
+      'Session weighted fallback',
+    );
+    await _selectOption(tester, 'u1');
+    await _selectOption(tester, 'u2');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '会话亲和');
+    await _selectDropdown(
+      tester,
+      const Key('policy-affinity-fallback-field'),
+      '加权随机',
+    );
+    expect(find.text('后备成员权重'), findsOneWidget);
+    expect(find.byKey(const Key('policy-member-weight-u1')), findsOneWidget);
+    await _enter(tester, find.byKey(const Key('policy-member-weight-u1')), '9');
+    await _save(tester);
+    expect(
+      server.writeBody()['config']['affinity']['fallback'],
+      'weighted_random',
+    );
+    expect(server.writeBody()['upstreams'][0]['weight'], 9);
+
+    await _openCreate(tester);
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-name-field')),
+      'Rule session cost fallback',
+    );
+    await _selectOption(tester, 'u1');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '规则路由');
+    await _selectDropdown(
+      tester,
+      const Key('policy-rule-unmatched-field'),
+      '使用全部候选',
+    );
+    await _selectDropdown(
+      tester,
+      const Key('policy-rule-fallback-field'),
+      '会话亲和',
+    );
+    expect(find.text('后备会话键与调度'), findsOneWidget);
+    await _selectDropdown(
+      tester,
+      const Key('policy-affinity-fallback-field'),
+      '成本优先',
+    );
+    expect(find.text('后备成本估算'), findsOneWidget);
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-affinity-headers-field')),
+      'x-tenant-id',
+    );
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-cost-currency-field')),
+      'USD',
+    );
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-cost-output-tokens-field')),
+      '512',
+    );
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-cost-cache-read-tokens-field')),
+      '128',
+    );
+    await _save(tester);
+    final config = server.writeBody()['config'];
+    expect(config['rule']['fallback_order'], 'session_affinity');
+    expect(config['affinity'], {
+      'headers': ['x-tenant-id'],
+      'body_paths': <dynamic>[],
+      'fallback': 'cost_first',
+    });
+    expect(config['cost'], {
+      'currency': 'USD',
+      'default_output_tokens': 512,
+      'default_cache_read_tokens': 128,
+    });
+    expect(config.containsKey('adaptive'), isFalse);
+
+    await _openCreate(tester);
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-name-field')),
+      'Rejected rule fallback',
+    );
+    await _selectOption(tester, 'u1');
+    await _selectDropdown(tester, const Key('policy-mode-field'), '规则路由');
+    await _selectDropdown(
+      tester,
+      const Key('policy-rule-unmatched-field'),
+      '使用全部候选',
+    );
+    await _selectDropdown(
+      tester,
+      const Key('policy-rule-fallback-field'),
+      '加权随机',
+    );
+    expect(find.byKey(const Key('policy-member-weight-u1')), findsOneWidget);
+    await _selectDropdown(
+      tester,
+      const Key('policy-rule-fallback-field'),
+      '会话亲和',
+    );
+    await _selectDropdown(
+      tester,
+      const Key('policy-affinity-fallback-field'),
+      '成本优先',
+    );
+    expect(find.text('后备会话键与调度'), findsOneWidget);
+    expect(find.text('后备成本估算'), findsOneWidget);
+    await _selectDropdown(
+      tester,
+      const Key('policy-rule-unmatched-field'),
+      '拒绝未匹配请求',
+    );
+    expect(find.byKey(const Key('policy-member-weight-u1')), findsNothing);
+    expect(find.text('后备会话键与调度'), findsNothing);
+    expect(find.text('后备成本估算'), findsNothing);
+    await _save(tester);
+    final rejected = server.writeBody()['config'];
+    expect(rejected['rule']['unmatched'], 'reject');
+    expect(rejected.containsKey('affinity'), isFalse);
+    expect(rejected.containsKey('cost'), isFalse);
+    expect(rejected.containsKey('adaptive'), isFalse);
   });
 
   testWidgets('所有模式共享 0/1/N 尝试边界与有序 retry_on 校验', (tester) async {

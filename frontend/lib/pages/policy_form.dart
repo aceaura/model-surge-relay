@@ -97,6 +97,9 @@ class _PolicyFormState extends State<PolicyForm> {
   late final TextEditingController _costOutputTokens = TextEditingController(
     text: '${_costOutputEstimate(_source?.config?.cost?.defaultOutputTokens)}',
   );
+  late final TextEditingController _costCacheReadTokens = TextEditingController(
+    text: '${_source?.config?.cost?.defaultCacheReadTokens ?? 0}',
+  );
   late RuleConfig _ruleConfig =
       _source?.config?.rule ??
       const RuleConfig(unmatched: 'reject', fallbackOrder: 'failover');
@@ -117,10 +120,42 @@ class _PolicyFormState extends State<PolicyForm> {
   bool _dirty = false;
   bool _busy = false;
 
-  bool get _weighted =>
-      const {'weighted_random', 'weighted_round_robin'}.contains(_mode);
+  bool _isWeightedMode(String mode) =>
+      const {'weighted_random', 'weighted_round_robin'}.contains(mode);
 
-  bool get _dragOrder => _mode == 'failover' || _mode == 'round_robin';
+  String get _fallbackMode => switch (_mode) {
+    'session_affinity' => _affinityFallback,
+    'rule_based' =>
+      _ruleConfig.unmatched == 'all' ? _ruleConfig.fallbackOrder : '',
+    _ => '',
+  };
+
+  String get _nestedFallbackMode =>
+      _mode == 'rule_based' && _fallbackMode == 'session_affinity'
+      ? _affinityFallback
+      : '';
+
+  bool get _weighted =>
+      _isWeightedMode(_mode) ||
+      _isWeightedMode(_fallbackMode) ||
+      _isWeightedMode(_nestedFallbackMode);
+
+  bool get _usesAdaptive =>
+      _mode == 'adaptive' ||
+      _fallbackMode == 'adaptive' ||
+      _nestedFallbackMode == 'adaptive';
+
+  bool get _usesAffinity =>
+      _mode == 'session_affinity' ||
+      (_mode == 'rule_based' && _fallbackMode == 'session_affinity');
+
+  bool get _usesCost =>
+      _mode == 'cost_first' ||
+      _fallbackMode == 'cost_first' ||
+      _nestedFallbackMode == 'cost_first';
+
+  bool get _dragOrder =>
+      const {'failover', 'round_robin', 'sticky_failover'}.contains(_mode);
 
   String get _initialName =>
       widget.editing?.name ??
@@ -154,6 +189,7 @@ class _PolicyFormState extends State<PolicyForm> {
       _affinityBodyPaths,
       _costCurrency,
       _costOutputTokens,
+      _costCacheReadTokens,
     ]) {
       controller.addListener(_changed);
     }
@@ -177,6 +213,7 @@ class _PolicyFormState extends State<PolicyForm> {
       _affinityBodyPaths,
       _costCurrency,
       _costOutputTokens,
+      _costCacheReadTokens,
     ]) {
       controller
         ..removeListener(_changed)
@@ -241,6 +278,8 @@ class _PolicyFormState extends State<PolicyForm> {
       _costCurrency.text.trim() != (_source?.config?.cost?.currency ?? '') ||
       _costOutputTokens.text !=
           '${_costOutputEstimate(_source?.config?.cost?.defaultOutputTokens)}' ||
+      _costCacheReadTokens.text !=
+          '${_source?.config?.cost?.defaultCacheReadTokens ?? 0}' ||
       _ruleSnapshot(_ruleConfig) !=
           _ruleSnapshot(
             _source?.config?.rule ??
@@ -292,6 +331,11 @@ class _PolicyFormState extends State<PolicyForm> {
   String? _validatePositiveInt(String? value) {
     final number = int.tryParse((value ?? '').trim());
     return number == null || number < 1 ? '必须是大于或等于 1 的整数' : null;
+  }
+
+  String? _validateNonNegativeInt(String? value) {
+    final number = int.tryParse((value ?? '').trim());
+    return number == null || number < 0 ? '必须是大于或等于 0 的整数' : null;
   }
 
   List<String> _csvValues(TextEditingController controller) => [
@@ -385,7 +429,7 @@ class _PolicyFormState extends State<PolicyForm> {
           for (final condition in retryConditions)
             if (_retryOn.contains(condition)) condition,
         ],
-        adaptive: _mode == 'adaptive'
+        adaptive: _usesAdaptive
             ? AdaptiveConfig(
                 minSamples: int.parse(_adaptiveMinSamples.text.trim()),
                 exploreEvery: int.parse(_adaptiveExploreEvery.text.trim()),
@@ -394,17 +438,20 @@ class _PolicyFormState extends State<PolicyForm> {
                 ),
               )
             : null,
-        affinity: _mode == 'session_affinity'
+        affinity: _usesAffinity
             ? AffinityConfig(
                 headers: _csvValues(_affinityHeaders),
                 bodyPaths: _csvValues(_affinityBodyPaths),
                 fallback: _affinityFallback,
               )
             : null,
-        cost: _mode == 'cost_first'
+        cost: _usesCost
             ? CostConfig(
                 currency: _costCurrency.text.trim(),
                 defaultOutputTokens: int.parse(_costOutputTokens.text.trim()),
+                defaultCacheReadTokens: int.parse(
+                  _costCacheReadTokens.text.trim(),
+                ),
               )
             : null,
         rule: _mode == 'rule_based' ? _ruleConfig : null,
@@ -723,157 +770,174 @@ class _PolicyFormState extends State<PolicyForm> {
   );
 
   List<Widget>? _modeSpecificConfiguration() {
-    final content = switch (_mode) {
-      'weighted_random' || 'weighted_round_robin' => _modeInfo(
-        '成员权重',
-        '在下方成员顺序列表逐行设置权重，范围 1–10000；权重只影响当前分组。',
-      ),
-      'adaptive' => FormSection(
-        title: '自适应参数',
-        desc: '冷启动采样后按预计完成时间排序，并保留周期探索。',
-        child: Column(
-          children: [
-            FormRow2(
-              _positiveIntField(
-                key: const Key('policy-adaptive-min-samples-field'),
-                label: '最少性能样本数',
-                controller: _adaptiveMinSamples,
-              ),
-              _positiveIntField(
-                key: const Key('policy-adaptive-explore-every-field'),
-                label: '每隔多少次请求探索',
-                controller: _adaptiveExploreEvery,
-              ),
-            ),
-            const SizedBox(height: 16),
-            _positiveIntField(
-              key: const Key('policy-adaptive-output-tokens-field'),
-              label: '默认输出 Token 估算',
-              controller: _adaptiveOutputTokens,
-            ),
-          ],
+    final sections = <Widget>[
+      if (_weighted)
+        _modeInfo(
+          _isWeightedMode(_mode) ? '成员权重' : '后备成员权重',
+          '在下方成员顺序列表逐行设置权重，范围 1–10000；权重只影响当前分组。',
         ),
-      ),
-      'quota_aware' => FormSection(
-        title: '上游配额',
-        desc: '每分钟和每日限额按上游分别设置，0 表示不限制；已耗尽的成员会被排除。',
-        child: _memberMetadataSummary(),
-      ),
-      'cost_first' => FormSection(
-        title: '成本估算',
-        desc: '货币代码需与上游定价一致；价格在上游的路由元数据中设置。',
-        child: Column(
-          children: [
-            FormRow2(
-              LabeledField(
-                label: '货币代码',
-                hint: '留空则接受任意已配置货币',
-                child: TextFormField(
-                  key: const Key('policy-cost-currency-field'),
-                  controller: _costCurrency,
-                  enabled: !_busy,
-                  decoration: const InputDecoration(
-                    hintText: '例如 USD',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-              ),
-              _positiveIntField(
-                key: const Key('policy-cost-output-tokens-field'),
-                label: '默认输出 Token 估算',
-                controller: _costOutputTokens,
-              ),
-            ),
-            const SizedBox(height: 14),
-            _memberMetadataSummary(),
-          ],
+      if (_mode == 'quota_aware')
+        FormSection(
+          title: '上游配额',
+          desc: '每分钟和每日限额按上游分别设置，0 表示不限制；已耗尽的成员会被排除。',
+          child: _memberMetadataSummary(),
         ),
-      ),
-      'session_affinity' => FormSection(
-        title: '会话键与后备调度',
-        desc: '按顺序从 Header、Body JSON Pointer 提取会话键；找不到时使用后备模式。',
-        child: Column(
-          children: [
-            FormRow2(
-              LabeledField(
-                label: '会话 Header',
-                hint: '逗号分隔；禁止认证与 Cookie 请求头',
-                child: TextFormField(
-                  key: const Key('policy-affinity-headers-field'),
-                  controller: _affinityHeaders,
-                  enabled: !_busy,
-                  decoration: const InputDecoration(
-                    hintText: '例如 x-session-id, x-tenant-id',
-                    border: OutlineInputBorder(),
-                  ),
-                  validator: _validateAffinityHeaders,
-                ),
-              ),
-              LabeledField(
-                label: 'Body 路径',
-                hint: '逗号分隔的 JSON Pointer',
-                child: TextFormField(
-                  key: const Key('policy-affinity-body-paths-field'),
-                  controller: _affinityBodyPaths,
-                  enabled: !_busy,
-                  decoration: const InputDecoration(
-                    hintText: '例如 /metadata/session, /user/id',
-                    border: OutlineInputBorder(),
-                  ),
-                  validator: _validateAffinityBodyPaths,
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-            LabeledField(
-              label: '缺少会话键时的后备模式',
-              child: StyledDropdown(
-                key: const Key('policy-affinity-fallback-field'),
-                value: _affinityFallback,
-                options: const [
-                  'failover',
-                  'round_robin',
-                  'random',
-                  'weighted_random',
-                  'weighted_round_robin',
-                  'least_inflight',
-                  'adaptive',
-                  'quota_aware',
-                  'cost_first',
-                ],
-                labelOf: policyModeLabel,
-                tooltipOf: policyModeDescription,
-                enabled: !_busy,
-                decoration: const InputDecoration(border: OutlineInputBorder()),
-                onChanged: (value) {
-                  if (value == null) return;
-                  _mutate(() => _affinityFallback = value);
-                },
-              ),
-            ),
-          ],
+      if (_mode == 'rule_based')
+        FormSection(
+          title: '规则与未匹配行为',
+          desc: '按顺序使用第一条命中规则；规则可筛选上游区域、合规、能力和标签。',
+          child: PolicyRuleEditor(
+            key: const Key('policy-rule-editor'),
+            initialValue: _ruleConfig,
+            enabled: !_busy,
+            onChanged: (value) {
+              _mutate(() {
+                _ruleConfig = value;
+                _ruleError = null;
+              });
+            },
+          ),
         ),
-      ),
-      'rule_based' => FormSection(
-        title: '规则与未匹配行为',
-        desc: '按顺序使用第一条命中规则；规则可筛选上游区域、合规、能力和标签。',
-        child: PolicyRuleEditor(
-          key: const Key('policy-rule-editor'),
-          initialValue: _ruleConfig,
-          enabled: !_busy,
-          onChanged: (value) {
-            _mutate(() {
-              _ruleConfig = value;
-              _ruleError = null;
-            });
-          },
-        ),
-      ),
-      _ => null,
-    };
-    if (content == null) return null;
-    return [const SizedBox(height: 20), content];
+      if (_usesAffinity) _affinityConfiguration(),
+      if (_usesAdaptive) _adaptiveConfiguration(),
+      if (_usesCost) _costConfiguration(),
+    ];
+    if (sections.isEmpty) return null;
+    return [
+      for (final section in sections) ...[const SizedBox(height: 20), section],
+    ];
   }
+
+  Widget _adaptiveConfiguration() => FormSection(
+    title: _mode == 'adaptive' ? '自适应参数' : '后备自适应参数',
+    desc: '冷启动采样后按预计完成时间排序，并保留周期探索。',
+    child: Column(
+      children: [
+        FormRow2(
+          _positiveIntField(
+            key: const Key('policy-adaptive-min-samples-field'),
+            label: '最少性能样本数',
+            controller: _adaptiveMinSamples,
+          ),
+          _positiveIntField(
+            key: const Key('policy-adaptive-explore-every-field'),
+            label: '每隔多少次请求探索',
+            controller: _adaptiveExploreEvery,
+          ),
+        ),
+        const SizedBox(height: 16),
+        _positiveIntField(
+          key: const Key('policy-adaptive-output-tokens-field'),
+          label: '默认输出 Token 估算',
+          controller: _adaptiveOutputTokens,
+        ),
+      ],
+    ),
+  );
+
+  Widget _costConfiguration() => FormSection(
+    title: _mode == 'cost_first' ? '成本估算' : '后备成本估算',
+    desc: '货币代码需与上游定价一致；缓存读取部分按缓存价计算，不重复计普通输入价。',
+    child: Column(
+      children: [
+        FormRow2(
+          LabeledField(
+            label: '货币代码',
+            hint: '留空则接受任意已配置货币',
+            child: TextFormField(
+              key: const Key('policy-cost-currency-field'),
+              controller: _costCurrency,
+              enabled: !_busy,
+              decoration: const InputDecoration(
+                hintText: '例如 USD',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ),
+          _positiveIntField(
+            key: const Key('policy-cost-output-tokens-field'),
+            label: '默认输出 Token 估算',
+            controller: _costOutputTokens,
+          ),
+        ),
+        const SizedBox(height: 16),
+        _nonNegativeIntField(
+          key: const Key('policy-cost-cache-read-tokens-field'),
+          label: '默认缓存读取 Token 估算',
+          hint: '预计命中的输入 Token 数；0 表示不估算缓存读取，超过输入估算时按输入量封顶',
+          controller: _costCacheReadTokens,
+        ),
+        const SizedBox(height: 14),
+        _memberMetadataSummary(),
+      ],
+    ),
+  );
+
+  Widget _affinityConfiguration() => FormSection(
+    title: _mode == 'session_affinity' ? '会话键与后备调度' : '后备会话键与调度',
+    desc: '按顺序从 Header、Body JSON Pointer 提取会话键；找不到时使用后备模式。',
+    child: Column(
+      children: [
+        FormRow2(
+          LabeledField(
+            label: '会话 Header',
+            hint: '逗号分隔；禁止认证与 Cookie 请求头',
+            child: TextFormField(
+              key: const Key('policy-affinity-headers-field'),
+              controller: _affinityHeaders,
+              enabled: !_busy,
+              decoration: const InputDecoration(
+                hintText: '例如 x-session-id, x-tenant-id',
+                border: OutlineInputBorder(),
+              ),
+              validator: _validateAffinityHeaders,
+            ),
+          ),
+          LabeledField(
+            label: 'Body 路径',
+            hint: '逗号分隔的 JSON Pointer',
+            child: TextFormField(
+              key: const Key('policy-affinity-body-paths-field'),
+              controller: _affinityBodyPaths,
+              enabled: !_busy,
+              decoration: const InputDecoration(
+                hintText: '例如 /metadata/session, /user/id',
+                border: OutlineInputBorder(),
+              ),
+              validator: _validateAffinityBodyPaths,
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        LabeledField(
+          label: '缺少会话键时的后备模式',
+          child: StyledDropdown(
+            key: const Key('policy-affinity-fallback-field'),
+            value: _affinityFallback,
+            options: const [
+              'failover',
+              'round_robin',
+              'random',
+              'weighted_random',
+              'weighted_round_robin',
+              'least_inflight',
+              'adaptive',
+              'quota_aware',
+              'cost_first',
+            ],
+            labelOf: policyModeLabel,
+            tooltipOf: policyModeDescription,
+            enabled: !_busy,
+            decoration: const InputDecoration(border: OutlineInputBorder()),
+            onChanged: (value) {
+              if (value == null) return;
+              _mutate(() => _affinityFallback = value);
+            },
+          ),
+        ),
+      ],
+    ),
+  );
 
   Widget _positiveIntField({
     required Key key,
@@ -888,6 +952,24 @@ class _PolicyFormState extends State<PolicyForm> {
       keyboardType: TextInputType.number,
       decoration: const InputDecoration(border: OutlineInputBorder()),
       validator: _validatePositiveInt,
+    ),
+  );
+
+  Widget _nonNegativeIntField({
+    required Key key,
+    required String label,
+    required String hint,
+    required TextEditingController controller,
+  }) => LabeledField(
+    label: label,
+    hint: hint,
+    child: TextFormField(
+      key: key,
+      controller: controller,
+      enabled: !_busy,
+      keyboardType: TextInputType.number,
+      decoration: const InputDecoration(border: OutlineInputBorder()),
+      validator: _validateNonNegativeInt,
     ),
   );
 
@@ -961,7 +1043,8 @@ class _PolicyFormState extends State<PolicyForm> {
     final pricing = upstream.routing.pricing;
     if (pricing.isEmpty) return '未配置价格';
     return '${pricing.currency} · 输入 ${pricing.inputMicrosPerMillion} · 输出 '
-        '${pricing.outputMicrosPerMillion} 微单位/百万 Token';
+        '${pricing.outputMicrosPerMillion} · 缓存 ${pricing.cacheReadMicrosPerMillion} '
+        '微单位/百万 Token\n单次请求 ${pricing.requestMicros} 微单位';
   }
 
   Widget _upstreamsSection() => CollapsibleSection(

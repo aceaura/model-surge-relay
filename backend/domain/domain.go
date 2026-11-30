@@ -187,18 +187,44 @@ func ValidatePolicyInput(input PolicyInput) error {
 	return nil
 }
 
+func strategyConfigAssociations(mode SelectionOrder, config *StrategyConfig) (adaptive, affinity, cost bool) {
+	adaptive = mode == OrderAdaptive
+	affinity = mode == OrderSessionAffinity
+	cost = mode == OrderCostFirst
+
+	fallback := ""
+	if mode == OrderSessionAffinity && config.Affinity != nil {
+		fallback = config.Affinity.Normalize().Fallback
+	}
+	if mode == OrderRuleBased && config.Rule != nil {
+		rule := config.Rule.Normalize()
+		if rule.Unmatched == "all" {
+			fallback = rule.FallbackOrder
+			affinity = fallback == selection.OrderSessionAffinity
+		}
+	}
+	nestedFallback := ""
+	if mode == OrderRuleBased && fallback == selection.OrderSessionAffinity && config.Affinity != nil {
+		nestedFallback = config.Affinity.Normalize().Fallback
+	}
+	adaptive = adaptive || fallback == selection.OrderAdaptive || nestedFallback == selection.OrderAdaptive
+	cost = cost || fallback == selection.OrderCostFirst || nestedFallback == selection.OrderCostFirst
+	return adaptive, affinity, cost
+}
+
 func validateStrategyConfig(mode SelectionOrder, config *StrategyConfig) error {
 	if config == nil {
 		return nil
 	}
-	if config.Adaptive != nil && mode != OrderAdaptive {
-		return apperr.Field(apperr.InvalidRequest, "config.adaptive", "adaptive config is only valid for adaptive mode")
+	adaptiveAllowed, affinityAllowed, costAllowed := strategyConfigAssociations(mode, config)
+	if config.Adaptive != nil && !adaptiveAllowed {
+		return apperr.Field(apperr.InvalidRequest, "config.adaptive", "adaptive config is not used by this mode or its fallback chain")
 	}
-	if config.Affinity != nil && mode != OrderSessionAffinity {
-		return apperr.Field(apperr.InvalidRequest, "config.affinity", "affinity config is only valid for session_affinity mode")
+	if config.Affinity != nil && !affinityAllowed {
+		return apperr.Field(apperr.InvalidRequest, "config.affinity", "affinity config is not used by this mode or its fallback chain")
 	}
-	if config.Cost != nil && mode != OrderCostFirst {
-		return apperr.Field(apperr.InvalidRequest, "config.cost", "cost config is only valid for cost_first mode")
+	if config.Cost != nil && !costAllowed {
+		return apperr.Field(apperr.InvalidRequest, "config.cost", "cost config is not used by this mode or its fallback chain")
 	}
 	if config.Rule != nil && mode != OrderRuleBased {
 		return apperr.Field(apperr.InvalidRequest, "config.rule", "rule config is only valid for rule_based mode")

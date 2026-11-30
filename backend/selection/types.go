@@ -112,10 +112,13 @@ func (config AffinityConfig) Validate() error {
 	}
 }
 
-// CostConfig controls currency matching and default output estimation.
+// CostConfig controls currency matching and default token estimation. Cached
+// input is billed at CacheReadMicrosPerMillion instead of the ordinary input
+// price; zero preserves the legacy no-cache estimate.
 type CostConfig struct {
-	Currency            string `json:"currency"`
-	DefaultOutputTokens int64  `json:"default_output_tokens"`
+	Currency               string `json:"currency"`
+	DefaultOutputTokens    int64  `json:"default_output_tokens"`
+	DefaultCacheReadTokens int64  `json:"default_cache_read_tokens"`
 }
 
 // Normalize returns a copy with defaults and canonical whitespace applied.
@@ -127,10 +130,13 @@ func (config CostConfig) Normalize() CostConfig {
 	return config
 }
 
-// Validate rejects a non-positive default output estimate.
+// Validate rejects invalid default token estimates.
 func (config CostConfig) Validate() error {
 	if config.DefaultOutputTokens < 1 {
 		return fmt.Errorf("cost default_output_tokens must be at least 1")
+	}
+	if config.DefaultCacheReadTokens < 0 {
+		return fmt.Errorf("cost default_cache_read_tokens must not be negative")
 	}
 	return nil
 }
