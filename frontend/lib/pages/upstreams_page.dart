@@ -1078,7 +1078,6 @@ class _UpstreamFormState extends State<UpstreamForm> {
           child: TextFormField(
             key: const Key('upstream-name-field'),
             controller: _name,
-            autofocus: true,
             decoration: const InputDecoration(
               hintText: '例如 主账号 / 备用端点',
               border: OutlineInputBorder(),

@@ -604,7 +604,6 @@ class _PolicyFormState extends State<PolicyForm> {
           child: TextFormField(
             key: const Key('policy-name-field'),
             controller: _name,
-            autofocus: true,
             enabled: !_busy,
             decoration: const InputDecoration(
               hintText: '例如 主模型池 / 低成本池',

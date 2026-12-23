@@ -203,7 +203,6 @@ class _DownstreamFormState extends State<DownstreamForm> {
           child: TextFormField(
             key: const Key('downstream-name-field'),
             controller: _name,
-            autofocus: true,
             decoration: const InputDecoration(
               hintText: '例如 gpt-4o-pool',
               border: OutlineInputBorder(),
