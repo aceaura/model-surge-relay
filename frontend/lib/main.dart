@@ -22,7 +22,7 @@ Future<void> main() async {
     const WindowOptions(
       size: Size(1180, 760),
       minimumSize: Size(900, 600),
-      title: 'ModelSurge Relay 管理端',
+      title: 'ModelSurge Relay 配置中心',
       titleBarStyle: TitleBarStyle.normal,
     ),
     () async {
@@ -38,7 +38,7 @@ class AdminApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'ModelSurge Relay 管理端',
+    title: 'ModelSurge Relay 配置中心',
     debugShowCheckedModeBanner: false,
     theme: buildAppTheme(),
     darkTheme: buildAppDarkTheme(),
