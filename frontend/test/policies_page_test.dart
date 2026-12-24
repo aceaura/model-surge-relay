@@ -278,7 +278,7 @@ class _Server {
 Map<String, dynamic> _config({
   int maxAttempts = 4,
   List<String> retryOn = const ['transport', 'status_429', 'status_5xx'],
-}) => {'max_attempts': maxAttempts, 'retry_on': retryOn};
+}) => {'max_attempts': maxAttempts, 'retry_on': retryOn, 'retry_backoff_ms': 0};
 
 Future<void> _pump(
   WidgetTester tester,
@@ -441,13 +441,65 @@ void main() {
     expect(find.text('没有符合当前搜索与过滤条件的分组。'), findsOneWidget);
   });
 
+  testWidgets('搜索关键字进入编辑并取消返回后芯片与过滤结果保持一致', (tester) async {
+    final upstreams = [
+      upstreamJson(id: 'u1', name: 'Alpha', nativeModel: 'gpt-alpha'),
+      upstreamJson(id: 'u2', name: 'Beta', nativeModel: 'gpt-beta'),
+    ];
+    final server = _Server(
+      upstreams: upstreams,
+      policies: [
+        _policyJson(
+          id: 'p1',
+          name: 'Primary standby',
+          note: 'primary',
+          upstreams: upstreams,
+          upstreamIds: const ['u1'],
+        ),
+        _policyJson(
+          id: 'p2',
+          name: 'Secondary pool',
+          note: 'secondary',
+          upstreams: upstreams,
+          upstreamIds: const ['u2'],
+        ),
+      ],
+    );
+    await _pump(tester, server);
+
+    await tester.enterText(
+      find.byKey(const Key('summary-search-field')),
+      'standby ',
+    );
+    await tester.pump();
+    expect(find.text('Primary standby'), findsOneWidget);
+    expect(find.text('Secondary pool'), findsNothing);
+
+    await tester.tap(find.byTooltip('编辑分组').first);
+    await tester.pumpAndSettle();
+    expect(find.byType(FormPage), findsOneWidget);
+
+    await _tap(tester, find.text('取消').last);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(FormPage), findsNothing);
+    expect(find.text('standby'), findsOneWidget);
+    expect(find.text('Primary standby'), findsOneWidget);
+    expect(find.text('Secondary pool'), findsNothing);
+
+    await _tap(tester, find.text('standby'));
+    expect(find.text('standby'), findsNothing);
+    expect(find.text('Primary standby'), findsOneWidget);
+    expect(find.text('Secondary pool'), findsOneWidget);
+  });
+
   testWidgets('复选目录去重，按钮排序和成员启停随分组本体一次 POST 聚合保存', (tester) async {
     final server = _Server();
     await _pump(tester, server);
     await _openCreate(tester);
 
     expect(find.byType(FormPage), findsOneWidget);
-    expect(find.byType(CollapsibleSection), findsNWidgets(4));
+    expect(find.byType(CollapsibleSection), findsNWidgets(5));
     expect(find.text('拖拽顺序'), findsOneWidget);
     expect(find.text('启用分组'), findsNothing);
     await _enter(
@@ -534,7 +586,11 @@ void main() {
       'note': 'ordered note',
       'enabled': true,
       'mode': 'failover',
-      'config': {'max_attempts': 0, 'retry_on': retryConditions},
+      'config': {
+        'max_attempts': 0,
+        'retry_on': retryConditions,
+        'retry_backoff_ms': 0,
+      },
       'upstreams': [
         {'upstream_id': 'u2', 'enabled': true, 'weight': 1},
         {'upstream_id': 'u1', 'enabled': false, 'weight': 1},
@@ -748,6 +804,7 @@ void main() {
     expect(server.writeBody()['config'], {
       'max_attempts': 0,
       'retry_on': retryConditions,
+      'retry_backoff_ms': 0,
     });
     expect(server.writeBody().containsKey('id'), isFalse);
   });
@@ -939,6 +996,7 @@ void main() {
     expect(server.writeBody()['config'], {
       'max_attempts': 0,
       'retry_on': retryConditions,
+      'retry_backoff_ms': 0,
     });
   });
 
@@ -978,6 +1036,7 @@ void main() {
       'min_samples': 9,
       'explore_every': 16,
       'default_output_tokens': 1024,
+      'half_life_seconds': 300,
     });
     expect(server.writeBody()['upstreams'].single['weight'], 7);
     await tester.tap(find.byTooltip('拷贝创建'));
@@ -1140,10 +1199,13 @@ void main() {
             'capabilities': <dynamic>[],
             'tags': <String, dynamic>{},
           },
+          'percent': 0,
         },
       ],
       'unmatched': 'reject',
       'fallback_order': 'failover',
+      'timezone': 'Local',
+      'continue_on_empty': false,
     });
   });
 
@@ -1374,6 +1436,7 @@ void main() {
     expect(server.writeBody()['config'], {
       'max_attempts': 2,
       'retry_on': ['status_429', 'status_5xx'],
+      'retry_backoff_ms': 0,
     });
 
     await _openCreate(tester);
@@ -1392,6 +1455,7 @@ void main() {
     expect(server.writeBody()['config'], {
       'max_attempts': 1,
       'retry_on': <String>[],
+      'retry_backoff_ms': 0,
     });
   });
 
@@ -1421,6 +1485,7 @@ void main() {
     expect(server.writeBody()['config'], {
       'max_attempts': 8,
       'retry_on': retryConditions,
+      'retry_backoff_ms': 0,
     });
   });
 
@@ -1510,6 +1575,7 @@ void main() {
     expect(server.writeBody()['config'], {
       'max_attempts': 7,
       'retry_on': ['transport', 'status_429', 'status_5xx'],
+      'retry_backoff_ms': 0,
     });
     expect(server.writeBody()['upstreams'], [
       {'upstream_id': 'u2', 'enabled': true, 'weight': 1},
@@ -1785,7 +1851,7 @@ void main() {
       matching: find.byType(Align),
     );
     expect(find.byType(FormPage), findsOneWidget);
-    expect(find.byType(CollapsibleSection), findsNWidgets(4));
+    expect(find.byType(CollapsibleSection), findsNWidgets(5));
     expect(find.text('成员原生能力概览'), findsOneWidget);
     expect(section, findsOneWidget);
 
@@ -1798,9 +1864,7 @@ void main() {
     ]) {
       expect(
         sectionTop,
-        greaterThan(
-          tester.getTopLeft(find.byKey(Key(key))).dy,
-        ),
+        greaterThan(tester.getTopLeft(find.byKey(Key(key))).dy),
       );
     }
 
@@ -1816,17 +1880,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getSize(sectionBody).height, greaterThan(0));
     expect(find.text(note), findsOneWidget);
-    expect(
-      find.text('0 个已选成员 · 按协议汇总识图与推理档'),
-      findsOneWidget,
-    );
+    expect(find.text('0 个已选成员 · 按协议汇总识图与推理档'), findsOneWidget);
 
     await _selectOption(tester, 'u1');
     await tester.pumpAndSettle();
-    expect(
-      find.text('1 个已选成员 · 按协议汇总识图与推理档'),
-      findsOneWidget,
-    );
+    expect(find.text('1 个已选成员 · 按协议汇总识图与推理档'), findsOneWidget);
     expect(find.text('mixed'), findsNothing);
     expect(find.text('unknown'), findsNothing);
     expect(find.textContaining('全支持（supported）'), findsOneWidget);
@@ -1849,10 +1907,7 @@ void main() {
 
     await _selectOption(tester, 'u4');
     await tester.pumpAndSettle();
-    expect(
-      find.text('4 个已选成员 · 按协议汇总识图与推理档'),
-      findsOneWidget,
-    );
+    expect(find.text('4 个已选成员 · 按协议汇总识图与推理档'), findsOneWidget);
     expect(
       find.byKey(const Key('policy-cap-protocol-anthropic')),
       findsOneWidget,
@@ -1860,10 +1915,7 @@ void main() {
 
     await _tap(tester, find.byKey(const Key('policy-member-remove-u2')));
     await tester.pumpAndSettle();
-    expect(
-      find.text('3 个已选成员 · 按协议汇总识图与推理档'),
-      findsOneWidget,
-    );
+    expect(find.text('3 个已选成员 · 按协议汇总识图与推理档'), findsOneWidget);
     expect(
       tester
           .widget<Text>(find.byKey(const Key('policy-cap-vision-openai_chat')))
@@ -1950,15 +2002,10 @@ void main() {
     await tester.pumpAndSettle();
 
     final section = find.byKey(const Key('policy-capabilities-section'));
-    expect(
-      find.text('2 个已选成员 · 按协议汇总识图与推理档'),
-      findsOneWidget,
-    );
+    expect(find.text('2 个已选成员 · 按协议汇总识图与推理档'), findsOneWidget);
     expect(
       tester
-          .getSize(
-            find.descendant(of: section, matching: find.byType(Align)),
-          )
+          .getSize(find.descendant(of: section, matching: find.byType(Align)))
           .height,
       0,
     );

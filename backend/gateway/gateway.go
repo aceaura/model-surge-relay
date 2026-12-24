@@ -20,6 +20,7 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/domain"
 	"github.com/aceaura/model-surge-relay/backend/protocol"
 	"github.com/aceaura/model-surge-relay/backend/proxy"
+	"github.com/aceaura/model-surge-relay/backend/ratelimit"
 	"github.com/aceaura/model-surge-relay/backend/reqlog"
 	"github.com/aceaura/model-surge-relay/backend/router"
 	"github.com/aceaura/model-surge-relay/backend/runtime"
@@ -50,12 +51,13 @@ type LogSink interface {
 }
 
 type Server struct {
-	Store    *store.Store
-	Runtime  *runtime.Manager
-	Client   *http.Client
-	Settings *settings.Service
-	Logs     LogSink
-	Logger   Logger
+	Store       *store.Store
+	Runtime     *runtime.Manager
+	Client      *http.Client
+	Settings    *settings.Service
+	Logs        LogSink
+	Logger      Logger
+	RateLimiter *ratelimit.Limiter
 }
 
 func (s *Server) gatewayKey() string {
@@ -143,7 +145,7 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 	var totalUsage domain.Usage
 	attemptUsages := make(map[int]domain.Usage)
 	var route domain.Route
-	var lastSelection *router.Selection
+	namesByID := make(map[string]string)
 	var capture *reqlog.LimitedBuffer
 	defer func() {
 		entry.Duration = time.Since(started)
@@ -155,42 +157,48 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 					Protocol: string(adapter.Protocol()), Status: entry.Status, StatusClass: reqlog.StatusClass(entry.Status, entry.Error),
 					ErrorCode: entry.Error, Stream: decision.Facts.Stream, DurationMS: entry.Duration.Milliseconds(), Trace: encoded,
 					InputTokens: totalUsage.InputTokens, OutputTokens: totalUsage.OutputTokens, CacheReadTokens: totalUsage.CacheReadTokens,
-					RequestBody: capturedRequest}
+					RequestBody: capturedRequest, Attempts: make([]reqlog.AttemptRow, 0, len(decision.Attempts))}
 				if route.Downstream.ID != "" {
 					log.DownstreamID, log.DownstreamName = route.Downstream.ID, route.Downstream.Name
 					log.PolicyID, log.PolicyName, log.Mode = route.Policy.Policy.ID, route.Policy.Policy.Name, string(route.Policy.Policy.Mode)
 				}
-				log.UpstreamID = entry.UpstreamID
 				for _, attempt := range decision.Attempts {
-					if attempt.Chosen == "" {
+					if attempt.Chosen == "" || attempt.Outcome == nil {
 						continue
 					}
-					row := reqlog.AttemptRow{RequestID: requestID, Seq: attempt.Seq, UpstreamID: attempt.Chosen}
+					row := reqlog.AttemptRow{RequestID: requestID, Seq: len(log.Attempts) + 1, UpstreamID: attempt.Chosen}
 					usage := attemptUsages[attempt.Seq]
 					row.InputTokens, row.OutputTokens, row.CacheReadTokens = usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens
-					for _, candidate := range attempt.Selection.Candidates {
-						if candidate.UpstreamID == attempt.Chosen {
-							row.UpstreamName = candidate.Name
-							if attempt.Outcome != nil && attempt.Outcome.Retry.Decision == trace.DecisionRetry {
-								row.Retried = true
+					row.UpstreamName = namesByID[attempt.Chosen]
+					if row.UpstreamName == "" {
+						for _, candidate := range attempt.Selection.Candidates {
+							if candidate.UpstreamID == attempt.Chosen {
+								row.UpstreamName = candidate.Name
+								break
 							}
 						}
 					}
-					if attempt.Outcome != nil {
-						outcome := attempt.Outcome
-						row.StartedAt, row.TTFBMS, row.DurationMS, row.Status = outcome.StartedAt, outcome.TTFBMS, outcome.DurationMS, outcome.Status
-						row.ErrorKind, row.Committed, row.Cooled, row.RetryReason = outcome.ErrorKind, outcome.Committed, outcome.Cooled, outcome.Retry.Reason
-						if outcome.Retry.Decision == trace.DecisionRetry {
-							row.Retried = true
-						}
+					if row.UpstreamName == "" {
+						row.UpstreamName = attempt.Chosen
 					}
-					if attempt.Outcome != nil && entry.UpstreamID == row.UpstreamID && log.UpstreamName == "" {
-						log.UpstreamName = row.UpstreamName
-					}
+					outcome := attempt.Outcome
+					row.StartedAt, row.TTFBMS, row.DurationMS, row.Status = outcome.StartedAt, outcome.TTFBMS, outcome.DurationMS, outcome.Status
+					row.ErrorKind, row.Committed, row.Cooled, row.RetryReason = outcome.ErrorKind, outcome.Committed, outcome.Cooled, outcome.Retry.Reason
 					log.Attempts = append(log.Attempts, row)
-					if log.TTFBMS == nil {
-						log.TTFBMS = row.TTFBMS
-					}
+				}
+				// retried 只在后面确实发起了下一次真实 attempt 时为 true。
+				for i := range log.Attempts {
+					log.Attempts[i].Retried = i < len(log.Attempts)-1
+				}
+				if len(log.Attempts) > 0 {
+					last := log.Attempts[len(log.Attempts)-1]
+					log.TTFBMS = last.TTFBMS
+					log.UpstreamName = last.UpstreamName
+					log.UpstreamID = last.UpstreamID
+				} else {
+					log.TTFBMS = nil
+					log.UpstreamName = ""
+					log.UpstreamID = ""
 				}
 				if capture != nil {
 					log.ResponseBody = reqlog.RedactResponse(capture.String())
@@ -209,12 +217,15 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		switch {
 		case status == http.StatusBadRequest:
 			reason = trace.TerminalInvalidRequest
+		case status == http.StatusTooManyRequests && code == string(apperr.RateLimitExceeded):
+			reason = trace.TerminalRejected
 		case status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound:
 			reason = trace.TerminalRejected
 		case status == http.StatusServiceUnavailable && code == string(apperr.NoAvailableUpstream):
 			reason = trace.TerminalNoCandidates
 		}
-		recorder.Terminate(reason, lastSelection)
+		// Terminate 幂等：若上面已显式标记终态原因（如 max_attempts），此处不会覆盖。
+		recorder.Terminate(reason, nil)
 		adapter.WriteError(w, status, code, message, param...)
 	}
 
@@ -232,17 +243,43 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 	}
 	route, err = s.Store.Route(r.Context(), model)
 	if err != nil {
-		s.writeStoreError(w, adapter, &entry, err)
+		e := apperr.From(err)
+		writeError(apperr.Status(e.Code), string(e.Code), e.Message)
 		return
 	}
 	// Only a stored public Downstream name is safe for logs. An unknown model is
 	// attacker-controlled text and could otherwise be used to inject secrets.
 	entry.Model = route.Downstream.Name
 	entry.PolicyID = route.Policy.Policy.ID
+	for _, edge := range route.Policy.Upstreams {
+		if edge.Upstream.ID != "" {
+			namesByID[edge.Upstream.ID] = edge.Upstream.Name
+		}
+	}
 	if !route.Downstream.Enabled {
 		writeError(http.StatusForbidden, string(apperr.Disabled), "downstream model is disabled")
 		return
 	}
+
+	// 下游限速：鉴权、Route 解析与 Enabled 检查之后，States / ReserveOffset / Select 之前。
+	if s.RateLimiter != nil && (route.Downstream.RPM > 0 || route.Downstream.MaxConcurrency > 0) {
+		release, allowed, retryAfterSec, remaining := s.RateLimiter.Acquire(r.Context(), route.Downstream.ID, route.Downstream.RPM, route.Downstream.MaxConcurrency)
+		defer release()
+		if route.Downstream.RPM > 0 {
+			w.Header().Set("X-RateLimit-Limit", strconv.Itoa(route.Downstream.RPM))
+			w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
+		}
+		if !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfterSec))
+			if route.Downstream.RPM > 0 {
+				w.Header().Set("X-RateLimit-Limit", strconv.Itoa(route.Downstream.RPM))
+			}
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			writeError(http.StatusTooManyRequests, string(apperr.RateLimitExceeded), "downstream rate limit exceeded")
+			return
+		}
+	}
+
 	states, err := s.Runtime.States(r.Context())
 	if err != nil {
 		writeError(http.StatusInternalServerError, string(apperr.Internal), "load upstream runtime")
@@ -265,7 +302,6 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 	recorder.Route(route, trace.RetrySummaryFromStrategy(policy.EffectiveStrategy().Config), maxAttempts)
 	preSelection, _, capableIDs := StaticCapabilityPlan(route, adapter.Protocol(), facts.Requirements, facts.Body)
 	if ProtocolEligibleCount(route, adapter.Protocol()) > 0 && len(capableIDs) == 0 {
-		lastSelection = &preSelection
 		entry.Status = http.StatusBadRequest
 		entry.Error = string(apperr.CapabilityUnsupported)
 		recorder.Terminate(trace.TerminalAllExcluded, &preSelection)
@@ -277,7 +313,7 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		writeError(http.StatusInternalServerError, string(apperr.Internal), "generate request seed")
 		return
 	}
-	windows, err := s.Runtime.CurrentUsageWindows(r.Context())
+	windows, err := s.Runtime.CurrentQuotaUsage(r.Context())
 	if err != nil {
 		writeError(http.StatusInternalServerError, string(apperr.Internal), "load upstream usage")
 		return
@@ -306,31 +342,51 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 
 	recorder.Context(options.Offset, seed, options.ActiveUpstreamID, router.NeedsOffset(policy, facts))
 	tried := make(map[string]bool)
+	unavailable := make(map[string]bool)
 	attempt := proxy.Attempt{Client: s.Client, Adapter: adapter, RetryPolicy: retryPolicy}
+	if s.Settings != nil {
+		attempt.StreamIdleTimeout = func() time.Duration { return s.Settings.Current().StreamIdleTimeout }
+	}
 	if s.Settings != nil && s.Settings.Current().CaptureBodies {
 		capturedRequest = reqlog.RedactRequest(raw)
 		capture = reqlog.NewLimitedBuffer(64 << 10)
 		attempt.Capture = capture
 	}
 	for {
-		if maxAttempts > 0 && entry.Attempts >= maxAttempts {
-			recorder.Terminate(trace.TerminalMaxAttempts, lastSelection)
-			writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
-			return
+		mergedExcluded := make(map[string]bool, len(tried)+len(unavailable))
+		for id := range tried {
+			mergedExcluded[id] = true
+		}
+		for id := range unavailable {
+			mergedExcluded[id] = true
 		}
 		options.Inflight = s.Runtime.InflightSnapshot()
-		selected := router.Select(route, states, adapter.Protocol(), tried, options)
-		lastSelection = &selected
+		selected := router.Select(route, states, adapter.Protocol(), mergedExcluded, options)
+		for _, candidate := range selected.Candidates {
+			namesByID[candidate.Upstream.ID] = candidate.Upstream.Name
+		}
+		for _, excluded := range selected.Excluded {
+			namesByID[excluded.UpstreamID] = excluded.Name
+		}
 		if selected.Err != nil || len(selected.Candidates) == 0 {
 			reason := trace.TerminalNoCandidates
 			if len(selected.Excluded) > 0 {
 				reason = trace.TerminalAllExcluded
 			}
-			recorder.Terminate(reason, &selected)
+			recorder.Terminate(reason, nil)
 			writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
 			return
 		}
-		upstream := selected.Candidates[0].Upstream
+		chosen := selected.Candidates[0]
+		upstream := chosen.Upstream
+		if states[upstream.ID].HalfOpen {
+			claimed, claimErr := s.Runtime.ClaimHalfOpenProbe(r.Context(), upstream.ID)
+			if claimErr != nil || !claimed {
+				// 其他实例已持有探针租约：本次请求避开该上游重选，不计真实尝试。
+				unavailable[upstream.ID] = true
+				continue
+			}
+		}
 		if target, ok := r.Context().Value(chatUpstreamNameKey{}).(*string); ok {
 			*target = upstream.Name
 		}
@@ -338,7 +394,7 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		entry.Attempts++
 		entry.UpstreamID = upstream.ID
 		attemptStarted := time.Now()
-		attemptSeq := recorder.AttemptStart(selected, selected.Candidates[0], attemptStarted)
+		attemptSeq := recorder.AttemptStart(selected, chosen, attemptStarted)
 		if observation, ok := r.Context().Value(chatObservationKey{}).(*chatObservation); ok && observation != nil {
 			plan := planForUpstream(upstream, adapter.Protocol(), facts.Requirements, facts.Body)
 			if plan.Mode != "none" && plan.Mode != "passthrough" {
@@ -349,99 +405,214 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 				observation.EffortAdjusted = plan.Adjusted
 			}
 		}
+		estimatedTokens := facts.RawBytes/4 + maxInt64(facts.OutputTokens, 256)
+		if estimatedTokens < 1024 {
+			estimatedTokens = 1024
+		}
 		result := func() proxy.Result {
-			release := s.Runtime.BeginAttempt(upstream.ID)
+			release := s.Runtime.BeginAttemptWithReservation(upstream.ID, estimatedTokens)
 			defer release()
 			return attempt.Execute(r.Context(), w, r, upstream, raw, stream)
 		}()
-		if result.Committed {
-			attemptUsages[attemptSeq] = result.Usage
-		}
+		attemptUsages[attemptSeq] = result.Usage
+		recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
 		outcome := trace.AttemptOutcome{TTFB: result.Metrics.TTFT, Duration: time.Since(attemptStarted), Status: result.Status, Committed: result.Committed}
-		if result.Err != nil {
-			outcome.ErrorKind = "response"
+
+		var localErr *proxy.LocalParameterError
+		switch {
+		case errors.As(result.Err, &localErr):
+			// 本地参数构造失败不是上游故障：不记失败/冷却，直接 500。
 			outcome.RetryDecision = trace.DecisionStop
 			outcome.RetryReason = trace.RetryReasonNotRetryable
-			if result.Transport {
-				outcome.ErrorKind = "transport"
+			recorder.AttemptEnd(attemptSeq, outcome)
+			cancelRecord()
+			writeError(http.StatusInternalServerError, string(apperr.Internal), "build upstream request parameters")
+			return
+
+		case r.Context().Err() != nil || result.FailureKind == proxy.FailureClientCanceled:
+			if result.Committed {
+				// 已消费配额但取消非上游过错：只记请求数/已知 usage，不用 RawBytes 估算 token。
+				_ = s.Runtime.RecordFinalWithMetrics(recordCtx, upstream.ID, result.Usage, domain.AttemptMetrics{})
+				totalUsage = result.Usage
 			}
-			if retryPolicy.RetryStatus(result.Status) || (result.Transport && retryPolicy.Transport) {
-				outcome.RetryDecision = trace.DecisionRetry
-				outcome.RetryReason = trace.RetryReasonTransport
-				if result.Status >= 500 {
-					outcome.RetryReason = trace.RetryReasonStatus5xx
-				} else if result.Status != 0 {
-					outcome.RetryReason = "status_" + strconv.Itoa(result.Status)
+			outcome.ErrorKind = proxy.FailureClientCanceled
+			outcome.RetryDecision = trace.DecisionStop
+			outcome.RetryReason = trace.RetryReasonClientCanceled
+			recorder.AttemptEnd(attemptSeq, outcome)
+			cancelRecord()
+			entry.Status = 0
+			entry.Error = "client_canceled"
+			recorder.Terminate(trace.TerminalClientCanceled, nil)
+			return
+
+		case result.FailureKind == proxy.FailureClientWrite:
+			_ = s.Runtime.RecordUsageOnly(recordCtx, upstream.ID, result.Usage, result.Metrics)
+			totalUsage = result.Usage
+			outcome.ErrorKind = proxy.FailureClientWrite
+			outcome.RetryDecision = trace.DecisionStop
+			outcome.RetryReason = trace.RetryReasonCommitted
+			recorder.AttemptEnd(attemptSeq, outcome)
+			cancelRecord()
+			entry.Status = result.Status
+			entry.Error = proxy.FailureClientWrite
+			return
+
+		case result.FailureKind == proxy.FailureResponseInterrupted || result.FailureKind == proxy.FailureStreamIdleTimeout:
+			// 已提交的断流/空闲超时：绝不切换上游，按上游失败记账并进入 upstream_error。
+			coolingUntil, _ := s.Runtime.RecordCommittedFailure(recordCtx, upstream.ID, result.Usage, result.Metrics, result.RetryAfter, false)
+			cancelRecord()
+			totalUsage = result.Usage
+			kind := proxy.FailureResponseInterrupted
+			retryReason := trace.RetryReasonStreamInterrupted
+			if result.FailureKind == proxy.FailureStreamIdleTimeout {
+				kind = proxy.FailureStreamIdleTimeout
+				retryReason = trace.RetryReasonStreamIdle
+			}
+			outcome.ErrorKind = kind
+			outcome.Committed = true
+			outcome.Cooled = coolingUntil != nil
+			outcome.RetryDecision = trace.DecisionStop
+			outcome.RetryReason = retryReason
+			recorder.AttemptEnd(attemptSeq, outcome)
+			entry.Status = result.Status
+			entry.Error = kind
+			recorder.Terminate(trace.TerminalUpstreamError, nil)
+			return
+
+		case result.Committed:
+			totalUsage = result.Usage
+			switch {
+			case result.Status >= http.StatusOK && result.Status < http.StatusMultipleChoices && result.Complete:
+				_ = s.Runtime.RecordSuccessWithMetrics(recordCtx, upstream.ID, result.Usage, result.Metrics)
+				if policy.Mode == domain.OrderStickyFailover && !pinBypassedByCapability {
+					// Only a complete 2xx response can move the pin. The response is
+					// already committed, so persistence failures are logged only.
+					_ = s.Store.PinActiveUpstream(recordCtx, policy.ID, adapter.Protocol(), upstream.ID)
 				}
+				outcome.RetryDecision = trace.DecisionStop
+				outcome.RetryReason = trace.RetryReasonSuccess
+				recorder.AttemptEnd(attemptSeq, outcome)
+				cancelRecord()
+				entry.Status = result.Status
+				entry.Error = ""
+				recorder.Terminate(trace.TerminalCompleted, nil)
+			case result.Status == http.StatusUnauthorized || result.Status == http.StatusForbidden:
+				coolingUntil, _ := s.Runtime.RecordCommittedFailure(recordCtx, upstream.ID, result.Usage, result.Metrics, result.RetryAfter, true)
+				outcome.ErrorKind = "response"
+				outcome.Cooled = coolingUntil != nil
+				outcome.RetryDecision = trace.DecisionStop
+				outcome.RetryReason = trace.RetryReasonNotRetryable
+				recorder.AttemptEnd(attemptSeq, outcome)
+				cancelRecord()
+				entry.Status = result.Status
+				entry.Error = ""
+				recorder.Terminate(trace.TerminalUpstreamError, nil)
+			case result.Status == http.StatusTooManyRequests || result.Status >= 500 || result.Status == http.StatusRequestTimeout:
+				coolingUntil, _ := s.Runtime.RecordCommittedFailure(recordCtx, upstream.ID, result.Usage, result.Metrics, result.RetryAfter, false)
+				outcome.ErrorKind = "response"
+				outcome.Cooled = coolingUntil != nil
+				outcome.RetryDecision = trace.DecisionStop
+				outcome.RetryReason = trace.RetryReasonNotRetryable
+				recorder.AttemptEnd(attemptSeq, outcome)
+				cancelRecord()
+				entry.Status = result.Status
+				entry.Error = ""
+				recorder.Terminate(trace.TerminalUpstreamError, nil)
+			default:
+				// 普通 4xx 透传：只计消耗，不触发冷却。
+				_ = s.Runtime.RecordUsageOnly(recordCtx, upstream.ID, result.Usage, result.Metrics)
+				outcome.RetryDecision = trace.DecisionStop
+				outcome.RetryReason = trace.RetryReasonNotRetryable
+				recorder.AttemptEnd(attemptSeq, outcome)
+				cancelRecord()
+				entry.Status = result.Status
+				entry.Error = ""
+				recorder.Terminate(trace.TerminalCompleted, nil)
+			}
+			return
+		}
+
+		// 未提交失败：冷却/健康记账与 retry_on 解耦，无论是否切换都先记失败。
+		responded := result.Status != 0
+		permissionClass := result.Status == http.StatusUnauthorized || result.Status == http.StatusForbidden
+		retryAllowed := (result.Transport && retryPolicy.Transport) || (responded && retryPolicy.RetryStatus(result.Status))
+		var retryAfter *time.Time
+		if responded {
+			retryAfter = result.RetryAfter
+		}
+		coolingUntil, _ := s.Runtime.RecordFailureClass(recordCtx, upstream.ID, result.Usage, result.Metrics, retryAfter, responded, permissionClass)
+		cancelRecord()
+		outcome.Cooled = coolingUntil != nil
+		outcome.ErrorKind = "response"
+		if result.Transport || !responded {
+			outcome.ErrorKind = "transport"
+		}
+		atCap := maxAttempts > 0 && entry.Attempts >= maxAttempts
+		remainingCount := 0
+		for _, candidate := range selected.Candidates {
+			if candidate.Upstream.ID != upstream.ID && !tried[candidate.Upstream.ID] && !unavailable[candidate.Upstream.ID] {
+				remainingCount++
 			}
 		}
-		recorder.AttemptEnd(attemptSeq, outcome)
-		if result.Err != nil && !result.Committed {
-			if r.Context().Err() != nil {
-				recorder.Terminate(trace.TerminalClientCanceled, &selected)
-				entry.Status = 0
-				entry.Error = "client_canceled"
-				return
-			}
-			var localErr *proxy.LocalParameterError
-			if errors.As(result.Err, &localErr) {
-				writeError(http.StatusInternalServerError, string(apperr.Internal), "build upstream request parameters")
-				return
-			}
-			retryAfter := (*time.Time)(nil)
-			responded := result.Status != 0
-			if responded {
-				retryAfter = result.RetryAfter
-			}
-			coolingUntil, failureErr := s.Runtime.RecordFailureWithCooldown(r.Context(), upstream.ID, retryAfter, responded)
-			if failureErr != nil {
-				writeError(http.StatusInternalServerError, string(apperr.Internal), "record upstream failure")
-				return
-			}
-			outcome.Cooled = coolingUntil != nil
+		hasNext := remainingCount > 0
+		failureReason := trace.RetryReasonTransport
+		if result.Status >= 500 {
+			failureReason = trace.RetryReasonStatus5xx
+		} else if result.Status != 0 {
+			failureReason = "status_" + strconv.Itoa(result.Status)
+		}
+
+		switch {
+		case retryAllowed && !atCap && hasNext:
+			outcome.RetryDecision = trace.DecisionRetry
+			outcome.RetryReason = failureReason
 			recorder.AttemptEnd(attemptSeq, outcome)
-			canSwitch := responded || (result.Transport && retryPolicy.Transport)
-			if canSwitch {
-				continue
+			backoffMS := policy.EffectiveStrategy().Config.RetryBackoffMS * entry.Attempts
+			if backoffMS > 5000 {
+				backoffMS = 5000
 			}
+			if backoffMS > 0 {
+				timer := time.NewTimer(time.Duration(backoffMS) * time.Millisecond)
+				select {
+				case <-timer.C:
+				case <-r.Context().Done():
+					timer.Stop()
+					entry.Status = 0
+					entry.Error = "client_canceled"
+					recorder.Terminate(trace.TerminalClientCanceled, nil)
+					return
+				}
+			}
+			continue
+		case !retryAllowed:
+			outcome.RetryDecision = trace.DecisionStop
+			outcome.RetryReason = trace.RetryReasonNotRetryable
+			recorder.AttemptEnd(attemptSeq, outcome)
+			writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
+			return
+		case atCap:
+			outcome.RetryDecision = trace.DecisionStop
+			outcome.RetryReason = trace.RetryReasonMaxAttempts
+			recorder.AttemptEnd(attemptSeq, outcome)
+			recorder.Terminate(trace.TerminalMaxAttempts, nil)
+			writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
+			return
+		default:
+			outcome.RetryDecision = trace.DecisionStop
+			outcome.RetryReason = trace.RetryReasonNoCandidates
+			recorder.AttemptEnd(attemptSeq, outcome)
+			recorder.Terminate(trace.TerminalNoCandidates, nil)
 			writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
 			return
 		}
-		entry.Status = result.Status
-		if result.Committed {
-			totalUsage = result.Usage
-			clientCanceled := r.Context().Err() != nil && result.Err != nil
-			if clientCanceled {
-				recorder.Terminate(trace.TerminalClientCanceled, &selected)
-				entry.Status = 0
-			}
-			// Persist observed usage even when the client has gone away.
-			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
-			if result.Status >= 200 && result.Status < 300 && result.Complete {
-				err = s.Runtime.RecordSuccessWithMetrics(recordCtx, upstream.ID, result.Usage, result.Metrics)
-				if err == nil && policy.Mode == domain.OrderStickyFailover && !pinBypassedByCapability {
-					// Only a complete 2xx response can move the pin. The response is
-					// already committed, so persistence failures are logged only.
-					err = s.Store.PinActiveUpstream(recordCtx, policy.ID, adapter.Protocol(), upstream.ID)
-				}
-			} else {
-				err = s.Runtime.RecordFinalWithMetrics(recordCtx, upstream.ID, result.Usage, result.Metrics)
-			}
-			cancel()
-			if err != nil {
-				entry.Error = "runtime_record_failed"
-			} else if clientCanceled {
-				entry.Error = "client_canceled"
-			} else if result.Err != nil {
-				entry.Error = "response_interrupted"
-			} else {
-				entry.Error = ""
-			}
-			return
-		}
-		writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
-		return
 	}
+}
+
+func maxInt64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func (s *Server) ServeChat(ctx context.Context, proto domain.Protocol, body []byte) (int, []byte, string, error) {
@@ -554,13 +725,6 @@ func retryPolicyFor(policy domain.Policy) proxy.RetryPolicy {
 
 func maxAttemptsFor(policy domain.Policy) int {
 	return policy.EffectiveStrategy().Config.MaxAttempts
-}
-
-func (s *Server) writeStoreError(w http.ResponseWriter, adapter protocol.Adapter, entry *LogEntry, err error) {
-	e := apperr.From(err)
-	entry.Status = apperr.Status(e.Code)
-	entry.Error = string(e.Code)
-	adapter.WriteError(w, entry.Status, string(e.Code), e.Message)
 }
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {

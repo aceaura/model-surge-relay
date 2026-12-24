@@ -313,7 +313,7 @@ void main() {
     expect(find.text('排除列表'), findsOneWidget);
     expect(find.text('冷却中'), findsOneWidget);
     expect(find.text('尝试结果与重试判定'), findsOneWidget);
-    expect(find.textContaining('重试 · status_5xx'), findsOneWidget);
+    expect(find.textContaining('切换上游 · HTTP 5xx 切换'), findsOneWidget);
     await tester.drag(
       find.byKey(const Key('request-trace-timeline')),
       const Offset(0, -600),
@@ -337,8 +337,9 @@ void main() {
     final json = _detail(bodies: false);
     final trace = json['trace'] as Map<String, dynamic>;
     final attempts = trace['attempts'] as List<dynamic>;
-    final second = (jsonDecode(jsonEncode(attempts.single)) as Map<dynamic, dynamic>)
-        .cast<String, Object>();
+    final second =
+        (jsonDecode(jsonEncode(attempts.single)) as Map<dynamic, dynamic>)
+            .cast<String, Object>();
     second['seq'] = 2;
     second['chosen'] = 'u2';
     attempts.add(second);
@@ -357,9 +358,10 @@ void main() {
     );
     expect(tester.takeException(), isNull);
 
-    await tester.drag(
+    await tester.dragUntilVisible(
+      find.text('最终结果'),
       find.byKey(const Key('request-trace-timeline')),
-      const Offset(0, -900),
+      const Offset(0, -200),
     );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);

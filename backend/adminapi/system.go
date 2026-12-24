@@ -25,6 +25,7 @@ func (s *Server) registerSystemRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/usage/summary", s.usageSummary)
 	mux.HandleFunc("GET /admin/usage/trend", s.usageTrend)
 	mux.HandleFunc("GET /admin/usage/breakdown", s.usageBreakdown)
+	mux.HandleFunc("GET /admin/usage/policy-comparison", s.usagePolicyComparison)
 	mux.HandleFunc("GET /admin/chat/sessions", s.listChatSessions)
 	mux.HandleFunc("POST /admin/chat/sessions", s.createChatSession)
 	mux.HandleFunc("PATCH /admin/chat/sessions/{id}", s.renameChatSession)
@@ -46,7 +47,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		Secret bool    `json:"secret"`
 		Set    bool    `json:"set"`
 	}
-	entries := make([]environmentEntry, 0, 10)
+	entries := make([]environmentEntry, 0, 12)
 	for _, item := range []struct {
 		name   string
 		secret bool
@@ -54,6 +55,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		{"MSR_PG_DSN", true}, {"MSR_ADMIN_KEY", true}, {"MSR_REDIS_PASSWORD", true},
 		{"MSR_REDIS_ADDR", false}, {"MSR_REDIS_DB", false}, {"MSR_CACHE_TTL", false},
 		{"MSR_ADMIN_LISTEN", false}, {"MSR_GATEWAY_LISTEN", false},
+		{"MSR_PG_MAX_CONNS", false}, {"MSR_PG_MIN_CONNS", false},
 	} {
 		value, present := os.LookupEnv(item.name)
 		entry := environmentEntry{Name: item.name, Secret: item.secret, Set: present && value != ""}
@@ -70,9 +72,14 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		redisEnabled = s.Config.RedisAddr != ""
 		cacheTTL = int(s.Config.CacheTTL.Seconds())
 	}
+	var logWriterStats reqlog.WriterStats
+	if s.LogWriter != nil {
+		logWriterStats = s.LogWriter.Stats()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"settings": current, "env": entries,
 		"derived": map[string]any{"gateway_listen": gatewayListen, "admin_listen": adminListen,
-			"redis": map[string]any{"enabled": redisEnabled, "cache_ttl_seconds": cacheTTL}}})
+			"redis": map[string]any{"enabled": redisEnabled, "cache_ttl_seconds": cacheTTL}},
+		"log_writer": logWriterStats})
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -196,6 +203,23 @@ func (s *Server) usageBreakdown(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rows": result})
+}
+
+func (s *Server) usagePolicyComparison(w http.ResponseWriter, r *http.Request) {
+	filter, _, err := logFilter(r)
+	if err != nil {
+		writeError(w, apperr.New(apperr.InvalidRequest, err.Error()))
+		return
+	}
+	rows, err := s.Logs.PolicyComparison(r.Context(), filter)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if rows == nil {
+		rows = []reqlog.PolicyComparisonRow{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rows": rows})
 }
 
 func (s *Server) listChatSessions(w http.ResponseWriter, r *http.Request) {

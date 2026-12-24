@@ -76,18 +76,43 @@ String policyModeDescription(String mode) => switch (mode) {
   _ => '',
 };
 
-String exclusionReasonLabel(String reason) => switch (reason) {
-  'disabled' => '上游已禁用',
-  'policy_disabled' => '分组已禁用',
-  'binding_disabled' => '绑定已禁用',
-  'protocol_mismatch' => '协议不匹配',
-  'cooling' => '上游冷却中',
-  'already_tried' => '本次已尝试',
-  'vision_unsupported' => '识图能力不符',
-  'effort_unsupported' => '推理档不符',
-  'capability_unknown' => '能力未声明',
-  _ => reason,
-};
+String exclusionReasonLabel(
+  String reason, {
+  String? reasonLabel,
+  String detail = '',
+}) {
+  if (reasonLabel != null && reasonLabel.isNotEmpty) return reasonLabel;
+  final label = switch (reason) {
+    'disabled' => '上游已停用',
+    'policy_disabled' => '分组已停用',
+    'binding_disabled' => '成员绑定已停用',
+    'protocol_mismatch' => '协议不匹配（仅同协议转发）',
+    'cooling' => '冷却隔离中（含探针占用）',
+    'already_tried' => '本次请求已尝试',
+    'quota_exhausted' => '配额已用尽',
+    'rule_unmatched' => '未命中路由规则',
+    'rule_empty_candidates' => '命中规则但无可用成员',
+    'upstream_metadata_mismatch' => '成员标签/地域等元数据不匹配',
+    'vision_unsupported' => '不支持图像输入',
+    'effort_unsupported' => '不支持当前推理档',
+    'capability_unknown' => '模型能力未通过预检',
+    _ => '',
+  };
+  if (label.isNotEmpty) return label;
+  return reason.isNotEmpty ? reason : '未知原因';
+}
+
+Object? _numConditionValue(Object? raw) {
+  if (raw is num) return raw;
+  if (raw is String) {
+    final text = raw.trim();
+    final intValue = int.tryParse(text);
+    if (intValue != null) return intValue;
+    final doubleValue = double.tryParse(text);
+    if (doubleValue != null) return doubleValue;
+  }
+  return raw;
+}
 
 const triUnknown = 'unknown';
 const triSupported = 'supported';
@@ -214,23 +239,39 @@ class AdaptiveConfig {
     this.minSamples = 3,
     this.exploreEvery = 16,
     this.defaultOutputTokens = 1024,
+    this.halfLifeSeconds = 300,
   });
 
   final int minSamples;
   final int exploreEvery;
   final int defaultOutputTokens;
+  final int halfLifeSeconds;
 
   factory AdaptiveConfig.fromJson(Map<String, dynamic> json) => AdaptiveConfig(
     minSamples: _intOr(json['min_samples'], 3),
     exploreEvery: _intOr(json['explore_every'], 16),
     defaultOutputTokens: _intOr(json['default_output_tokens'], 1024),
+    halfLifeSeconds: _intOr(json['half_life_seconds'], 300),
   );
 
   Map<String, dynamic> toJson() => {
     'min_samples': minSamples,
     'explore_every': exploreEvery,
     'default_output_tokens': defaultOutputTokens,
+    'half_life_seconds': halfLifeSeconds,
   };
+
+  AdaptiveConfig copyWith({
+    int? minSamples,
+    int? exploreEvery,
+    int? defaultOutputTokens,
+    int? halfLifeSeconds,
+  }) => AdaptiveConfig(
+    minSamples: minSamples ?? this.minSamples,
+    exploreEvery: exploreEvery ?? this.exploreEvery,
+    defaultOutputTokens: defaultOutputTokens ?? this.defaultOutputTokens,
+    halfLifeSeconds: halfLifeSeconds ?? this.halfLifeSeconds,
+  );
 }
 
 class AffinityConfig {
@@ -308,13 +349,69 @@ class RuleCondition {
         : const [],
   );
 
-  Map<String, dynamic> toJson() => {
-    'source': source,
-    'key': key,
-    'op': op,
-    'value': value,
-    'values': values,
-  };
+  Map<String, dynamic> toJson() {
+    if (op == 'in') {
+      final rawItems = values.isNotEmpty
+          ? values
+          : value is String
+          ? (value as String)
+                .split(RegExp(r'[,，]'))
+                .map((item) => item.trim())
+                .where((item) => item.isNotEmpty)
+                .toList()
+          : value != null
+          ? <dynamic>[value]
+          : <dynamic>[];
+      return {
+        'source': source,
+        'key': key,
+        'op': op,
+        'value': value,
+        'values': source == 'hour'
+            ? [for (final item in rawItems) _numConditionValue(item)]
+            : [
+                for (final item in rawItems)
+                  if (source == 'weekday')
+                    item.toString().trim().toLowerCase()
+                  else
+                    item.toString(),
+              ],
+      };
+    }
+    final isNumericSingle =
+        op != 'exists' &&
+        source != 'time' &&
+        (source == 'hour' ||
+            op == 'gt' ||
+            op == 'gte' ||
+            op == 'lt' ||
+            op == 'lte');
+    return {
+      'source': source,
+      'key': key,
+      'op': op,
+      'value': isNumericSingle
+          ? _numConditionValue(value)
+          : source == 'weekday' && value is String
+          ? value.trim().toLowerCase()
+          : value,
+      'values': values,
+    };
+  }
+
+  RuleCondition copyWith({
+    String? source,
+    String? key,
+    String? op,
+    Object? value,
+    List<dynamic>? values,
+  }) => RuleCondition(
+    source: source ?? this.source,
+    key: key ?? this.key,
+    op: op ?? this.op,
+    value: value ?? this.value,
+    values: values ?? this.values,
+  );
 }
 
 class RuleWhere {
@@ -350,23 +447,39 @@ class RuleDefinition {
     this.name = '',
     this.when = const [],
     this.where = const RuleWhere(),
+    this.percent = 0,
   });
 
   final String name;
   final List<RuleCondition> when;
   final RuleWhere where;
+  final int percent;
 
   factory RuleDefinition.fromJson(Map<String, dynamic> json) => RuleDefinition(
     name: _str(json['name']),
     when: _maps(json['when']).map(RuleCondition.fromJson).toList(),
     where: RuleWhere.fromJson(_object(json['where'])),
+    percent: _int(json['percent']),
   );
 
   Map<String, dynamic> toJson() => {
     'name': name,
     'when': [for (final condition in when) condition.toJson()],
     'where': where.toJson(),
+    'percent': percent,
   };
+
+  RuleDefinition copyWith({
+    String? name,
+    List<RuleCondition>? when,
+    RuleWhere? where,
+    int? percent,
+  }) => RuleDefinition(
+    name: name ?? this.name,
+    when: when ?? this.when,
+    where: where ?? this.where,
+    percent: percent ?? this.percent,
+  );
 }
 
 class RuleConfig {
@@ -374,29 +487,55 @@ class RuleConfig {
     this.rules = const [],
     this.unmatched = '',
     this.fallbackOrder = '',
+    this.timezone = 'Local',
+    this.continueOnEmpty = false,
   });
 
   final List<RuleDefinition> rules;
   final String unmatched;
   final String fallbackOrder;
+  final String timezone;
+  final bool continueOnEmpty;
 
-  factory RuleConfig.fromJson(Map<String, dynamic> json) => RuleConfig(
-    rules: _maps(json['rules']).map(RuleDefinition.fromJson).toList(),
-    unmatched: _str(json['unmatched']),
-    fallbackOrder: _str(json['fallback_order']),
-  );
+  factory RuleConfig.fromJson(Map<String, dynamic> json) {
+    final rawTimezone = _str(json['timezone']);
+    return RuleConfig(
+      rules: _maps(json['rules']).map(RuleDefinition.fromJson).toList(),
+      unmatched: _str(json['unmatched']),
+      fallbackOrder: _str(json['fallback_order']),
+      timezone: rawTimezone.isEmpty ? 'Local' : rawTimezone,
+      continueOnEmpty: json['continue_on_empty'] == true,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'rules': [for (final rule in rules) rule.toJson()],
     'unmatched': unmatched,
     'fallback_order': fallbackOrder,
+    'timezone': timezone.isEmpty ? 'Local' : timezone,
+    'continue_on_empty': continueOnEmpty,
   };
+
+  RuleConfig copyWith({
+    List<RuleDefinition>? rules,
+    String? unmatched,
+    String? fallbackOrder,
+    String? timezone,
+    bool? continueOnEmpty,
+  }) => RuleConfig(
+    rules: rules ?? this.rules,
+    unmatched: unmatched ?? this.unmatched,
+    fallbackOrder: fallbackOrder ?? this.fallbackOrder,
+    timezone: timezone ?? this.timezone,
+    continueOnEmpty: continueOnEmpty ?? this.continueOnEmpty,
+  );
 }
 
 class StrategyConfig {
   const StrategyConfig({
     this.maxAttempts = 0,
     this.retryOn = retryConditions,
+    this.retryBackoffMs = 0,
     this.adaptive,
     this.affinity,
     this.cost,
@@ -405,6 +544,7 @@ class StrategyConfig {
 
   final int maxAttempts;
   final List<String> retryOn;
+  final int retryBackoffMs;
   final AdaptiveConfig? adaptive;
   final AffinityConfig? affinity;
   final CostConfig? cost;
@@ -413,6 +553,7 @@ class StrategyConfig {
   factory StrategyConfig.fromJson(Map<String, dynamic> json) => StrategyConfig(
     maxAttempts: _int(json['max_attempts']),
     retryOn: _strings(json['retry_on']),
+    retryBackoffMs: _int(json['retry_backoff_ms']),
     adaptive: _nullableObject(json['adaptive']) is Map<String, dynamic>
         ? AdaptiveConfig.fromJson(_nullableObject(json['adaptive'])!)
         : null,
@@ -452,12 +593,31 @@ class StrategyConfig {
     return {
       'max_attempts': maxAttempts,
       'retry_on': retryOn,
+      'retry_backoff_ms': retryBackoffMs,
       if (needsAdaptive && adaptive != null) 'adaptive': adaptive!.toJson(),
       if (needsAffinity && affinity != null) 'affinity': affinity!.toJson(),
       if (needsCost && cost != null) 'cost': cost!.toJson(),
       if (mode == 'rule_based' && rule != null) 'rule': rule!.toJson(),
     };
   }
+
+  StrategyConfig copyWith({
+    int? maxAttempts,
+    List<String>? retryOn,
+    int? retryBackoffMs,
+    AdaptiveConfig? adaptive,
+    AffinityConfig? affinity,
+    CostConfig? cost,
+    RuleConfig? rule,
+  }) => StrategyConfig(
+    maxAttempts: maxAttempts ?? this.maxAttempts,
+    retryOn: retryOn ?? this.retryOn,
+    retryBackoffMs: retryBackoffMs ?? this.retryBackoffMs,
+    adaptive: adaptive ?? this.adaptive,
+    affinity: affinity ?? this.affinity,
+    cost: cost ?? this.cost,
+    rule: rule ?? this.rule,
+  );
 }
 
 class Policy {
@@ -1160,7 +1320,7 @@ class PolicyUpstreamBinding {
               ? json['upstream'] as Map<String, dynamic>
               : const {},
         ),
-        enabled: _bool(json['enabled']),
+        enabled: json['enabled'] is bool ? json['enabled'] as bool : true,
         position: _int(json['position']),
         weight: _weight(json['weight']),
       );
@@ -1194,6 +1354,8 @@ class Downstream {
     this.upstreamCount = 0,
     this.note = '',
     this.enabled = true,
+    this.rpm = 0,
+    this.maxConcurrency = 0,
     this.createdAt,
     this.updatedAt,
   });
@@ -1206,6 +1368,8 @@ class Downstream {
   final String policyName;
   final String policyMode;
   final int upstreamCount;
+  final int rpm;
+  final int maxConcurrency;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -1222,6 +1386,8 @@ class Downstream {
       policyName: _str(policy['name']),
       policyMode: _str(policy['mode']),
       upstreamCount: _int(policy['upstream_count']),
+      rpm: _int(json['rpm']),
+      maxConcurrency: _int(json['max_concurrency']),
       createdAt: _time(json['created_at']),
       updatedAt: _time(json['updated_at']),
     );
@@ -1232,6 +1398,8 @@ class Downstream {
     'note': note,
     'enabled': enabled,
     'policy_id': policyId,
+    'rpm': rpm,
+    'max_concurrency': maxConcurrency,
   };
 
   Downstream copyWith({
@@ -1239,6 +1407,8 @@ class Downstream {
     String? note,
     bool? enabled,
     String? policyId,
+    int? rpm,
+    int? maxConcurrency,
   }) => Downstream(
     id: id,
     name: name ?? this.name,
@@ -1248,6 +1418,8 @@ class Downstream {
     policyName: policyName,
     policyMode: policyMode,
     upstreamCount: upstreamCount,
+    rpm: rpm ?? this.rpm,
+    maxConcurrency: maxConcurrency ?? this.maxConcurrency,
     createdAt: createdAt,
     updatedAt: updatedAt,
   );
@@ -1260,6 +1432,8 @@ class DownstreamDraft {
     required this.policyId,
     this.note = '',
     this.enabled = true,
+    this.rpm = 0,
+    this.maxConcurrency = 0,
   });
 
   final String id;
@@ -1267,6 +1441,8 @@ class DownstreamDraft {
   final String note;
   final bool enabled;
   final String policyId;
+  final int rpm;
+  final int maxConcurrency;
 
   factory DownstreamDraft.fromDownstream(Downstream downstream) =>
       DownstreamDraft(
@@ -1275,6 +1451,8 @@ class DownstreamDraft {
         note: downstream.note,
         enabled: downstream.enabled,
         policyId: downstream.policyId,
+        rpm: downstream.rpm,
+        maxConcurrency: downstream.maxConcurrency,
       );
 
   DownstreamDraft copyWith({
@@ -1282,12 +1460,16 @@ class DownstreamDraft {
     String? note,
     bool? enabled,
     String? policyId,
+    int? rpm,
+    int? maxConcurrency,
   }) => DownstreamDraft(
     id: id,
     name: name ?? this.name,
     note: note ?? this.note,
     enabled: enabled ?? this.enabled,
     policyId: policyId ?? this.policyId,
+    rpm: rpm ?? this.rpm,
+    maxConcurrency: maxConcurrency ?? this.maxConcurrency,
   );
 
   Map<String, dynamic> toWriteJson() => {
@@ -1295,6 +1477,8 @@ class DownstreamDraft {
     'note': note,
     'enabled': enabled,
     'policy_id': policyId,
+    'rpm': rpm,
+    'max_concurrency': maxConcurrency,
   };
 }
 
@@ -1313,6 +1497,9 @@ class Candidate {
     this.score,
     this.reason = '',
     this.active = false,
+    this.rank,
+    this.detail = '',
+    this.explanation,
   });
 
   final String id;
@@ -1328,6 +1515,9 @@ class Candidate {
   final double? score;
   final String reason;
   final bool active;
+  final int? rank;
+  final String detail;
+  final Map<String, dynamic>? explanation;
 
   factory Candidate.fromJson(Map<String, dynamic> json) => Candidate(
     id: _str(json['id']),
@@ -1343,6 +1533,9 @@ class Candidate {
     score: _nullableDouble(json['score']),
     reason: _str(json['reason']),
     active: _bool(json['active']),
+    rank: _nullableInt(json['rank']),
+    detail: _str(json['detail']),
+    explanation: _nullableObject(json['explanation']),
   );
 }
 
@@ -1354,6 +1547,8 @@ class ExcludedUpstream {
     this.policyId = '',
     this.policyName = '',
     this.detail = '',
+    this.reasonLabel = '',
+    this.coolingUntil,
   });
 
   final String upstreamId;
@@ -1362,6 +1557,8 @@ class ExcludedUpstream {
   final String policyId;
   final String policyName;
   final String detail;
+  final String reasonLabel;
+  final DateTime? coolingUntil;
 
   factory ExcludedUpstream.fromJson(Map<String, dynamic> json) =>
       ExcludedUpstream(
@@ -1371,6 +1568,8 @@ class ExcludedUpstream {
         policyId: _str(json['policy_id']),
         policyName: _str(json['policy_name']),
         detail: _str(json['detail']),
+        reasonLabel: _str(json['reason_label']),
+        coolingUntil: _time(json['cooling_until']),
       );
 
   Map<String, dynamic> toJson() => {
@@ -1380,6 +1579,8 @@ class ExcludedUpstream {
     'policy_id': policyId,
     'policy_name': policyName,
     if (detail.isNotEmpty) 'detail': detail,
+    if (reasonLabel.isNotEmpty) 'reason_label': reasonLabel,
+    if (coolingUntil != null) 'cooling_until': _dateText(coolingUntil),
   };
 }
 
@@ -1499,6 +1700,10 @@ class Selection {
     this.requirementsSatisfied = true,
     this.planPreview = const [],
     this.trace,
+    this.effectiveSequence = const [],
+    this.effectiveSequenceNames = const [],
+    this.fallback = const FallbackTrace(),
+    this.selectionError,
   });
 
   final String policyId;
@@ -1517,6 +1722,10 @@ class Selection {
   final bool requirementsSatisfied;
   final List<PlanPreview> planPreview;
   final RouteTrace? trace;
+  final List<String> effectiveSequence;
+  final List<String> effectiveSequenceNames;
+  final FallbackTrace fallback;
+  final String? selectionError;
 
   List<PlanPreview> get planPreviews => planPreview;
 
@@ -1545,6 +1754,10 @@ class Selection {
     trace: json['trace'] is Map
         ? RouteTrace.fromJson(_object(json['trace']))
         : null,
+    effectiveSequence: _strings(json['effective_sequence']),
+    effectiveSequenceNames: _strings(json['effective_sequence_names']),
+    fallback: FallbackTrace.fromJson(_object(json['fallback'])),
+    selectionError: _nullableString(json['selection_error']),
   );
 }
 
@@ -1648,6 +1861,7 @@ class AppSettings {
     this.cooldownThreshold = 3,
     this.cooldownDurationSeconds = 60,
     this.responseHeaderTimeoutSeconds = 60,
+    this.streamIdleTimeoutSeconds = 120,
     this.logRetentionDays = 7,
     this.captureBodies = false,
     this.updatedAt,
@@ -1657,6 +1871,7 @@ class AppSettings {
   final int cooldownThreshold;
   final int cooldownDurationSeconds;
   final int responseHeaderTimeoutSeconds;
+  final int streamIdleTimeoutSeconds;
   final int logRetentionDays;
   final bool captureBodies;
   final DateTime? updatedAt;
@@ -1669,6 +1884,7 @@ class AppSettings {
       json['response_header_timeout_seconds'],
       60,
     ),
+    streamIdleTimeoutSeconds: _intOr(json['stream_idle_timeout_seconds'], 120),
     logRetentionDays: _intOr(json['log_retention_days'], 7),
     captureBodies: _bool(json['capture_bodies']),
     updatedAt: _time(json['updated_at']),
@@ -1679,6 +1895,7 @@ class AppSettings {
     'cooldown_threshold': cooldownThreshold,
     'cooldown_duration_seconds': cooldownDurationSeconds,
     'response_header_timeout_seconds': responseHeaderTimeoutSeconds,
+    'stream_idle_timeout_seconds': streamIdleTimeoutSeconds,
     'log_retention_days': logRetentionDays,
     'capture_bodies': captureBodies,
     'updated_at': _dateText(updatedAt),
@@ -1689,6 +1906,7 @@ class AppSettings {
     'cooldown_threshold': cooldownThreshold,
     'cooldown_duration_seconds': cooldownDurationSeconds,
     'response_header_timeout_seconds': responseHeaderTimeoutSeconds,
+    'stream_idle_timeout_seconds': streamIdleTimeoutSeconds,
     'log_retention_days': logRetentionDays,
     'capture_bodies': captureBodies,
   };
@@ -1698,6 +1916,7 @@ class AppSettings {
     int? cooldownThreshold,
     int? cooldownDurationSeconds,
     int? responseHeaderTimeoutSeconds,
+    int? streamIdleTimeoutSeconds,
     int? logRetentionDays,
     bool? captureBodies,
     DateTime? updatedAt,
@@ -1708,6 +1927,8 @@ class AppSettings {
         cooldownDurationSeconds ?? this.cooldownDurationSeconds,
     responseHeaderTimeoutSeconds:
         responseHeaderTimeoutSeconds ?? this.responseHeaderTimeoutSeconds,
+    streamIdleTimeoutSeconds:
+        streamIdleTimeoutSeconds ?? this.streamIdleTimeoutSeconds,
     logRetentionDays: logRetentionDays ?? this.logRetentionDays,
     captureBodies: captureBodies ?? this.captureBodies,
     updatedAt: updatedAt ?? this.updatedAt,
@@ -1775,29 +1996,213 @@ class SettingsDerived {
   };
 }
 
+class LogWriterStats {
+  const LogWriterStats({
+    this.queued = 0,
+    this.written = 0,
+    this.dropped = 0,
+    this.failedBatches = 0,
+  });
+
+  final int queued;
+  final int written;
+  final int dropped;
+  final int failedBatches;
+
+  factory LogWriterStats.fromJson(Map<String, dynamic> json) => LogWriterStats(
+    queued: _int(json['queued']),
+    written: _int(json['written']),
+    dropped: _int(json['dropped']),
+    failedBatches: _int(json['failed_batches']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'queued': queued,
+    'written': written,
+    'dropped': dropped,
+    'failed_batches': failedBatches,
+  };
+}
+
 class SettingsResponse {
   const SettingsResponse({
     this.settings = const AppSettings(),
     this.env = const [],
     this.derived = const SettingsDerived(),
+    this.logWriter = const LogWriterStats(),
   });
 
   final AppSettings settings;
   final List<EnvEntry> env;
   final SettingsDerived derived;
+  final LogWriterStats logWriter;
 
   factory SettingsResponse.fromJson(Map<String, dynamic> json) =>
       SettingsResponse(
         settings: AppSettings.fromJson(_object(json['settings'])),
         env: _objects(json['env']).map(EnvEntry.fromJson).toList(),
         derived: SettingsDerived.fromJson(_object(json['derived'])),
+        logWriter: LogWriterStats.fromJson(_object(json['log_writer'])),
       );
 
   Map<String, dynamic> toJson() => {
     'settings': settings.toJson(),
     'env': [for (final entry in env) entry.toJson()],
     'derived': derived.toJson(),
+    'log_writer': logWriter.toJson(),
   };
+}
+
+class PolicyComparisonRow {
+  const PolicyComparisonRow({
+    this.policyId = '',
+    this.policyName = '',
+    this.mode = '',
+    this.requests = 0,
+    this.successRate,
+    this.retryRate,
+    this.switchRate,
+    this.ttfbP50Ms,
+    this.ttfbP95Ms,
+    this.estimatedCostMicros = 0,
+    this.currency = '',
+    this.cacheHitRate,
+    this.inputTokens = 0,
+    this.outputTokens = 0,
+    this.cacheReadTokens = 0,
+  });
+
+  final String policyId;
+  final String policyName;
+  final String mode;
+  final int requests;
+  final double? successRate;
+  final double? retryRate;
+  final double? switchRate;
+  final double? ttfbP50Ms;
+  final double? ttfbP95Ms;
+  final double estimatedCostMicros;
+  final String currency;
+  final double? cacheHitRate;
+  final int inputTokens;
+  final int outputTokens;
+  final int cacheReadTokens;
+
+  factory PolicyComparisonRow.fromJson(Map<String, dynamic> json) =>
+      PolicyComparisonRow(
+        policyId: _str(json['policy_id']),
+        policyName: _str(json['policy_name']),
+        mode: _str(json['mode']),
+        requests: _int(json['requests']),
+        successRate: _nullableDouble(json['success_rate']),
+        retryRate: _nullableDouble(json['retry_rate']),
+        switchRate: _nullableDouble(json['switch_rate']),
+        ttfbP50Ms: _nullableDouble(json['ttfb_p50_ms']),
+        ttfbP95Ms: _nullableDouble(json['ttfb_p95_ms']),
+        estimatedCostMicros:
+            _nullableDouble(json['estimated_cost_micros']) ?? 0,
+        currency: _str(json['currency']),
+        cacheHitRate: _nullableDouble(json['cache_hit_rate']),
+        inputTokens: _int(json['input_tokens']),
+        outputTokens: _int(json['output_tokens']),
+        cacheReadTokens: _int(json['cache_read_tokens']),
+      );
+
+  Map<String, dynamic> toJson() => {
+    'policy_id': policyId,
+    'policy_name': policyName,
+    'mode': mode,
+    'requests': requests,
+    'success_rate': successRate,
+    'retry_rate': retryRate,
+    'switch_rate': switchRate,
+    'ttfb_p50_ms': ttfbP50Ms,
+    'ttfb_p95_ms': ttfbP95Ms,
+    'estimated_cost_micros': estimatedCostMicros,
+    'currency': currency,
+    'cache_hit_rate': cacheHitRate,
+    'input_tokens': inputTokens,
+    'output_tokens': outputTokens,
+    'cache_read_tokens': cacheReadTokens,
+  };
+}
+
+class PolicyRevision {
+  const PolicyRevision({
+    this.id = '',
+    this.policyId = '',
+    this.revision = 0,
+    this.summary = const [],
+    this.snapshot = const {},
+    this.createdAt,
+  });
+
+  final String id;
+  final String policyId;
+  final int revision;
+  final List<String> summary;
+  final Map<String, dynamic> snapshot;
+  final DateTime? createdAt;
+
+  String get name => _str(snapshot['name']);
+  String get mode => _str(snapshot['mode']);
+  String get note => _str(snapshot['note']);
+  bool get enabled =>
+      snapshot['enabled'] is! bool || snapshot['enabled'] == true;
+  List<Map<String, dynamic>> get upstreams => _objects(snapshot['upstreams']);
+  int get upstreamCount => upstreams.length;
+
+  factory PolicyRevision.fromJson(Map<String, dynamic> json) => PolicyRevision(
+    id: _str(json['id']),
+    policyId: _str(json['policy_id']),
+    revision: _int(json['revision']),
+    summary: _strings(json['summary']),
+    snapshot: _object(json['snapshot']),
+    createdAt: _time(json['created_at']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'policy_id': policyId,
+    'revision': revision,
+    'summary': summary,
+    'snapshot': snapshot,
+    if (createdAt != null) 'created_at': _dateText(createdAt),
+  };
+}
+
+class PolicyDryRunCompare {
+  const PolicyDryRunCompare({
+    this.saved = const Selection(),
+    this.draft = const Selection(),
+    this.orderChanged = false,
+    this.firstCandidateChanged = false,
+    this.addedIds = const [],
+    this.removedIds = const [],
+    this.addedNames = const [],
+    this.removedNames = const [],
+  });
+
+  final Selection saved;
+  final Selection draft;
+  final bool orderChanged;
+  final bool firstCandidateChanged;
+  final List<String> addedIds;
+  final List<String> removedIds;
+  final List<String> addedNames;
+  final List<String> removedNames;
+
+  factory PolicyDryRunCompare.fromJson(Map<String, dynamic> json) =>
+      PolicyDryRunCompare(
+        saved: Selection.fromJson(_object(json['saved'])),
+        draft: Selection.fromJson(_object(json['draft'])),
+        orderChanged: json['order_changed'] == true,
+        firstCandidateChanged: json['first_candidate_changed'] == true,
+        addedIds: _strings(json['added']),
+        removedIds: _strings(json['removed']),
+        addedNames: _strings(json['added_names']),
+        removedNames: _strings(json['removed_names']),
+      );
 }
 
 const Object _filterUnset = Object();

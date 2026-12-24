@@ -1,4 +1,9 @@
+import 'dart:convert';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../api_client.dart';
 import '../models.dart';
@@ -6,6 +11,7 @@ import '../theme.dart';
 import '../ui/draft_guard.dart';
 import '../ui/feedback.dart';
 import '../ui/hover_card.dart';
+import '../ui/file_io_stub.dart' if (dart.library.io) '../ui/file_io_io.dart';
 import '../ui/icon_tag.dart';
 import '../ui/page_header.dart';
 import '../ui/summary_band.dart';
@@ -21,12 +27,17 @@ class PoliciesPage extends StatefulWidget {
     required this.onOpenSettings,
     this.active = true,
     this.draftRegistry,
+    this.exportSaver,
+    this.importPicker,
   });
 
   final ApiClient client;
   final VoidCallback onOpenSettings;
   final bool active;
   final DraftGuardRegistry? draftRegistry;
+  final Future<String?> Function(String suggestedName, String content)?
+  exportSaver;
+  final Future<String?> Function()? importPicker;
 
   @override
   PoliciesPageState createState() => PoliciesPageState();
@@ -47,6 +58,8 @@ class PoliciesPageState extends State<PoliciesPage> {
   bool _showForm = false;
   bool _formDirty = false;
   bool _formBusy = false;
+  int _formResetEpoch = 0;
+  bool _exporting = false;
   Policy? _editing;
   Policy? _copyFrom;
 
@@ -224,10 +237,116 @@ class PoliciesPageState extends State<PoliciesPage> {
       });
       showInfo(context, '${policy.name} 已${policy.enabled ? '停用' : '启用'}');
     } catch (error) {
-      if (mounted) showError(context, error);
+      if (!mounted) return;
+      if (error is ValidationException && error.status == 409) {
+        await _showToggleConflict(policy, error);
+      } else {
+        showError(context, error);
+      }
     } finally {
       if (mounted) setState(() => _mutating.remove(policy.id));
     }
+  }
+
+  Future<void> _showToggleConflict(
+    Policy policy,
+    ValidationException error,
+  ) async {
+    final names = <String>[];
+    final details = error.details?['downstreams'];
+    if (details is List) {
+      for (final item in details) {
+        if (item is Map && item['name'] is String) {
+          final name = item['name'] as String;
+          if (name.isNotEmpty && !names.contains(name)) names.add(name);
+        }
+      }
+    }
+    if (names.isEmpty) {
+      try {
+        final downstreams = await widget.client.listDownstreams();
+        for (final downstream in downstreams) {
+          if (downstream.policyId == policy.id &&
+              !names.contains(downstream.name)) {
+            names.add(downstream.name);
+          }
+        }
+      } catch (_) {
+        // 查询引用下游失败时保留后端原始 message。
+      }
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('无法停用分组'),
+        content: names.isEmpty
+            ? Text(error.message)
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('以下启用中的下游正在使用该分组，请先停用这些下游或调整其绑定分组：'),
+                  const SizedBox(height: 10),
+                  for (final name in names)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(name),
+                    ),
+                ],
+              ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _handleRolledBack(Policy fresh, int revision) {
+    setState(() {
+      _editing = fresh;
+      _formDirty = false;
+      _formBusy = false;
+      _formResetEpoch++;
+    });
+    _load();
+  }
+
+  Future<void> _openExport() async {
+    if (_exporting) return;
+    setState(() => _exporting = true);
+    try {
+      final payload = await widget.client.exportPolicies();
+      if (!mounted) return;
+      final jsonText = const JsonEncoder.withIndent('  ').convert(payload);
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => _ExportPoliciesDialog(
+          jsonText: jsonText,
+          exportSaver: widget.exportSaver,
+        ),
+      );
+    } catch (error) {
+      if (mounted) showError(context, error);
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  Future<void> _openImport() async {
+    final imported = await showDialog<int>(
+      context: context,
+      builder: (_) => _ImportPoliciesDialog(
+        client: widget.client,
+        importPicker: widget.importPicker,
+      ),
+    );
+    if (imported == null || !mounted) return;
+    showInfo(context, '成功导入 $imported 个分组');
+    await _load();
   }
 
   Future<Object> _deleteError(Policy policy, Object error) async {
@@ -288,10 +407,10 @@ class PoliciesPageState extends State<PoliciesPage> {
       return PolicyForm(
         key: ValueKey(
           _editing != null
-              ? 'edit-${_editing!.id}'
+              ? 'edit-${_editing!.id}-$_formResetEpoch'
               : _copyFrom != null
-              ? 'copy-${_copyFrom!.id}'
-              : 'create',
+              ? 'copy-${_copyFrom!.id}-$_formResetEpoch'
+              : 'create-$_formResetEpoch',
         ),
         client: widget.client,
         upstreams: _upstreams,
@@ -300,6 +419,7 @@ class PoliciesPageState extends State<PoliciesPage> {
         onDone: _formDone,
         onDirtyChanged: (dirty) => _formDirty = dirty,
         onBusyChanged: (busy) => _formBusy = busy,
+        onRolledBack: _handleRolledBack,
       );
     }
 
@@ -323,7 +443,20 @@ class PoliciesPageState extends State<PoliciesPage> {
         PageHeader(
           title: '分组',
           count: policies.length,
+          expandedTrailing: true,
           trailing: [
+            OutlinedButton.icon(
+              key: const Key('policies-export'),
+              onPressed: _refreshing || _exporting ? null : _openExport,
+              icon: const Icon(Icons.download_outlined, size: 16),
+              label: const Text('导出'),
+            ),
+            OutlinedButton.icon(
+              key: const Key('policies-import'),
+              onPressed: _refreshing ? null : _openImport,
+              icon: const Icon(Icons.upload_file_outlined, size: 16),
+              label: const Text('导入'),
+            ),
             FilledButton.icon(
               key: const Key('policies-create'),
               onPressed: _refreshing ? null : _openCreate,
@@ -518,4 +651,347 @@ class PoliciesPageState extends State<PoliciesPage> {
     visualDensity: VisualDensity.compact,
     onPressed: onPressed,
   );
+}
+
+class _ExportPoliciesDialog extends StatefulWidget {
+  const _ExportPoliciesDialog({required this.jsonText, this.exportSaver});
+
+  final String jsonText;
+  final Future<String?> Function(String suggestedName, String content)?
+  exportSaver;
+
+  @override
+  State<_ExportPoliciesDialog> createState() => _ExportPoliciesDialogState();
+}
+
+class _ExportPoliciesDialogState extends State<_ExportPoliciesDialog> {
+  bool _saving = false;
+
+  Future<void> _copyJson() async {
+    await Clipboard.setData(ClipboardData(text: widget.jsonText));
+    if (!mounted) return;
+    showInfo(context, '已复制导出 JSON');
+  }
+
+  Future<void> _saveFile() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      if (widget.exportSaver != null) {
+        final saved = await widget.exportSaver!(
+          'relay-policies-export.json',
+          widget.jsonText,
+        );
+        if (saved != null && mounted) showInfo(context, '已导出到文件');
+        return;
+      }
+      if (kIsWeb) {
+        await Clipboard.setData(ClipboardData(text: widget.jsonText));
+        if (mounted) showInfo(context, '已导出到文件');
+        return;
+      }
+      final path = await FilePicker.platform.saveFile(
+        dialogTitle: '导出分组配置',
+        fileName: 'relay-policies-export.json',
+        type: FileType.custom,
+        allowedExtensions: const ['json'],
+      );
+      if (path == null || path.isEmpty) return;
+      await writeTextFile(path, widget.jsonText);
+      if (mounted) showInfo(context, '已导出到文件');
+    } catch (error) {
+      if (mounted) showError(context, error);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return AlertDialog(
+      title: const Text('导出分组配置'),
+      content: SizedBox(
+        width: 640,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '导出不包含上游 API Key；跨环境导入时优先按上游名称（upstream_name）匹配。',
+              style: TextStyle(fontSize: 12.5, color: t.dim),
+            ),
+            const SizedBox(height: 12),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 240),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: t.bg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: t.border),
+                ),
+                child: SingleChildScrollView(
+                  child: SelectableText(
+                    widget.jsonText,
+                    style: const TextStyle(
+                      fontFamily: AppConst.fontMono,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const Key('policies-export-copy'),
+          onPressed: _copyJson,
+          child: const Text('复制 JSON'),
+        ),
+        OutlinedButton(
+          key: const Key('policies-export-save'),
+          onPressed: _saving ? null : _saveFile,
+          child: _saving
+              ? const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('保存到文件'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('关闭'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ImportPoliciesDialog extends StatefulWidget {
+  const _ImportPoliciesDialog({required this.client, this.importPicker});
+
+  final ApiClient client;
+  final Future<String?> Function()? importPicker;
+
+  @override
+  State<_ImportPoliciesDialog> createState() => _ImportPoliciesDialogState();
+}
+
+class _ImportPoliciesDialogState extends State<_ImportPoliciesDialog> {
+  final _content = TextEditingController();
+  Map<String, dynamic>? _parsed;
+  String? _localError;
+  String? _serverError;
+  bool _importing = false;
+  bool _picking = false;
+
+  @override
+  void dispose() {
+    _content.dispose();
+    super.dispose();
+  }
+
+  void _validateText() {
+    final raw = _content.text.trim();
+    setState(() {
+      _serverError = null;
+      if (raw.isEmpty) {
+        _parsed = null;
+        _localError = null;
+        return;
+      }
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map &&
+            decoded['version'] == 1 &&
+            decoded['policies'] is List) {
+          _parsed = Map<String, dynamic>.from(decoded);
+          _localError = null;
+        } else {
+          _parsed = null;
+          _localError = 'JSON 格式不正确或 version 不是 1';
+        }
+      } catch (_) {
+        _parsed = null;
+        _localError = 'JSON 格式不正确或 version 不是 1';
+      }
+    });
+  }
+
+  Future<void> _pickFile() async {
+    if (_picking) return;
+    setState(() => _picking = true);
+    try {
+      String? content;
+      if (widget.importPicker != null) {
+        content = await widget.importPicker!();
+      } else {
+        final result = await FilePicker.platform.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: const ['json'],
+          withData: true,
+        );
+        final bytes = result == null || result.files.isEmpty
+            ? null
+            : result.files.first.bytes;
+        if (bytes != null) content = utf8.decode(bytes, allowMalformed: true);
+      }
+      if (content != null && mounted) {
+        _content.text = content;
+        _validateText();
+      }
+    } catch (error) {
+      if (mounted) setState(() => _serverError = describeError(error));
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
+
+  Future<void> _confirmImport() async {
+    final parsed = _parsed;
+    if (parsed == null || _importing) return;
+    final payload = <String, dynamic>{
+      'version': 1,
+      if (parsed['exported_at'] is String) 'exported_at': parsed['exported_at'],
+      'policies': parsed['policies'],
+    };
+    setState(() {
+      _importing = true;
+      _serverError = null;
+    });
+    try {
+      final response = await widget.client.importPolicies(payload);
+      final importedValue = response['imported'];
+      final imported = importedValue is num
+          ? importedValue.toInt()
+          : (parsed['policies'] as List).length;
+      if (!mounted) return;
+      Navigator.of(context).pop(imported);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _importing = false;
+          _serverError = describeError(error);
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final parsed = _parsed;
+    final policies = parsed == null
+        ? const <dynamic>[]
+        : parsed['policies'] as List;
+    return AlertDialog(
+      title: const Text('导入分组配置'),
+      content: SizedBox(
+        width: 640,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              OutlinedButton.icon(
+                key: const Key('policies-import-pick'),
+                onPressed: _picking || _importing ? null : _pickFile,
+                icon: const Icon(Icons.folder_open_outlined, size: 17),
+                label: Text(_picking ? '读取中…' : '选择 JSON 文件'),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('policies-import-json-field'),
+                controller: _content,
+                enabled: !_importing,
+                minLines: 6,
+                maxLines: 12,
+                onChanged: (_) => _validateText(),
+                decoration: const InputDecoration(
+                  labelText: '粘贴导出 JSON',
+                  alignLabelWithHint: true,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              if (_localError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _localError!,
+                  style: TextStyle(fontSize: 12.5, color: t.danger),
+                ),
+              ],
+              if (parsed != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  '共 ${policies.length} 个分组',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: t.ink,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 160),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: t.bg,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: t.border),
+                    ),
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final item in policies)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Text(
+                              item is Map
+                                  ? '${item['name'] ?? '未命名'}（成员 ${item['upstreams'] is List ? (item['upstreams'] as List).length : 0} 个）'
+                                  : '未命名',
+                              style: TextStyle(fontSize: 12, color: t.ink),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              if (_serverError != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _serverError!,
+                  style: TextStyle(fontSize: 12.5, color: t.danger),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _importing ? null : () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('policies-import-confirm'),
+          onPressed: parsed != null && !_importing ? _confirmImport : null,
+          child: _importing
+              ? const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('确认导入'),
+        ),
+      ],
+    );
+  }
 }

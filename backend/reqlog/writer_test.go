@@ -136,9 +136,16 @@ func TestWriterFailedBatchDoesNotStopWorker(t *testing.T) {
 	receiveBatch(t, repo)
 	writer.Enqueue(testRequest("two"))
 	receiveBatch(t, repo)
-	stats := writer.Stats()
-	if stats.FailedBatches != 1 || stats.Written != 1 {
-		t.Fatalf("stats = %#v", stats)
+	deadline := time.Now().Add(time.Second)
+	for {
+		stats := writer.Stats()
+		if stats.FailedBatches == 1 && stats.Written == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stats = %#v", stats)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

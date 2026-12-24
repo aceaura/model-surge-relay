@@ -1,0 +1,294 @@
+# 竞品逻辑优点与 Relay 演进路线
+
+> 调研检索日期：2026-12-25。本文只吸收与 Relay 产品定位兼容的调度、弹性、配额与可解释性逻辑，不照搬竞品宣传口径或商业版包装。每条方向都标明收益、代价与边界契合方式，供后续排期直接取用。
+
+## 0. 结论先行
+
+Relay 当前最有价值的差异化不是「支持多少种协议互转」，而是：**同协议纯转发、单 Policy 内可解释的选前排序、严格的重试与响应提交边界、PG 故障下数据面持续可用，以及每次决策都能给出人类可读理由**。竞品调研印证了这一路线——闭源云控制面、跨协议 IR 转换和不可解释黑盒路由恰恰是运维事故与厂商锁定的主要来源。
+
+后续投入优先级：
+
+1. **先把单次请求的失败归因与冷却粒度做细（P0-1、P0-2）**：冷却不被窗口 refill 提示误放大、凭证权限错误与过载错误分开算账、阶梯冷却与换 Key 清旧账。这是直接减少「好节点被误伤冷却、坏节点反复被试」的投入。
+2. **再做热路径削峰与缓存亲和（P0-3、P0-4）**：限流拒绝不占额与热路径快照/分片削峰在本轮已打基础；下一步收益最大的是长 system prompt / Agent 工具定义场景的前缀哈希缓存亲和（在不破坏显式亲和与故障切换的前提下降低上游缓存未命中成本）。
+3. **用模板降低配置门槛，而不是增加运行时模式（P0-5）**：12 个顶层 mode 已足够表达策略，缺的是「我该选哪个」的场景化起点。纯前端「应用模板」展开填充现有表单即可，不引入新的运行时分支。
+4. **调参建议、影子试算与分层优先级放 P1/P2**：坚持先离线对比、人工确认，再考虑灰度；不引入黑盒自动改权重。
+
+---
+
+## 1. 硬边界与证据等级
+
+### 1.1 Relay 不可违背的四条边界
+
+1. **只做同协议转发**（`openai_chat`、`openai_responses`、`anthropic`）。不做跨协议转换，不做跨模型或跨 `NativeModel` fallback。能力（图像、推理档等）不符在游标预留前返回 `400 capability_unsupported`，不冷却、不重试、不计尝试。
+2. **一个下游绑定一个 Policy；后备是同一候选集上的选前排序内联后备**（`rule_based → session_affinity → 9 基础序`，最深 2 跳），不是跨 Policy 调用链。响应一旦提交绝不切换上游；同一上游单次请求内绝不重试；单次请求尝试总数受全局 `MaxAttempts` 约束。
+3. **成本与配额均为本网关观测/声明值**（`routing.pricing` 声明单价、PG 分钟/UTC 日窗口用量），不是厂商真实账单余额，也不向客户端承诺厂商账户剩余额度。
+4. **降级不牺牲数据面与控制面语义清晰**：PG 不可用时转发走本地快照与本地状态，恢复后确定性重放；`/livez` 只看进程存活，`/healthz` 反映 PG 可用性；Redis 限流/缓存失败降级本地并在语义上明确标注单实例口径。
+
+任何演进建议若与上述四条冲突，直接归入「不建议学」，不因竞品已实现而破例。
+
+### 1.2 证据等级约定
+
+- **官方文档确证**：来自竞品官方文档站公开页面。
+- **官方源码/API 确证**：直接核对公开仓库源码或 OpenAPI/Go 结构体定义，优先级最高（用于纠正文档超前宣传）。
+- **厂商自测基准**：厂商自己发布的性能数据（如网关开销微秒数），受测试环境与方法影响，仅作量级参考。
+- **社区/媒体信息**：仅用于发现线索，不作为设计依据。
+- 本文**不引用**任何未经证实的「成本下降 X%」「延迟降低 Y%」厂商营销数字作为收益承诺；下文收益均以机制因果推导表述。
+
+---
+
+## 2. 行业状态核实与常见误读勘误
+
+调研中发现的竞品现状与宣传偏差，直接影响「值不值得学」的判断：
+
+| 对象 | 核实结论 | 对 Relay 的含义 |
+| --- | --- | --- |
+| TensorZero | 官方仓库 `tensorzero/tensorzero` 已于 **2026-06-12 归档为只读**。其配置中的 `adaptive` 并非文档惯称的 epsilon-greedy / Thompson 采样，而是 **track-and-stop best-arm identification**；配置中也没有独立的冷却阶梯或主动 healthcheck 配置键。 | **不引入对其组件的依赖**；它的 best-arm 思路只适合离线参考，不能当成「成熟在线自适应范式」照搬。 |
+| Portkey AI Gateway | GitHub 仓库未归档，但最后 tag 停在 v1.15.2；Palo Alto Networks 于 **2026-05-29 宣布完成对 Portkey 的收购**。源码核实：OSS 中 circuit breaker 主要是钩子骨架（核心状态机在托管/企业侧），部分文档配置在 OSS 代码路径中并不生效。 | 学它的**重试条件分类、退避抖动、canary 配置结构**（有源码可核），不学「文档写了但 OSS 是空壳」的承诺方式；Relay 文档必须与代码逐条对齐。 |
+| Envoy AI Gateway | 已更名为 **Agent Router**（`aigateway.envoyproxy.io` 301 跳转 `theagentrouter.ai`，原 GitHub 组织/仓库重定向）。 | 引用与跟踪改用新名称与 `theagentrouter` 仓库，避免照旧文档找错项目。 |
+| Bifrost | 明确拆分 **OSS 与 Enterprise 授权边界**：Held-key 旁路冷却、Adaptive Routing、Circuit Breaker 属于 **Enterprise**；OSS 可核实的是 `weightedrandom` 无锁选 key、`plugins/governance/limitstate.go` 的不可变值快照 + CAS + 异步增量落库等实现。 | 学 OSS 源码里可核实的**并发与状态落库结构**（CAS 快照、异步计数合并），把 Enterprise 机制只当设计灵感，不把它的开源可用性当成事实写进对比。 |
+| LiteLLM | 官方文档明确警告 `usage-based-routing` 依赖 Redis 延迟、不建议高流量生产；`cache_aware_routing` 实际是 **K8s pod rendezvous hashing**，不是按 prompt 前缀内容哈希。 | 性能敏感路径不能把每次选上游都同步绑死在 Redis RTT 上；前缀哈希缓存亲和需按 prompt 前缀内容自行定义（见 P0-4）。 |
+| New API | 渠道亲和支持 `SkipRetryOnFailure` 一类开关。 | 这是**反面教材**：为了缓存亲和在失败时不切换，牺牲故障恢复。Relay 的 `prefer` 模式允许「先亲和、失败必切」，绝不学 `SkipRetryOnFailure: true`。 |
+
+主要来源：
+- TensorZero 归档与配置参考：<https://github.com/tensorzero/tensorzero>、<https://github.com/tensorzero/tensorzero/blob/main/docs/gateway/configuration-reference.mdx>、<https://github.com/tensorzero/tensorzero/blob/main/docs/gateway/guides/retries-fallbacks.mdx>
+- Portkey 收购与源码：<https://www.paloaltonetworks.com/company/press/2026/palo-alto-networks-completes-acquisition-of-portkey-to-secure-ai-agents>、<https://github.com/Portkey-AI/gateway/blob/main/src/handlers/retryHandler.ts>、<https://github.com/Portkey-AI/gateway/blob/main/src/globals.ts>
+- Agent Router：<https://theagentrouter.ai/>、<https://github.com/theagentrouter/agent-router/blob/main/api/v1beta1/ai_gateway_route.go>
+- Bifrost 文档与源码：<https://docs.getbifrost.ai/features/retries-and-fallbacks.md>、<https://docs.getbifrost.ai/features/keys-management.md>、<https://docs.getbifrost.ai/features/governance/budget-and-limits.md>、<https://docs.getbifrost.ai/providers/session-affinity.md>、<https://docs.getbifrost.ai/enterprise/adaptive-routing/how-it-works.md>、<https://docs.getbifrost.ai/enterprise/circuit-breaker.md>、<https://github.com/maximhq/bifrost/blob/dev/plugins/governance/limitstate.go>
+- LiteLLM：<https://docs.litellm.ai/docs/routing>、<https://docs.litellm.ai/docs/proxy/reliability>、<https://docs.litellm.ai/docs/proxy/rate_limits>、<https://docs.litellm.ai/docs/proxy/load_balancing>、<https://docs.litellm.ai/docs/traffic_mirroring>、<https://docs.litellm.ai/docs/proxy/cache_aware_routing>
+- New API：<https://github.com/QuantumNous/new-api/blob/main/service/channel.go>、<https://github.com/QuantumNous/new-api/blob/main/setting/operation_setting/channel_affinity_setting.go>
+
+---
+
+## 3. 本轮硬化已建立的能力基线（不再重复造轮子）
+
+以下能力已在仓库代码中存在（具体字段与口径以 `docs/api.md` 为准），后续路线在此基础上增量演进：
+
+- **12 个顶层调度 mode 与 2 跳内联后备**：`failover`、`round_robin`、`weighted_random`、`least_busy`、`latency_based`、`cost_first`、`quota_aware`、`adaptive`、`session_affinity`、`rule_based`、`sticky_failover` 等；后备为同候选集选前排序（`rule_based → session_affinity → 基础序`），`FallbackInfo` 记录 `used/order/reason`（含 `rule_empty_candidates` 等细分原因码）。
+- **规则可解释与严格过滤**：`rule_based` 支持多算子矩阵与 `continue_on_empty`、命中但滤空后的 `fallback_order`；敏感请求头（40 项凭证/逐跳头清单）在保存规则与亲和条件时直接 400 拒绝；转发时 Upstream 自定义头强制忽略 `Authorization`/`Proxy-Authorization`/`x-api-key`/`Host`/`Content-Length` 及标准逐跳头。
+- **失败归因与运行健康解耦**：`runtime.RecordFailureClass` 区分权限（401/403）、速率限制（429）、5xx、传输错误、超时、客户端 4xx 等类别；权限冷却限幅在 `[5s, 30s]` 且阈值至少 2 次；普通 4xx / 调用方取消 / 已提交 2xx 流由 `RecordFinal` 中性处理，不污染健康计数与 `SuccessEWMA`。
+- **半开单探针租约与手动恢复**：半开探针租约 30s，同一冷却窗口内只有一个请求充当探针；`ResetHealth` 同步清 PG 与本地 overlay 的 `cooling_until`、`probe_until`、`consecutive_failures`、`success_ewma` 并释放探针租约。
+- **流中断与空闲超时**：支持 `stream_idle_timeout_seconds`（系统设置 0 走默认 120s，合法区间 5–3600，3s 周期跨实例单调同步）；首字节前失败可按 `retry_on` 切换，响应提交后断流不重试但日志落 `response_interrupted`/`stream_idle_timeout` 且 `StatusClass` 记为 `upstream_error`（即使 HTTP 状态是 200）。
+- **能力复核共用同一管线**：真实转发预检、dry-run 与 Upstream 重排共用 `ApplyBodyPipeline`（`defaults → effort → overrides → strip`）后的请求体重新计算非 extension 推理档与图像需求，保证「试算看到的」与「真实发出的」一致。
+- **Downstream 限速与配额**：PG 分钟/UTC 日窗口观测配额；Downstream `rpm` 经 Redis Lua 跨实例固定分钟桶共享（失败降级本地计数），`max_concurrency` 为单实例并发门控；限速 429 输出 `X-RateLimit-Limit`/`X-RateLimit-Remaining`/`Retry-After` 并落日志 `status=429, error=rate_limit_exceeded`、trace 终态 `rejected`。
+- **PG 故障降级与多实例 pin**：PG 不可用时读本地配置快照、写本地 `localOp`（捕获 `at` 时间戳保证重放确定性），恢复后重放并与 PG 状态机共用 `applyOpToState`；`sticky_failover` 共享 pin 落 PG，多实例可见且默认不自动回切。
+- **成本估算与横比观测**：`EstimateRequestCost` 在 `cache_read_micros_per_million == 0` 时回退普通输入价；提供 `GET /admin/usage/policy-comparison` 横比（成功率、重试率、切换次数、TTFT P50/P95、估算成本）与 `/metrics` Prometheus 指标（仅挂管理监听面）。
+- **配置生命周期工具**：Policy dry-run、改前/改后对比（共用同一 `offset` 与 `activeID`，只读 `CurrentOffset`、绝不预留游标/写 PG/请求上游）、版本历史与回滚（`policy_revisions` 快照）、导入导出（不含 API Key、整批事务回滚）、409 引用保护（`details.downstreams` 列出引用下游 id/name）。
+
+---
+
+## 4. 本轮集成批次落地的两项竞品精选改进
+
+以下两项直接从竞品机制中提炼，**不改数据库 schema、不改公开 JSON 配置结构、不改前端解析契约**，随本轮硬化代码集成与全量 `-race` 验收一同收口：
+
+### 4.1 `Retry-After` 来源优先级与毫秒退避头（源自 P0-1 子集）
+
+- **竞品依据**：Portkey 的 `retryHandler` 区分显式 `Retry-After` 与普通错误退避；Azure OpenAI / 部分兼容网关返回 `retry-after-ms` 或 `x-ms-retry-after-ms`。厂商返回的 `x-ratelimit-reset-tokens` 等是**配额窗口 refill 提示**，语义上不等于「请 N 秒后再试这个 key」。
+- **Relay 病灶**：旧 `protocol.retryAfter` 把 `Retry-After` 与 5 种 reset 提示头混在一起取「最晚时间」，导致上游说「2 秒后重试」却被 `x-ratelimit-reset-tokens` 放大成数分钟冷却。
+- **落地规则**：
+  1. `retry-after-ms`、`x-ms-retry-after-ms`（按优先级取首个合法的 `>=0` 毫秒数，支持小数）；
+  2. `Retry-After`（秒数或 HTTP 日期），一旦存在合法值立即采用，**不被任何 reset 提示头放大**；
+  3. 仅当上述显式退避头全部缺失/非法时，才从 `anthropic-ratelimit-unified-reset`、`anthropic-ratelimit-reset`、`x-ratelimit-reset-requests`、`x-ratelimit-reset`、`x-ratelimit-reset-tokens` 中取**最早的未来时间**（最快可重试窗口）；没有未来时间则不设上游建议退避，走 Relay 自身阈值冷却。
+- 上游建议退避仍受运行态 `trustedRetryAfter` 的「不早于 now 且不超过 now+24h」保护，且**只影响冷却参考时长**，不改变单次请求内的重试间隔（重试间隔仍由 `retry_backoff_ms` 决定），也不改变「同一上游单次请求内绝不重试」的边界。
+
+来源：<https://github.com/Portkey-AI/gateway/blob/main/src/handlers/retryHandler.ts>、<https://docs.portkey.ai/docs/product/ai-gateway/automatic-retries.md>
+
+### 4.2 Downstream RPM「拒绝不占额」与本地降级一致（源自 P0-3 子集）
+
+- **竞品依据**：Kong `ai-rate-limiting-advanced` 与主流令牌/计数窗口限流均区分「检查配额」与「消费配额」；被限流拒绝的请求不应继续消耗或膨胀窗口计数。
+- **Relay 病灶**：旧 Lua 脚本无条件 `INCR` 后再由 Go 判断 `count > rpm`，导致被 429 拒绝的流量持续写 Redis 并推高计数；本地降级计数同样无条件自增。
+- **落地规则**：Lua 在单次原子执行内先读当前计数，`>= rpm` 直接返回拒绝（不 `INCR`、不写 Redis），未超限才 `INCR`（首写设 70s TTL 兜底回收）；本地降级在锁内同样先判 `< rpm` 再自增。由于 key 含 Unix 分钟桶号（`msr:ratelimit:rpm:<downstreamID>:<minuteUnix>`），跨自然分钟自动换新 key，因此 429 的 `Retry-After`（距下一自然分钟秒数，下限 1s）保持精确，不引入 TTL 70s 的误差。
+- 注意：`max_concurrency` 仍为**单实例**并发门控（多实例部署时总并发上限为实例数 × 配置值），文档与 UI 均如实标注，不包装成全局精确并发限制。
+
+来源：<https://developer.konghq.com/plugins/ai-rate-limiting-advanced/>、<https://docs.litellm.ai/docs/proxy/rate_limits>
+
+---
+
+## 5. P0 演进方向（建议优先排期）
+
+### P0-1 剩余项：细粒度 `retry_policy` 条件退避与单次请求等待预算
+
+- **与本轮的关系**：本轮已完成失败分类记录、`Retry-After` 来源优先级和线性有界退避（`retry_backoff_ms * attempts`，封顶 5000ms，`ctx.Done()` 可取消）。本项是补齐**按错误类别配置退避与上限**的精细控制。
+- **竞品依据**：Portkey `automatic-retries` 支持按状态码/错误类型配置 `onStatusCodes` 与退避策略；LiteLLM `retry_policy` 区分 `AuthenticationErrorRetries`、`RateLimitErrorRetries`、`TimeoutErrorRetries` 等；OpenRouter provider routing 对 429/5xx 与 4xx 的重试态度不同。
+- **设计要点**：
+  - 在 `StrategyConfig` 增加可选 `retry_policy` 对象（向后兼容：缺省时完全走当前 `max_attempts` + `retry_on` + `retry_backoff_ms`）：
+    - `per_condition_max_retries`：`{"rate_limit": 1, "auth": 0, "server_error": 2, "transport": 1}` 等，**只收紧不放大**——最终可尝试目标数仍受全局 `max_attempts` 与候选集大小双重封顶，杜绝 LiteLLM `num_retries` × 条件重试的预算乘积放大。
+    - `max_same_upstream_retries`：默认保持 Relay 铁律 **0**（同一上游单次请求内绝不重试）；若未来为特定场景开放，必须显式 >0 且仍计入全局 `max_attempts`，本轮建议**不开放同上游重试**，字段仅预留语义说明或不加。
+    - `backoff`：`{initial_ms, max_ms, multiplier, jitter_ratio}` 有界指数退避 + 全抖动/等抖动（替代纯线性）。
+    - `respect_retry_after`（默认 true）：当上游返回合法 `Retry-After`（或 `retry-after-ms`）且不超过 `max_wait_ms`（如默认 5000ms）时，下一次**切换到其他上游**的等待尊重该提示；若超过 `max_wait_ms`，说明当前窗口太短不值得等，直接立即切换其他候选而不是原地睡大觉。
+  - **401/403 认证失败**：默认 `retry_on` 不含 401/403（与现状一致），但提供显式可勾选项；即便勾选，也是**零退避立即换目标上游**，绝不退避后重试同一个坏 Key。
+- **边界契合**：同协议、同 Policy、同一候选集；不放大全局尝试次数；响应提交后不触发；单次等待不超过 `max_wait_ms` 且可被客户端断开取消。
+- **收益 / 成本**：收益是减少无谓退避等待、避免认证错误空耗退避预算；成本是 `domain.StrategyConfig` 增加校验、前端策略表单增加一块折叠高级配置、补充分类退避单测与 dry-run 预览展示。预计 2–3 天。
+
+来源：<https://docs.portkey.ai/docs/product/ai-gateway/automatic-retries.md>、<https://docs.litellm.ai/docs/routing>、<https://openrouter.ai/docs/guides/routing/provider-selection>、<https://github.com/Portkey-AI/gateway/blob/main/src/globals.ts>
+
+### P0-2 剩余项：冷却阶梯、原因维度与凭证变更清账
+
+- **与本轮的关系**：本轮已实现权限冷却 `[5s,30s]` 限幅、阈值 `max(threshold,2)`、`retryAfter` 不被放大、`ResetHealth` 清探针/EWMA 和 `RecordFailureClass` 归因。本项补齐**连续失败的阶梯升级**与**换 API Key 自动清旧账**。
+- **竞品依据**：Bifrost Held-key 机制对反复失败的 key 按档位延长 hold，且**探针遇网络错误或 5xx 时按原档位重 hold 不升档**（网络抖动不代表凭证问题加重）；Bifrost 区分「哪个 key 的错」与「请求本身的错」（参数非法、调用方取消不记 key 头上）。
+- **设计要点**：
+  - PG `upstream_runtime` 增加受控列（随 `store` 启动幂等 DDL 迁移）：`cooldown_level INTEGER NOT NULL DEFAULT 0`、`cooldown_reason TEXT NOT NULL DEFAULT ''`、`cooldown_base_seconds INTEGER NOT NULL DEFAULT 0`、`credential_fingerprint TEXT NOT NULL DEFAULT ''`、`last_escalated_at TIMESTAMPTZ`（具体列名以实施时 schema 评审为准，控制在 5 列以内）。
+  - `cooldown_reason` 使用受控枚举（`rate_limit`、`permission`、`upstream_5xx`、`transport`、`stream_idle`、`manual`），**绝不存上游错误原文**（防止泄露敏感信息或无界膨胀）。
+  - 阶梯纯函数（本地 overlay 与 PG `applyOpInTx` **共用同一个 Go 纯函数**，输入只依赖 `state` 与带 `at` 的 `op`，保证 PG 恢复后 `localOp` 重放结果与在线执行一致）：
+    - 基础冷却时长按档位递增（如 30s → 60s → 120s → 300s，封顶 15 分钟），叠加确定性哈希抖动（由 `upstream_id + cooldown_until.Unix()` 派生，不用全局随机源，否则重放不确定）。
+    - **在途迟到的失败不升档**：若某失败的请求实际发起于上一次冷却生效之前（`op.at` 早于冷却起点对应的请求发出时间，或该上游已在冷却期外完成过成功请求），只记录观测不抬升 `cooldown_level`。
+    - **网络/5xx 探针失败不盲目加倍**：半开探针失败按原档位重冷却（学 Bifrost 的克制），只有同原因连续真实流量失败才升档；权限类失败维持独立限幅逻辑，不与 5xx 阶梯混算。
+    - **换 API Key 清旧账**：保存 Upstream 时对比新旧 API Key 的 SHA-256 指纹（不落明文），指纹变化时自动清除该上游旧的 `permission`/`rate_limit` 冷却并归零 `cooldown_level`（凭证换了，旧凭证的账不应由新凭证继承）。
+  - 半开恢复（Recovering）在 UI 上展示状态即可，**不暗改 `failover` 的顺序语义**：`failover` 就是严格按配置顺序选第一个健康候选；希望「主上游恢复后自动切回」的用户应在 UI 引导使用 `sticky_failover`（粘住当前健康上游、失败后切换）或在策略说明中明确提示，避免文档语义与运行行为两张皮。
+- **边界契合**：同协议同候选集、只影响候选排序/冷却过滤、不跨 Policy、不改 `MaxAttempts`、重放确定性有保证。
+- **收益 / 成本**：收益是显著降低「反复打正在限流/故障的节点」和「换 Key 后仍被旧冷却卡住」两类运维痛点；成本是 PG 幂等迁移、状态机纯函数化重构、阶梯与重放一致性测试矩阵。预计 3–5 天。
+
+来源：<https://docs.getbifrost.ai/features/keys-management.md>、<https://docs.getbifrost.ai/enterprise/circuit-breaker.md>、<https://docs.litellm.ai/docs/proxy/reliability>
+
+### P0-3b 剩余项：热路径分片/快照削峰与观测批量落库
+
+- **与本轮的关系**：本轮已落地 Redis 原子窗口限流拒绝不占额、`localOverlay` 解耦 PG 热路径与 `MaxConns` 可调（`MSR_PG_MAX_CONNS`/`MSR_PG_MIN_CONNS`）。本项针对高 QPS 下单进程锁竞争与 PG 写放大。
+- **竞品依据**：
+  - Bifrost `limitstate.go`：不可变值快照 + CAS 乐观锁 + 异步增量落库（避免每次请求对共享 map 大锁写）；
+  - Bifrost `keyselectors/weightedrandom.go`：用 Go 1.20+ 全局线程安全随机源 `rand.Float64()` 替代独占大锁保护的 `rand.Rand`；
+  - LiteLLM `usage-based-routing` 官方文档自承「频繁 Redis 读写延迟高，不建议高流量生产使用」——证明**热路径强依赖 Redis 同步 RTT 是反模式**。
+- **设计要点**：
+  - `ratelimit.Limiter` 本地降级计数改为固定桶数组分片锁（如 64 分片，按 `downstreamID` FNV 哈希取模），消除单 `l.mu` 热点。
+  - `runtime.Manager` 的只读热路径（`States` / `isCooling` / 当前 `inflight` 读取）改为 `atomic.Pointer[immutableSnapshot]`（或按 `upstream_id` 哈希的 32 分片 RWMutex）；`inflight` 用 `atomic.Int64` 增减。写路径（冷却跃迁、探针租约、EWMA 更新）保持现有事务与互斥正确性优先，不为性能牺牲状态机确定性。
+  - PG 落库分级：**租约获取/释放、冷却跃迁、半开探针状态**保持同步写 PG（正确性优先）；**纯观测累计计数**（分钟请求数、token 累计等）允许在本地聚合后按 200–500ms 周期批量 upsert，且 SQL 使用「取 `GREATEST` 或按 `generation`/单调时间戳保护」防止旧快照覆盖新值（绝不直接盲写绝对值覆盖并发实例的更新）。
+  - `/metrics` 采集加 1–2s 短 TTL 缓存 + `singleflight`，防止 Prometheus 高频抓取把 PG 聚合查询打满。
+- **边界契合**：纯内部并发与存储优化，对外行为契约与配置 JSON 不变；所有放宽一致性的部分仅限「纯观测计数」并明确文档口径。
+- **收益 / 成本**：收益是高并发下尾延迟与 PG CPU 显著下降；成本是快照原子更新改造面较大，需重点跑多实例并发与 `-race` 压测。预计 3–4 天。
+
+来源：<https://github.com/maximhq/bifrost/blob/dev/plugins/governance/limitstate.go>、<https://docs.litellm.ai/docs/proxy/load_balancing>
+
+### P0-4 Prompt 前缀哈希缓存亲和与显式会话粘性参数化
+
+- **竞品依据**：OpenRouter prompt caching 文档强调「保持 prompt 前缀稳定并路由到同一 provider 端点以命中缓存」；Bifrost session affinity 仅在缓存读取价低于普通输入价时才值得启用（务实经济学前提）、60 分钟滑动 TTL、作用域细到 `账号 + 模型 + 会话` 三元组；SGLang router 使用 radix tree / 前缀路由提升 KV cache 命中率；New API 渠道亲和则提供了「失败跳过」的反面教训。
+- **为什么适合 Relay**：Relay 只做同协议转发，Agent/编程场景（Claude Code、Codex 类客户端）请求体里 system prompt + 工具定义往往长达数千至数万字符且逐轮不变，KV cache 命中收益极高。当前 `session_affinity` 依赖显式会话键（header 或 body 字段），客户端不传会话 ID 时无法受益；前缀哈希是**从请求体自动推导会话粘性键**的自然补充。
+- **设计要点**（扩展 `AffinityConfig`，全部向后兼容、默认不改变现有行为）：
+  - `auto_prefix_hash`（默认 `false`）：开启后，**显式配置的会话键（header/body path）仍然最高优先**；仅当请求没有显式会话键时，才用前缀哈希兜底生成粘性键。
+  - 前缀提取（同协议内定义，不跨协议解析）：`openai_chat` / `anthropic` 取 messages 前若干条非临时内容的规范化拼接（跳过末尾最后一条 user/assistant 增量消息与易变时间戳字段——具体规则需按协议定死并写文档）；`openai_responses` 取 `instructions` + 前部 `input` 稳定项。提取后做 **SHA-256（加盐，盐为实例级或 Policy 级随机串）** 得到定长哈希作为粘性键，**Redis 与 PG 中绝不落明文 prompt 前缀**。
+  - `min_prefix_chars`（默认 4000）：前缀不足该长度时**不做前缀哈希**（防止短 system prompt 让所有用户/请求全员粘到同一台上游造成热点）。`max_prefix_chars`（如默认 32768）封顶参与哈希的前缀长度，控制解析开销。
+  - `scope_by_downstream`（默认 `true`）：粘性键纳入 `downstreamID`（必要时再纳入 `native_model`，但 Relay 单 Policy 内候选 `native_model` 可不同——同协议下不同 `native_model` 的前缀缓存并不共享，故默认纳入 `native_model` 更合理），避免不同业务线/不同模型互相污染粘性。
+  - `idle_ttl_seconds`（默认 3600，滑动过期：每次成功请求后续期，而非固定窗口过期）；本地内存映射设 LRU 上限（如 10 万条）防内存无界增长。
+  - **不破坏故障切换（铁律）**：亲和只影响 `session_affinity` 模式下候选的排序优先级（把 pin 中的上游提到首位），**被 pin 上游冷却/不可用/排除时立即顺延到下一候选**；绝不做 New API 那种 `SkipRetryOnFailure`。`prefer` / `balanced` 模式可配 `factor + gap` 双阈值绕行：仅当非 pin 候选评分显著优于 pin 候选（差值超过 `gap` 且 pin 候选健康因子低于阈值）时才改选，但**普通失败切换不改写 pin**（`repin_on_failover` 默认 `false`，与 `sticky_failover` 的显式 pin 语义区分开）。
+  - **失败/取消不写不改 pin**：只有上游返回成功（含正常流结束）才建立或刷新 pin，避免把一次偶发成功的错误路由固化。
+  - 存储：跨实例共享用 Redis `SET key NX`（仅首次建立不覆盖他人）+ 成功后续期 `EXPIRE`，Redis 不可用时降级本地 LRU map；延续 `sensitiveRuleHeader` 限制，不允许拿 `Authorization` 等敏感头做亲和键。
+- **边界契合**：同协议转发、同 Policy 候选集内排序、不跨模型 fallback、失败照常切换、不改重试边界。
+- **收益 / 成本**：收益是对长 system prompt 客户端**零配置**提升上游 KV/prompt cache 命中率、降低 TTFT 与缓存未命中输入成本（本地观测口径）；成本是三种协议稳定前缀提取规则需严谨单测（防止把变化部分算进哈希导致永不命中）、Redis/LRU 与 `session_affinity` 模式排序融合。预计 4–6 天。上线前建议先用 `GET /admin/policies/dry-run` 扩展返回「本次推导的亲和键来源（显式/前缀哈希/无）与是否命中 pin」做可解释验证。
+
+来源：<https://openrouter.ai/docs/guides/best-practices/prompt-caching>、<https://docs.getbifrost.ai/providers/session-affinity.md>、<https://github.com/sgl-project/sglang/blob/main/sgl-router/README.md>、<https://github.com/sgl-project/sglang/blob/main/sgl-router/REFERENCE.md>、<https://github.com/QuantumNous/new-api/blob/main/setting/operation_setting/channel_affinity_setting.go>
+
+### P0-5 Routing profile 场景预设模板（纯前端本地展开）
+
+- **竞品依据**：Portkey `config-object` 用声明式 JSON 组合 `retry`/`fallback`/`loadbalance`/`cache`/`canary` 策略，用户按「目标场景」拼装；Kong AI Gateway 2.0 `AI Model` 实体提供按场景命名的 balancer 配置模板。它们的共同优点是**给用户一个能跑起来的正确起点**，而不是让用户面对 20 个空字段发呆。
+- **为什么做成纯前端模板而非新运行时 mode**：Relay 已有 12 个 mode，再引入 `profile: "ha"` 之类的运行时概念会造成「mode 与 profile 谁覆盖谁」的双重真相。模板只在**策略表单层**把一组经过推敲的 `mode + config + 成员顺序建议` 展开填进现有表单，用户保存后落库的就是标准 `PolicyInput`，dry-run、版本回滚、导入导出天然全部兼容。
+- **设计要点**：
+  - 位置：策略新建/编辑表单顶部「场景模板」下拉 +「应用模板」按钮 + 一行说明文字。**只填充本地表单 state，不自动保存**，用户可继续改每个参数后点保存。
+  - 若表单已有非空成员或自定义配置，点击应用时弹确认框「将覆盖当前表单中的模式与调度参数（不改动已选上游成员，除非模板含顺序建议）」，避免误清空用户已填内容。
+  - 首批 6 个模板（参数值在实现前用 dry-run 与 `-race` 回归核对）：
+    1. **高可用主备（`ha_failover`）**：`mode: failover`，`max_attempts = min(3, 成员数)`，`retry_on = [transport, status_5xx, status_429]`，`retry_backoff_ms = 200`；说明「严格按成员顺序优先主节点，失败后依次切换；401/403 默认不重试」。
+    2. **会话粘滞高可用（`sticky_ha`）**：`mode: sticky_failover`，`max_attempts = min(3, 成员数)`，`retry_on = [transport, status_5xx, status_429]`；说明「跨实例共享当前可用上游 pin，仅失败时切换，不自动回切；如需主备严格顺序请选『高可用主备』」。
+    3. **延迟自适应优选（`latency_adaptive`）**：`mode: adaptive`，`explore_every = 20`（带 `max_attempts` 默认）；说明「以近期成功率与延迟表现为主要依据并保留少量探索，适合上游性能随时间波动的场景」。
+    4. **配额均衡（`quota_balanced`）**：`mode: quota_aware`，引导用户在 Upstream 上配置 RPM/TPM/RPD/TPD 限额（模板本身填 `max_attempts` 与 `retry_on`）；说明「优先把流量分给剩余配额充足的上游，配额为 0 表示不限额的语义按配额策略定义处理」。
+    5. **成本优先（`cost_first`）**：`mode: cost_first`，提示需在各 Upstream `routing.pricing` 填写声明价（含缓存读取价，0 回退输入价）；说明「按声明单价估算成本从低到高排序，成本为本网关估算而非厂商账单」。
+    6. **会话缓存亲和（`session_cache_affinity`）**：`mode: session_affinity`，`affinity` 子配置预填示例会话头（如 `x-session-id`，**显式避开 40 项敏感头**）+ `fallback_order` 指向 `round_robin`；说明「同一 session 尽量固定上游以利用上下文缓存，会话头缺失或目标不可用时回退轮询，绝不因亲和放弃故障切换」。
+  - **`retry_on` 透明展示**：每个模板在说明文字里明确写出默认 `retry_on` 是否包含 401/403（上述默认均不含，避免坏凭证掩盖），用户勾选了什么就是什么，保存后所见即所得。
+- **边界契合**：不新增运行时 mode、不落库 profile 名、不自动提交，完全复用 dry-run 改前/改后对比、版本历史回滚和导出导入。
+- **收益 / 成本**：收益是策略配置上手时间从「读懂 12 个 mode 文档」降到「选一个场景再微调」；成本仅前端一个模板常量文件 + 表单按钮/确认弹窗 + widget 测试。预计 1 天。
+
+来源：<https://docs.portkey.ai/docs/api-reference/inference-api/config-object.md>、<https://developer.konghq.com/ai-gateway/entities/ai-model/>、<https://developer.konghq.com/ai-gateway/load-balancing/>
+
+---
+
+## 6. P1 演进方向（中期观察，先验证收益再动 schema）
+
+### P1-1 `adaptive` 近优候选缓冲与软性能偏好
+- **现状**：`adaptive` 已将 `SuccessEWMA`、近期延迟与失败惩罚纳入打分，并按固定周期（`period = max(explore_every, 2)`）在有 warm 候选时把冷候选提到首位探索。
+- **改进点**：参考多臂老虎机中的「近优集合（near-optimal arm set）」思想——设 `performance_margin`（例如得分与第一名差距在 5% 以内的候选都算近优），近优集合内部轮询打散而非永远只打第一名，降低所有实例同时涌向同一「当前最优」造成的同步震荡（thundering herd）；同时给探索设「探索预算占比上限」而非单纯固定 N 取 1，避免候选很多时探索比例失控。
+- **边界注意**：只改 `adaptive` 内部排序，不碰其他 mode；`SuccessEWMA` 已入分，不要重复叠加导致双重计权。TensorZero 的 track-and-stop 属离线 best-arm 识别，不直接搬入秒级转发。
+- 来源：<https://docs.getbifrost.ai/enterprise/adaptive-routing/how-it-works.md>、<https://github.com/tensorzero/tensorzero>
+
+### P1-2 Upstream 优先级分层与同层权重（共享全局 `MaxAttempts`）
+- **竞品依据**：OpenRouter provider routing 的 `order` 列表 + 同层负载、LiteLLM `order` 分层路由、Portkey `loadbalance` / targets 权重。它们共同的坑是**分层 × 重试导致总尝试次数膨胀**。
+- **Relay 做法**：若引入可选 `priority_tier`（成员默认全为 0，同层内按策略排序、层间严格按 tier 升序），**绝不改变全局 `max_attempts` 的含义**——不管分几层，`max_attempts=3` 就是单次请求最多尝试 3 个上游，杜绝 LiteLLM 文档中 order 分层与 `num_retries` 叠加产生超预期的上游调用次数。Bifrost 的 fallback 与 retry 预算也有类似乘积陷阱，必须在设计上从第一天禁止。
+- **排期建议**：现有 12 个 mode 大多已能在单候选集内表达偏好顺序，`priority_tier` 属于 schema 与 UI 双重变更，只有当用户明确提出「想要 failover 的严格分层 + 同层 round_robin 负载」这类混合诉求且现有 mode 无法表达时才做。
+- 来源：<https://openrouter.ai/docs/guides/routing/provider-selection>、<https://openrouter.ai/docs/guides/providers/traffic-routing>、<https://docs.litellm.ai/docs/routing>、<https://docs.getbifrost.ai/features/retries-and-fallbacks.md>、<https://docs.portkey.ai/docs/product/ai-gateway/load-balancing.md>
+
+### P1-3 Shadow / Dark-launch 影子流量异步旁路试算
+- **竞品依据**：LiteLLM `traffic_mirroring`、Portkey `canary-testing`、Kong AI Gateway 流量拆分。把一部分真实流量复制给候选新上游做「只看不回包」对比，验证新上游或新策略参数的真实表现。
+- **Relay 风险与克制方案**：
+  - **费用与配额**：影子请求会**真实消耗上游厂商配额与费用**，且 Relay 观测成本/配额如果误记会把影子流量算进主策略配额。因此影子流量必须默认关闭、按 Policy 显式开启、设每日最大影子请求数硬上限，并在日志/横比中用独立标记区分（不污染主策略的成功率、EWMA、冷却和配额）。
+  - **流式与健康**：影子请求走独立的轻量异步 worker，不占主请求 `max_concurrency` 额度、不写 `runtime` 冷却状态、不影响主请求返回延迟（绝不 `go func` 无上限裸起 goroutine，必须有有界队列 + 丢弃计数指标 `msr_shadow_dropped_total`）；流式影子只读到首 chunk 或固定字节上限即关闭，避免长流白烧 token。
+  - **优先做离线替代**：在投入真影子流量前，先把已有的 `dry-run-compare` 和 `policy-comparison` 横比做强（例如支持按历史 `request_logs` 回放计算「若当时用草稿配置，选中顺序如何变化」的离线模拟，零上游费用、零配额风险）。离线回放能回答 80% 的调参问题，真影子流量留到确有需要时再做。
+- 来源：<https://docs.litellm.ai/docs/traffic_mirroring>、<https://docs.portkey.ai/docs/product/ai-gateway/canary-testing.md>
+
+### P1-4 配额 Token 预留精细化、缓存成本观测与错误语义细分
+- **改进点**：
+  - 当前 TPM/RPM 观测基于已完成响应 usage 或保守估算；可探索「请求前按估算 input + `max_tokens` 上限预留、响应后按真实 usage 多退少补」的软预留（PG 分钟桶内加 `reserved` 列），减少大上下文请求瞬间击穿 TPM 的情况。难点是流式请求 `max_tokens` 未传时上限估不准，宁可保守估小并标注「软配额」。
+  - 成本观测增加缓存命中节省量的展示（`input_price - cache_read_price` × cache_read_tokens），但仍严格标注「按声明单价估算」。
+  - 错误语义细分：在上游 400/422 透传给客户端前，区分「客户端请求体本身不合法」（换任何同协议上游都一样失败，应直接透传 400 不冷却上游）与「上游特定限制导致的不支持」（如某上游不支持的参数组合，可记观测但不罚 EWMA）。当前 `RecordFinal` 对普通 4xx 已健康中立，此处主要是日志 `error_kind` 与 `status_class` 的展示可读性增强。
+- 来源：<https://docs.litellm.ai/docs/proxy/rate_limits>、<https://docs.getbifrost.ai/features/governance/budget-and-limits.md>
+
+---
+
+## 7. P2 演进方向（长期储备，不承诺排期）
+
+### P2-1 基于分组横比的调参「建议器」与人工确认灰度
+- 利用已有 `GET /admin/usage/policy-comparison` 和 `/metrics` 横比数据，在用量页提供「调参建议卡」：纯确定性规则（如「候选 B 的 TTFT P95 连续 15 分钟比当前首选低 30% 且成功率不更低 → 建议将 B 上移一位」或「某成员冷却次数占比 >20% → 建议检查限额或调低权重」）。
+- **红线**：只生成建议与「一键填入草稿（仍走 dry-run 对比 + 用户手动保存）」，**绝不做黑盒定时自动改权重**。保存即产生 `policy_revisions` 版本，出问题一键回滚——这条闭环 Relay 已经具备，是相比黑盒自动调参的最大安全优势。
+- 来源：<https://openrouter.ai/docs/guides/best-practices/prompt-caching>（路由策略观测思路参考）、Relay 自身版本回滚机制。
+
+### P2-2 多窗口与日/周配额日历对齐扩展
+- 在现有「滚动/固定分钟 + UTC 日窗口」之外，增加可配置的日重置时区（如北京时间 UTC+8 零点重置日配额，通过 Policy/Upstream 配额配置里的 `tz` 字段显式指定，默认仍 UTC）与周窗口（固定周一零点或滚动 7 天二选一，写清口径）。
+- 所有窗口继续标注「本网关观测配额，非厂商账户账单配额」；与厂商账单存在口径差异时在 UI 提示。
+- 来源：<https://docs.litellm.ai/docs/proxy/rate_limits>、<https://developer.konghq.com/plugins/ai-rate-limiting-advanced/>
+
+### P2-3 自建推理集群专属信号观察项（KV 使用率、Admission 与外部缓存索引）
+- **适用前提**：仅面向用户自建 SGLang / vLLM 推理集群的 Upstream（这些指标从推理引擎 `/metrics` 或响应头暴露，商业闭源 API 没有）。用户自有 NAS/自托管偏好使这一方向长期有价值。
+- **做法**：作为 `latency_based` / `least_busy` 的可选扩展信号源（默认关闭）：定时异步拉取自建的推理引擎的 KV cache 使用率或排队深度，归一化为 0–1 负载因子参与打分。拉取失败/超时一律视为「无信号」回退原策略，绝不因抓取指标失败冷却上游。
+- 不引入重型外部语义缓存索引服务作为转发前提；若未来做前缀亲和增强，优先进程内/Redis 轻量结构（见 P0-4）。
+- 来源：<https://github.com/sgl-project/sglang/blob/main/sgl-router/REFERENCE.md>、<https://theagentrouter.ai/>
+
+### P2-4 可解释条件规则表达力演进与插件边界观察
+- 在 `rule_based` 现有算子矩阵上按需补充少量**纯函数、无副作用、确定性**的条件（如对请求体 `max_tokens` 数值比较、`messages` 轮数区间、请求时段 `time_of_day` 配合 `tz` 的工作时段分流），并继续要求所有条件在 dry-run 中展示逐条命中/未命中原因。
+- **明确不引入用户脚本沙箱**（Lua/JS/Starlark 插件）：脚本一旦进入选路上下文，就会带来超时、内存、非确定性（破坏 dry-run 与回放一致性）和调试黑盒。若未来确有外部扩展需求，宁可用进程外 admin 钩子异步产出标签，也不让脚本阻塞转发热路径。
+- 来源：<https://docs.portkey.ai/docs/api-reference/inference-api/config-object.md>（声明式条件参考）、<https://developer.konghq.com/ai-gateway/entities/ai-model/>
+
+---
+
+## 8. 明确「不建议学」的 12 条清单
+
+以下做法在竞品中存在或有商业诱因，但与 Relay 定位、可解释性或可靠性铁律冲突，**明确拒绝引入**：
+
+1. **跨协议 IR 转换（Responses ↔ Chat ↔ Anthropic Messages 桥接）**
+   - 工具调用 ID、加密思考块（thinking signature）、cache control 断点、流式事件状态机跨协议转换极易出静默语义错。Relay 坚持同协议转发，能力不符在预留游标前返回 `400 capability_unsupported`。
+2. **跨模型 / 跨 `NativeModel` 隐式 fallback 与模型映射改道**
+   - 用户指定模型却悄悄换成更弱/更贵的模型，是灾难性的行为（编程任务能力骤降、计费口径改变）。Policy 内即使多个 Upstream 的 `native_model` 不同，也是用户显式配置并能在候选列表里看到的，且**能力（图像、推理档）必须在预留前复核通过**；绝不根据报错文本自动把请求改道到另一个未声明的模型或跨 Policy fallback。
+3. **跨上游共享响应缓存与向量语义缓存直接回包**
+   - 不同上游安全策略、知识截止时间、温度与工具能力不同，向量相似度 0.95 对「忽略 system prompt / 工具定义差异直接返回旧答案」在编程与 Agent 场景极其危险。Relay 是转发网关，不做响应代答缓存。
+4. **跨上游切换时静默篡改客户端推理上下文（剥离加密思考/历史块）**
+   - 某些网关为了把 Anthropic 请求塞给不支持 thinking 签名的目标，静默剥掉历史思考块或签名字段。Relay 的参数处理只允许用户在 `defaults / overrides / strip` 中**显式声明**，且能力复核在管线后重算、试算与真实转发一致；绝不在切换上游时暗自动手改上下文语义。
+5. **无界重试预算乘积放大与篡改重试库私有状态的黑盒退避**
+   - 反例：分层 `order` 数 × `num_retries` × fallback 链导致一次客户端请求打出几十次上游调用；或通过 monkey-patch 修改第三方重试库内部私有计数器/异常状态强行终止重试。Relay 单次请求尝试数恒由全局 `max_attempts` 严格封顶、同一上游单次请求内绝不重试、退避计时器自持且可取消。
+6. **不可解释的黑盒语义路由、LLM-as-Router 与照搬闭源权重打分**
+   - 用一个 LLM 判断「该把请求发给哪个模型」既增加一次 LLM 延迟与成本，又让 dry-run 和线上结果不可复现。Relay 坚持确定性规则/打分 + 中文 `reason` + `detail` + `explanation` + 完整 `trace`，每次选择都能回放解释。
+7. **依赖厂商云控制面、商业订阅绑定或重型集群共识协议作为数据面前提**
+   - Portkey 部分熔断/治理能力绑在商业侧、Bifrost Adaptive/Circuit Breaker 属 Enterprise——印证了把核心数据面可用性押在商业控制面上的风险。Relay 数据面只依赖本地 PG 配置（PG 故障还有本地快照兜底）与可选 Redis，自托管单容器即可完整工作。
+8. **把依赖外部人工反馈与重型存储的在线实验平台直接接入秒级转发控制面（含停维护组件依赖）**
+   - TensorZero 已归档只读，其路线深度绑定 ClickHouse/实验反馈基础设施；把在线 bandit 实验平台或已停止维护的组件作为转发控制面依赖，会把归档/供应链风险直接引进网关。Relay 的 `adaptive` 只用进程内/PG 轻量健康信号。
+9. **用「权重加底数」制造假停流，或把自动测活直接改回人工禁用的节点**
+   - 用户把权重设为 0 或停用某上游就是明确要求停流（假停流指内部 `weight+1` 导致仍有 1% 流量打过去）；自动健康探测恢复绝不能把管理员手动 `enabled=false` 或绑定 `enabled=false` 的上游自动拉起来。Relay 的 `enabled` 与权重 0 语义必须硬。
+10. **治理/路由元数据混进上游请求参数，或允许请求头任意指定上游与凭证**
+    - 不把 Relay 内部路由标签、session pin 标记写进发给上游的 body 未知字段（严格 schema 上游会 400）；不允许客户端随便传 `x-target-upstream` / `x-api-key` 覆盖路由或凭证（客户端的 `Authorization`/`x-api-key` 一律由 Relay 按选中 Upstream 重写；亲和头白名单显式排除 40 项敏感头；`dry-run` 的 headers 输入仅用于条件匹配不发给上游）。
+11. **把单实例内存并发计数包装成「全局限流」，或对探针的网络抖动一律加倍惩罚**
+    - Relay `max_concurrency` 如实标注单实例口径；跨实例 RPM 用 Redis Lua 并明确 Redis 故障降级本地。同时反面也成立：不能因为探针遇到一次网络抖动或普通 5xx 就把冷却档位翻倍（学 Bifrost 对网络类失败保持原档重 hold 的克制）。
+12. **把声明价当厂商真实账单承诺，或盲信超长 `Retry-After` 与原始错误体回显**
+    - 成本数字永远标注为按 `routing.pricing` 估算的参考值（横比涉及多币种时 `currency` 置空、不硬凑总额符号）；上游返回的 `Retry-After` 超过 24h 或荒谬时长时不盲信（`trustedRetryAfter` 24h 上限保护），冷却上限由 Relay 自己的阶梯/封顶控制；上游原始错误体回显给客户端前必须脱敏（不泄露上游 API Key、内部代理地址或堆栈）。
+
+---
+
+## 9. 落地检查清单（每个后续 P0/P1 项动工前自查）
+
+- [ ] 是否保持同协议转发、单 Policy 候选集、响应提交后不切换、同一上游单次请求内不重试？
+- [ ] 尝试总数是否仍受全局 `max_attempts` 硬封顶，无分层/条件/回退导致的乘积放大？
+- [ ] 新状态转换在本地 overlay 与 PG `applyOpInTx` 是否共用同一纯函数，且只依赖 `op.at` 与确定性哈希（保证 PG 故障恢复 `localOp` 重放结果一致）？
+- [ ] 新配置字段缺省时行为是否与旧版**逐字节一致**？启动幂等 DDL 是否只增不毁？
+- [ ] dry-run / dry-run-compare 是否与真实转发走同一能力预检与排序代码，且不预留游标、不写 PG、不请求上游？
+- [ ] 文档（`README.md`、`docs/api.md`）描述是否与代码实际分支逐条一致，没有把单实例指标写成全局、没有把估算成本写成账单？
+- [ ] 是否通过容器内 `-race -p 1` 真 PG16/Redis7 全量测试（0 race、0 fail、0 SKIP）与真实 Windows UI 冒烟截图验收？

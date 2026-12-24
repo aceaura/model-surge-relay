@@ -62,6 +62,79 @@ void main() {
     expect(queries.last, 'prod 启用');
   });
 
+  testWidgets('SummaryBand 落词与删词同步外部 controller，重建后芯片不丢且不清输入草稿', (
+    tester,
+  ) async {
+    final controller = TextEditingController();
+    addTearDown(controller.dispose);
+    final queries = <String>[];
+    var showBand = true;
+    late StateSetter setHostState;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              setHostState = setState;
+              return showBand
+                  ? SummaryBand(
+                      summary: '2 个组',
+                      stats: const [BandStat('启用', 2)],
+                      searchHint: '搜索',
+                      clickableStats: true,
+                      controller: controller,
+                      onSearch: (value) {
+                        queries.add(value);
+                        setState(() {});
+                      },
+                    )
+                  : const SizedBox.shrink();
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.enterText(
+      find.byKey(const Key('summary-search-field')),
+      'blue ',
+    );
+    await tester.pump();
+    expect(controller.text, 'blue');
+
+    await tester.enterText(
+      find.byKey(const Key('summary-search-field')),
+      'uncommitted',
+    );
+    await tester.pump();
+    await tester.tap(find.text('启用: 2'));
+    await tester.pump();
+    expect(controller.text, 'blue 启用');
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('summary-search-field')))
+          .controller
+          ?.text,
+      'uncommitted',
+    );
+
+    setHostState(() => showBand = false);
+    await tester.pump();
+    setHostState(() => showBand = true);
+    await tester.pump();
+
+    expect(find.text('blue'), findsOneWidget);
+    expect(find.text('启用'), findsWidgets);
+    expect(controller.text, 'blue 启用');
+
+    await tester.tap(find.text('blue'));
+    await tester.pump();
+    expect(controller.text, '启用');
+    expect(queries.last, '启用');
+  });
+
   testWidgets('卡片标签用主题柔底且 SummaryBand 胶囊尺寸对齐', (tester) async {
     await tester.pumpWidget(
       MaterialApp(

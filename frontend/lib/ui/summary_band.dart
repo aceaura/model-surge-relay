@@ -114,7 +114,17 @@ class _SummaryBandState extends State<SummaryBand> {
     });
   }
 
-  void _notify() => widget.onSearch?.call(_keywords.join(' '));
+  void _notify() {
+    final value = _keywords.join(' ');
+    final controller = widget.controller;
+    if (controller != null && controller.text != value) {
+      controller.value = TextEditingValue(
+        text: value,
+        selection: TextSelection.collapsed(offset: value.length),
+      );
+    }
+    widget.onSearch?.call(value);
+  }
 
   void _commitInput() {
     final tokens = _split(_input.text);

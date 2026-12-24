@@ -1,4 +1,6 @@
 .kiro/
+.qoder/
+NVIDIA Corporation/
 .env
 data/
 relay.db*

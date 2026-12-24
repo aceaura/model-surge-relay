@@ -29,6 +29,7 @@ const (
 	TerminalRejected       TerminalReason = "rejected"
 	TerminalInvalidRequest TerminalReason = "invalid_request"
 	TerminalInternal       TerminalReason = "internal"
+	TerminalUpstreamError  TerminalReason = "upstream_error"
 )
 
 type RetryDecision string
@@ -39,13 +40,16 @@ const (
 )
 
 const (
-	RetryReasonTransport      = "transport"
-	RetryReasonStatus5xx      = "status_5xx"
-	RetryReasonCommitted      = "committed"
-	RetryReasonClientCanceled = "client_canceled"
-	RetryReasonNotRetryable   = "not_retryable"
-	RetryReasonMaxAttempts    = "max_attempts"
-	RetryReasonSuccess        = "success"
+	RetryReasonTransport         = "transport"
+	RetryReasonStatus5xx         = "status_5xx"
+	RetryReasonCommitted         = "committed"
+	RetryReasonClientCanceled    = "client_canceled"
+	RetryReasonNotRetryable      = "not_retryable"
+	RetryReasonMaxAttempts       = "max_attempts"
+	RetryReasonSuccess           = "success"
+	RetryReasonNoCandidates      = "no_candidates"
+	RetryReasonStreamInterrupted = "response_interrupted"
+	RetryReasonStreamIdle        = "stream_idle_timeout"
 )
 
 type NamedEntity struct {
@@ -328,9 +332,16 @@ func (r *Recorder) AttemptEnd(n int, outcome AttemptOutcome) {
 	if n < 1 || n > len(r.trace.Attempts) {
 		return
 	}
-	ttfbMS := outcome.TTFB.Milliseconds()
+	var ttfbMS *int64
+	if outcome.TTFB > 0 {
+		ms := outcome.TTFB.Milliseconds()
+		if ms < 1 {
+			ms = 1
+		}
+		ttfbMS = &ms
+	}
 	r.trace.Attempts[n-1].Outcome = &Outcome{
-		StartedAt: r.trace.Attempts[n-1].startedAt, TTFBMS: &ttfbMS,
+		StartedAt: r.trace.Attempts[n-1].startedAt, TTFBMS: ttfbMS,
 		DurationMS: outcome.Duration.Milliseconds(), Status: outcome.Status,
 		ErrorKind: outcome.ErrorKind, Committed: outcome.Committed, Cooled: outcome.Cooled,
 		Retry: Retry{Decision: outcome.RetryDecision, Reason: outcome.RetryReason},

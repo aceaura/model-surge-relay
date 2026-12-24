@@ -9,8 +9,12 @@ import '../ui/collapsible_section.dart';
 import '../ui/draft_guard.dart';
 import '../ui/feedback.dart';
 import '../ui/form_page.dart';
+import '../ui/json_field.dart';
+import '../ui/policy_reason_labels.dart';
 import '../ui/styled_dropdown.dart';
+import '../ui/summary_band.dart';
 import '../ui/upstream_avatar.dart';
+import 'dry_run_panel.dart';
 import 'policy_rule_editor.dart';
 
 int _costOutputEstimate(int? value) =>
@@ -41,6 +45,7 @@ class PolicyForm extends StatefulWidget {
     this.copyFrom,
     this.onDirtyChanged,
     this.onBusyChanged,
+    this.onRolledBack,
   }) : assert(editing == null || copyFrom == null);
 
   final ApiClient client;
@@ -50,6 +55,7 @@ class PolicyForm extends StatefulWidget {
   final Policy? copyFrom;
   final ValueChanged<bool>? onDirtyChanged;
   final ValueChanged<bool>? onBusyChanged;
+  final void Function(Policy fresh, int revision)? onRolledBack;
 
   @override
   State<PolicyForm> createState() => _PolicyFormState();
@@ -71,6 +77,12 @@ class _PolicyFormState extends State<PolicyForm> {
   );
   late final TextEditingController _maxAttempts = TextEditingController(
     text: '${_source?.config?.maxAttempts ?? 0}',
+  );
+  late final TextEditingController _retryBackoff = TextEditingController(
+    text: '${_source?.config?.retryBackoffMs ?? 0}',
+  );
+  late final TextEditingController _adaptiveHalfLife = TextEditingController(
+    text: '${_source?.config?.adaptive?.halfLifeSeconds ?? 300}',
   );
   late final TextEditingController _adaptiveMinSamples = TextEditingController(
     text: '${_source?.config?.adaptive?.minSamples ?? 3}',
@@ -104,6 +116,20 @@ class _PolicyFormState extends State<PolicyForm> {
       _source?.config?.rule ??
       const RuleConfig(unmatched: 'reject', fallbackOrder: 'failover');
   final _memberSearch = TextEditingController();
+  final _dryRunHeaders = TextEditingController();
+  final _dryRunBody = TextEditingController(
+    text: const JsonEncoder.withIndent('  ').convert({
+      'messages': [
+        {'role': 'user', 'content': 'hi'},
+      ],
+      'max_tokens': 64,
+    }),
+  );
+  String _dryRunProtocol = protocols.first;
+  bool _dryRunBusy = false;
+  String? _dryRunError;
+  Selection? _draftSelection;
+  PolicyDryRunCompare? _draftCompare;
 
   late final bool _enabled = _source?.enabled ?? true;
   late String _mode = _source?.mode ?? 'failover';
@@ -182,6 +208,8 @@ class _PolicyFormState extends State<PolicyForm> {
       _name,
       _note,
       _maxAttempts,
+      _retryBackoff,
+      _adaptiveHalfLife,
       _adaptiveMinSamples,
       _adaptiveExploreEvery,
       _adaptiveOutputTokens,
@@ -206,6 +234,8 @@ class _PolicyFormState extends State<PolicyForm> {
       _name,
       _note,
       _maxAttempts,
+      _retryBackoff,
+      _adaptiveHalfLife,
       _adaptiveMinSamples,
       _adaptiveExploreEvery,
       _adaptiveOutputTokens,
@@ -225,6 +255,8 @@ class _PolicyFormState extends State<PolicyForm> {
         ..dispose();
     }
     _memberSearch.dispose();
+    _dryRunHeaders.dispose();
+    _dryRunBody.dispose();
     super.dispose();
   }
 
@@ -255,6 +287,8 @@ class _PolicyFormState extends State<PolicyForm> {
       fallbackOrder: config.fallbackOrder.isEmpty
           ? 'failover'
           : config.fallbackOrder,
+      timezone: config.timezone.isEmpty ? 'Local' : config.timezone,
+      continueOnEmpty: config.continueOnEmpty,
     ).toJson(),
   );
 
@@ -263,6 +297,9 @@ class _PolicyFormState extends State<PolicyForm> {
       _note.text.trim() != (_source?.note ?? '') ||
       _mode != (_source?.mode ?? 'failover') ||
       _maxAttempts.text != '${_source?.config?.maxAttempts ?? 0}' ||
+      _retryBackoff.text != '${_source?.config?.retryBackoffMs ?? 0}' ||
+      _adaptiveHalfLife.text !=
+          '${_source?.config?.adaptive?.halfLifeSeconds ?? 300}' ||
       _adaptiveMinSamples.text !=
           '${_source?.config?.adaptive?.minSamples ?? 3}' ||
       _adaptiveExploreEvery.text !=
@@ -336,6 +373,22 @@ class _PolicyFormState extends State<PolicyForm> {
   String? _validateNonNegativeInt(String? value) {
     final number = int.tryParse((value ?? '').trim());
     return number == null || number < 0 ? '必须是大于或等于 0 的整数' : null;
+  }
+
+  String? _validateRetryBackoff(String? value) {
+    final number = int.tryParse((value ?? '').trim());
+    if (number == null || number < 0 || number > 10000) {
+      return '切换退避须为 0–10000 毫秒的整数';
+    }
+    return null;
+  }
+
+  String? _validateHalfLife(String? value) {
+    final number = int.tryParse((value ?? '').trim());
+    if (number == null || number < 1 || number > 86400) {
+      return '半衰期须为 1–86400 秒的整数';
+    }
+    return null;
   }
 
   List<String> _csvValues(TextEditingController controller) => [
@@ -417,56 +470,7 @@ class _PolicyFormState extends State<PolicyForm> {
     }
     if (_ruleError != null) setState(() => _ruleError = null);
 
-    final draft = PolicyDraft(
-      id: widget.editing?.id ?? '',
-      name: _name.text.trim(),
-      note: _note.text.trim(),
-      enabled: _enabled,
-      mode: _mode,
-      config: StrategyConfig(
-        maxAttempts: attempts,
-        retryOn: [
-          for (final condition in retryConditions)
-            if (_retryOn.contains(condition)) condition,
-        ],
-        adaptive: _usesAdaptive
-            ? AdaptiveConfig(
-                minSamples: int.parse(_adaptiveMinSamples.text.trim()),
-                exploreEvery: int.parse(_adaptiveExploreEvery.text.trim()),
-                defaultOutputTokens: int.parse(
-                  _adaptiveOutputTokens.text.trim(),
-                ),
-              )
-            : null,
-        affinity: _usesAffinity
-            ? AffinityConfig(
-                headers: _csvValues(_affinityHeaders),
-                bodyPaths: _csvValues(_affinityBodyPaths),
-                fallback: _affinityFallback,
-              )
-            : null,
-        cost: _usesCost
-            ? CostConfig(
-                currency: _costCurrency.text.trim(),
-                defaultOutputTokens: int.parse(_costOutputTokens.text.trim()),
-                defaultCacheReadTokens: int.parse(
-                  _costCacheReadTokens.text.trim(),
-                ),
-              )
-            : null,
-        rule: _mode == 'rule_based' ? _ruleConfig : null,
-      ),
-      upstreams: [
-        for (final binding in _bindings)
-          binding.copyWith(
-            weight:
-                int.tryParse(
-                  _weightControllers[binding.upstreamId]?.text.trim() ?? '',
-                ) ??
-                binding.weight,
-          ),
-      ],
-    );
+    final draft = _buildDraft();
 
     _setBusy(true);
     try {
@@ -483,6 +487,63 @@ class _PolicyFormState extends State<PolicyForm> {
     } finally {
       if (mounted) _setBusy(false);
     }
+  }
+
+  PolicyDraft _buildDraft({bool forDryRun = false}) {
+    final rawName = _name.text.trim();
+    return PolicyDraft(
+      id: widget.editing?.id ?? '',
+      name: rawName.isEmpty && forDryRun ? '草稿' : rawName,
+      note: _note.text.trim(),
+      enabled: _enabled,
+      mode: _mode,
+      config: StrategyConfig(
+        maxAttempts: int.tryParse(_maxAttempts.text.trim()) ?? 0,
+        retryOn: [
+          for (final condition in retryConditions)
+            if (_retryOn.contains(condition)) condition,
+        ],
+        retryBackoffMs: int.tryParse(_retryBackoff.text.trim()) ?? 0,
+        adaptive: _usesAdaptive
+            ? AdaptiveConfig(
+                minSamples: int.tryParse(_adaptiveMinSamples.text.trim()) ?? 3,
+                exploreEvery:
+                    int.tryParse(_adaptiveExploreEvery.text.trim()) ?? 16,
+                defaultOutputTokens:
+                    int.tryParse(_adaptiveOutputTokens.text.trim()) ?? 1024,
+                halfLifeSeconds:
+                    int.tryParse(_adaptiveHalfLife.text.trim()) ?? 300,
+              )
+            : null,
+        affinity: _usesAffinity
+            ? AffinityConfig(
+                headers: _csvValues(_affinityHeaders),
+                bodyPaths: _csvValues(_affinityBodyPaths),
+                fallback: _affinityFallback,
+              )
+            : null,
+        cost: _usesCost
+            ? CostConfig(
+                currency: _costCurrency.text.trim(),
+                defaultOutputTokens:
+                    int.tryParse(_costOutputTokens.text.trim()) ?? 1024,
+                defaultCacheReadTokens:
+                    int.tryParse(_costCacheReadTokens.text.trim()) ?? 0,
+              )
+            : null,
+        rule: _mode == 'rule_based' ? _ruleConfig : null,
+      ),
+      upstreams: [
+        for (final binding in _bindings)
+          binding.copyWith(
+            weight:
+                int.tryParse(
+                  _weightControllers[binding.upstreamId]?.text.trim() ?? '',
+                ) ??
+                binding.weight,
+          ),
+      ],
+    );
   }
 
   void _setSelected(Upstream upstream, bool selected) {
@@ -576,6 +637,18 @@ class _PolicyFormState extends State<PolicyForm> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (_isEdit && widget.editing!.id.isNotEmpty) ...[
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: OutlinedButton.icon(
+                      key: const Key('policy-revisions-button'),
+                      onPressed: _busy ? null : _openRevisions,
+                      icon: const Icon(Icons.history, size: 17),
+                      label: const Text('版本历史'),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                ],
                 _basicSection(),
                 const SizedBox(height: 26),
                 _upstreamsSection(),
@@ -583,6 +656,8 @@ class _PolicyFormState extends State<PolicyForm> {
                 _strategySection(),
                 const SizedBox(height: 26),
                 _capabilitiesSection(),
+                const SizedBox(height: 26),
+                _draftDryRunSection(),
               ],
             ),
           ),
@@ -679,6 +754,22 @@ class _PolicyFormState extends State<PolicyForm> {
             ),
           ),
         ),
+        const SizedBox(height: 16),
+        LabeledField(
+          label: '切换退避基数（毫秒，0 为立即切换）',
+          hint: '切换下一上游前按已完成尝试次数线性退避，0 表示立即切换；范围 0–10000',
+          child: TextFormField(
+            key: const Key('policy-retry-backoff-field'),
+            controller: _retryBackoff,
+            enabled: !_busy,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              hintText: '0',
+              border: OutlineInputBorder(),
+            ),
+            validator: _validateRetryBackoff,
+          ),
+        ),
         const SizedBox(height: 20),
         LabeledField(
           label: '允许切换的条件',
@@ -743,6 +834,13 @@ class _PolicyFormState extends State<PolicyForm> {
           ),
         const SizedBox(height: 20),
         _memberOrderSection(),
+        const SizedBox(height: 14),
+        Text(
+          '主策略与后备排序共用同一份子配置（自适应/成本/亲和）；最少在途按本实例在途请求数统计，多实例间计数相互独立。',
+          style: Theme.of(
+            context,
+          ).textTheme.bodySmall?.copyWith(color: context.tokens.faint),
+        ),
       ],
     ),
   );
@@ -827,10 +925,24 @@ class _PolicyFormState extends State<PolicyForm> {
           ),
         ),
         const SizedBox(height: 16),
-        _positiveIntField(
-          key: const Key('policy-adaptive-output-tokens-field'),
-          label: '默认输出 Token 估算',
-          controller: _adaptiveOutputTokens,
+        FormRow2(
+          _positiveIntField(
+            key: const Key('policy-adaptive-output-tokens-field'),
+            label: '默认输出 Token 估算',
+            controller: _adaptiveOutputTokens,
+          ),
+          LabeledField(
+            label: '成功率半衰期（秒）',
+            hint: '范围 1–86400 秒，默认 300',
+            child: TextFormField(
+              key: const Key('policy-adaptive-half-life-field'),
+              controller: _adaptiveHalfLife,
+              enabled: !_busy,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+              validator: _validateHalfLife,
+            ),
+          ),
         ),
       ],
     ),
@@ -876,7 +988,9 @@ class _PolicyFormState extends State<PolicyForm> {
 
   Widget _affinityConfiguration() => FormSection(
     title: _mode == 'session_affinity' ? '会话键与后备调度' : '后备会话键与调度',
-    desc: '按顺序从 Header、Body JSON Pointer 提取会话键；找不到时使用后备模式。',
+    desc:
+        '按顺序从 Header、Body JSON Pointer 提取会话键；找不到时使用后备模式。'
+        '客户端未传匹配的会话请求头或 Body 字段时不生成会话键，直接走后备排序（不按 IP 或首消息哈希）；鉴权/敏感请求头不可作为会话键。',
     child: Column(
       children: [
         FormRow2(
@@ -1058,6 +1172,265 @@ class _PolicyFormState extends State<PolicyForm> {
       initiallyExpanded: false,
       child: _CapabilitiesContent(members: members),
     );
+  }
+
+  Future<Map<String, dynamic>?> _dryRunRequestBody() async {
+    final (bodyMap, bodyError) = parseJsonObject(_dryRunBody.text);
+    if (bodyError != null || bodyMap == null) {
+      setState(() => _dryRunError = '请求体 JSON 格式不正确：必须是 JSON 对象');
+      return null;
+    }
+    final (headersMap, headersError) = parseJsonObject(_dryRunHeaders.text);
+    if (headersError != null || headersMap == null) {
+      setState(() => _dryRunError = 'Headers JSON 格式不正确：必须是 JSON 对象');
+      return null;
+    }
+    final policyJson = _buildDraft(forDryRun: true).toWriteJson();
+    return <String, dynamic>{
+      'policy': policyJson,
+      'protocol': _dryRunProtocol,
+      if (_dryRunBody.text.trim().isNotEmpty) 'body': bodyMap,
+      if (_dryRunHeaders.text.trim().isNotEmpty) 'headers': headersMap,
+    };
+  }
+
+  Future<void> _runDraftDryRun() async {
+    if (_dryRunBusy) return;
+    final body = await _dryRunRequestBody();
+    if (body == null || !mounted) return;
+    setState(() {
+      _dryRunBusy = true;
+      _dryRunError = null;
+    });
+    try {
+      final selection = await widget.client.dryRunPolicyDraft(body);
+      if (!mounted) return;
+      setState(() {
+        _draftSelection = selection;
+        _draftCompare = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _dryRunError = error is ValidationException
+            ? error.message
+            : describeError(error);
+      });
+    } finally {
+      if (mounted) setState(() => _dryRunBusy = false);
+    }
+  }
+
+  Future<void> _runDraftCompare() async {
+    final policyId = widget.editing?.id;
+    if (_dryRunBusy || policyId == null || policyId.isEmpty) return;
+    final body = await _dryRunRequestBody();
+    if (body == null || !mounted) return;
+    body['policy_id'] = policyId;
+    setState(() {
+      _dryRunBusy = true;
+      _dryRunError = null;
+    });
+    try {
+      final compare = await widget.client.dryRunPolicyCompare(body);
+      if (!mounted) return;
+      setState(() {
+        _draftCompare = compare;
+        _draftSelection = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _dryRunError = error is ValidationException
+            ? error.message
+            : describeError(error);
+      });
+    } finally {
+      if (mounted) setState(() => _dryRunBusy = false);
+    }
+  }
+
+  Widget _draftDryRunSection() {
+    final t = context.tokens;
+    return CollapsibleSection(
+      key: const Key('policy-draft-dry-run-section'),
+      icon: Icons.science_outlined,
+      title: '草稿试算与改前对比',
+      subtitle: '只读试算当前表单草稿，不写游标、不访问真实上游',
+      initiallyExpanded: false,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          LabeledField(
+            label: '入口协议',
+            child: StyledDropdown(
+              key: const Key('policy-dry-run-protocol-field'),
+              value: _dryRunProtocol,
+              options: protocols,
+              labelOf: protocolLabelZh,
+              enabled: !_dryRunBusy,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+              onChanged: (value) {
+                if (value == null) return;
+                setState(() => _dryRunProtocol = value);
+              },
+            ),
+          ),
+          const SizedBox(height: 14),
+          JsonField(
+            key: const Key('policy-dry-run-body-field'),
+            label: '请求体 JSON（可选）',
+            helper: '默认带 max_tokens: 64 与 messages，三个入口协议通用',
+            controller: _dryRunBody,
+            minLines: 3,
+            maxLines: 8,
+            onValidityChanged: (_) {},
+          ),
+          const SizedBox(height: 14),
+          LabeledField(
+            label: 'Headers JSON（可选）',
+            child: TextField(
+              key: const Key('policy-dry-run-headers-field'),
+              controller: _dryRunHeaders,
+              enabled: !_dryRunBusy,
+              minLines: 1,
+              maxLines: 4,
+              decoration: const InputDecoration(
+                hintText: '{"x-session-id":"demo-session"}',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                key: const Key('policy-dry-run-run'),
+                onPressed: _dryRunBusy ? null : _runDraftDryRun,
+                icon: const Icon(Icons.science_outlined, size: 17),
+                label: const Text('试算草稿'),
+              ),
+              if (_isEdit && (widget.editing?.id.isNotEmpty ?? false))
+                FilledButton.icon(
+                  key: const Key('policy-dry-run-compare'),
+                  onPressed: _dryRunBusy ? null : _runDraftCompare,
+                  icon: const Icon(Icons.compare_arrows, size: 17),
+                  label: const Text('改前 / 改后对比'),
+                ),
+            ],
+          ),
+          if (_dryRunBusy)
+            const Padding(
+              padding: EdgeInsets.only(top: 14),
+              child: LinearProgressIndicator(),
+            ),
+          if (_dryRunError != null) ...[
+            const SizedBox(height: 12),
+            Text(
+              _dryRunError!,
+              style: TextStyle(fontSize: 12.5, color: t.danger),
+            ),
+          ],
+          if (_draftSelection != null) ...[
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: t.bg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: t.border),
+              ),
+              child: SelectionResultView(selection: _draftSelection!),
+            ),
+          ],
+          if (_draftCompare != null) ...[
+            const SizedBox(height: 16),
+            PolicyDryRunCompareView(compare: _draftCompare!),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openRevisions() async {
+    final editing = widget.editing;
+    if (editing == null || editing.id.isEmpty) return;
+    final result = await showDialog<(Policy, int)>(
+      context: context,
+      builder: (_) => _PolicyRevisionsDialog(
+        client: widget.client,
+        policy: editing,
+        upstreams: widget.upstreams,
+      ),
+    );
+    if (result == null || !mounted) return;
+    final (fresh, revision) = result;
+    _applyFreshPolicy(fresh);
+    widget.onRolledBack?.call(fresh, revision);
+    if (!mounted) return;
+    showInfo(context, '已回滚到版本 v$revision');
+  }
+
+  void _applyFreshPolicy(Policy fresh) {
+    final source = fresh;
+    _name.text = source.name;
+    _note.text = source.note;
+    final config = source.config;
+    _maxAttempts.text = '${config?.maxAttempts ?? 0}';
+    _retryBackoff.text = '${config?.retryBackoffMs ?? 0}';
+    _adaptiveHalfLife.text = '${config?.adaptive?.halfLifeSeconds ?? 300}';
+    _adaptiveMinSamples.text = '${config?.adaptive?.minSamples ?? 3}';
+    _adaptiveExploreEvery.text = '${config?.adaptive?.exploreEvery ?? 16}';
+    _adaptiveOutputTokens.text =
+        '${config?.adaptive?.defaultOutputTokens ?? 1024}';
+    _affinityHeaders.text = config?.affinity?.headers.join(', ') ?? '';
+    _affinityBodyPaths.text = config?.affinity?.bodyPaths.join(', ') ?? '';
+    _costCurrency.text = config?.cost?.currency ?? '';
+    _costOutputTokens.text =
+        '${_costOutputEstimate(config?.cost?.defaultOutputTokens)}';
+    _costCacheReadTokens.text = '${config?.cost?.defaultCacheReadTokens ?? 0}';
+    setState(() {
+      _mode = source.mode;
+      _affinityFallback = config?.affinity?.fallback ?? 'failover';
+      _retryOn
+        ..clear()
+        ..addAll(config?.retryOn ?? retryConditions);
+      _ruleConfig =
+          config?.rule ??
+          const RuleConfig(unmatched: 'reject', fallbackOrder: 'failover');
+      _bindings.clear();
+      for (final controller in _weightControllers.values) {
+        controller.removeListener(_changed);
+        controller.dispose();
+      }
+      _weightControllers.clear();
+      for (final binding in _initialBindingsFor(source)) {
+        _bindings.add(binding);
+        _weightControllers[binding.upstreamId] = TextEditingController(
+          text: '${binding.weight}',
+        )..addListener(_changed);
+      }
+      _dirty = false;
+      _ruleError = null;
+      _retryError = null;
+      _upstreamsError = null;
+    });
+    widget.onDirtyChanged?.call(false);
+  }
+
+  List<PolicyUpstreamBinding> _initialBindingsFor(Policy policy) {
+    final result = <PolicyUpstreamBinding>[];
+    final seen = <String>{};
+    for (final binding in policy.upstreams) {
+      if (!seen.add(binding.upstreamId)) continue;
+      final upstream = widget.upstreams
+          .where((item) => item.id == binding.upstreamId)
+          .firstOrNull;
+      result.add(binding.copyWith(upstream: upstream ?? binding.upstream));
+    }
+    return result;
   }
 
   Widget _upstreamsSection() => CollapsibleSection(
@@ -1404,11 +1777,268 @@ class _PolicyFormState extends State<PolicyForm> {
   }
 }
 
+String _formatRevisionTime(DateTime? value) {
+  if (value == null) return '—';
+  final local = value.toLocal();
+  String pad(int v) => v.toString().padLeft(2, '0');
+  return '${local.year.toString().padLeft(4, '0')}-${pad(local.month)}-'
+      '${pad(local.day)} ${pad(local.hour)}:${pad(local.minute)}:${pad(local.second)}';
+}
+
+class _PolicyRevisionsDialog extends StatefulWidget {
+  const _PolicyRevisionsDialog({
+    required this.client,
+    required this.policy,
+    required this.upstreams,
+  });
+
+  final ApiClient client;
+  final Policy policy;
+  final List<Upstream> upstreams;
+
+  @override
+  State<_PolicyRevisionsDialog> createState() => _PolicyRevisionsDialogState();
+}
+
+class _PolicyRevisionsDialogState extends State<_PolicyRevisionsDialog> {
+  bool _loading = true;
+  Object? _error;
+  List<PolicyRevision> _revisions = const [];
+  final Set<int> _expanded = {};
+  int? _rollbackBusy;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final revisions = await widget.client.listPolicyRevisions(
+        widget.policy.id,
+      );
+      if (!mounted) return;
+      setState(() {
+        _revisions = revisions;
+        _loading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error;
+        _loading = false;
+      });
+    }
+  }
+
+  String _upstreamLabel(String upstreamId, Map<String, dynamic> item) {
+    final declared = item['upstream_name'];
+    if (declared is String && declared.isNotEmpty) return declared;
+    for (final upstream in widget.upstreams) {
+      if (upstream.id == upstreamId) return upstream.name;
+    }
+    return upstreamId.length > 8
+        ? '${upstreamId.substring(0, 8)}…'
+        : upstreamId;
+  }
+
+  Future<void> _rollback(PolicyRevision revision) async {
+    if (_rollbackBusy != null) return;
+    final ok = await confirm(
+      context,
+      title: '回滚到历史版本',
+      message: '确定将分组回滚到 v${revision.revision}？回滚本身会生成一个新版本记录。',
+      confirmLabel: '确认回滚',
+    );
+    if (!ok || !mounted) return;
+    setState(() => _rollbackBusy = revision.revision);
+    try {
+      await widget.client.rollbackPolicy(widget.policy.id, revision.revision);
+      final fresh = await widget.client.getPolicy(widget.policy.id);
+      if (!mounted) return;
+      Navigator.of(context).pop((fresh, revision.revision));
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _rollbackBusy = null);
+      showError(context, error);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return AlertDialog(
+      title: const Text('版本历史'),
+      content: SizedBox(
+        width: 640,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 480),
+          child: _buildBody(context, t),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _rollbackBusy != null
+              ? null
+              : () => Navigator.of(context).pop(),
+          child: const Text('关闭'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBody(BuildContext context, AppTokens t) {
+    if (_loading) {
+      return const SizedBox(
+        height: 160,
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (_error != null) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(describeError(_error!), style: TextStyle(color: t.danger)),
+          const SizedBox(height: 10),
+          TextButton(onPressed: _load, child: const Text('重试')),
+        ],
+      );
+    }
+    if (_revisions.isEmpty) {
+      return SizedBox(
+        height: 100,
+        child: Center(
+          child: Text('暂无版本历史记录', style: TextStyle(color: t.faint)),
+        ),
+      );
+    }
+    return ListView.separated(
+      shrinkWrap: true,
+      itemCount: _revisions.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      itemBuilder: (context, index) {
+        final item = _revisions[index];
+        final expanded = _expanded.contains(item.revision);
+        final upstreams = item.upstreams;
+        return Container(
+          key: Key('policy-revision-item-${item.revision}'),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: t.bg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: t.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 10,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    'v${item.revision}',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: t.ink,
+                    ),
+                  ),
+                  Text(
+                    _formatRevisionTime(item.createdAt),
+                    style: TextStyle(fontSize: 12, color: t.faint),
+                  ),
+                ],
+              ),
+              if (item.summary.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                for (final line in item.summary)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      line,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: t.ink,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+              ],
+              const SizedBox(height: 6),
+              Text(
+                '模式：${policyModeLabelZh(item.mode)} · 成员数：${item.upstreamCount} 个',
+                style: TextStyle(fontSize: 12, color: t.dim),
+              ),
+              if (expanded) ...[
+                const SizedBox(height: 6),
+                if (upstreams.isEmpty)
+                  Text(
+                    '快照无上游成员',
+                    style: TextStyle(fontSize: 12, color: t.faint),
+                  )
+                else
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      for (final entry in upstreams)
+                        StatusPill(
+                          label:
+                              '${_upstreamLabel('${entry['upstream_id'] ?? ''}', entry)}${entry['enabled'] == false ? '（已停用）' : ''}',
+                          color: t.primaryInk,
+                          background: t.primarySoft,
+                        ),
+                    ],
+                  ),
+              ],
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  TextButton(
+                    key: Key('policy-snapshot-${item.revision}'),
+                    onPressed: () => setState(() {
+                      if (!_expanded.add(item.revision)) {
+                        _expanded.remove(item.revision);
+                      }
+                    }),
+                    child: Text(expanded ? '收起快照' : '查看快照'),
+                  ),
+                  OutlinedButton(
+                    key: Key('policy-rollback-${item.revision}'),
+                    onPressed: _rollbackBusy != null
+                        ? null
+                        : () => _rollback(item),
+                    child: _rollbackBusy == item.revision
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Text('回滚到此版本'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _CapabilitiesContent extends StatelessWidget {
   const _CapabilitiesContent({required this.members});
 
-  static const explanation =
-      '混合组可保存；带显式图片或档位的请求只调度到满足条件的成员，未指定需求仍按分组策略选择。';
+  static const explanation = '混合组可保存；带显式图片或档位的请求只调度到满足条件的成员，未指定需求仍按分组策略选择。';
 
   final List<Upstream> members;
 

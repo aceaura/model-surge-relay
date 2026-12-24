@@ -182,6 +182,56 @@ func TestTraceTwoLevelTruncation(t *testing.T) {
 	})
 }
 
+func TestAttemptEndTTFBAndTerminalErrorCodeBoundaries(t *testing.T) {
+	selected := router.Selection{Candidates: []router.Candidate{{
+		Upstream: domain.Upstream{ID: "u1", Name: "one"},
+	}}}
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name string
+		ttfb time.Duration
+		want *int64
+	}{
+		{name: "zero", ttfb: 0, want: nil},
+		{name: "negative", ttfb: -time.Millisecond, want: nil},
+		{name: "sub millisecond", ttfb: 200 * time.Microsecond, want: int64Pointer(1)},
+		{name: "milliseconds", ttfb: 123 * time.Millisecond, want: int64Pointer(123)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := Start("id", "gateway", domain.OpenAIChat, now)
+			seq := recorder.AttemptStart(selected, selected.Candidates[0], now)
+			recorder.AttemptEnd(seq, AttemptOutcome{TTFB: test.ttfb, Status: 200})
+			result := recorder.Finish(200, "", domain.Usage{}, now)
+			got := result.Attempts[0].Outcome.TTFBMS
+			if test.want == nil && got != nil {
+				t.Fatalf("TTFBMS = %v, want nil", *got)
+			}
+			if test.want != nil && (got == nil || *got != *test.want) {
+				t.Fatalf("TTFBMS = %v, want %d", got, *test.want)
+			}
+		})
+	}
+
+	recorder := Start("id", "gateway", domain.OpenAIChat, now)
+	seq := recorder.AttemptStart(selected, selected.Candidates[0], now)
+	recorder.AttemptEnd(seq, AttemptOutcome{TTFB: 10 * time.Millisecond, Status: 200, Committed: true})
+	recorder.Terminate(TerminalUpstreamError, nil)
+	recorder.Terminate(TerminalCompleted, nil)
+	result := recorder.Finish(200, "response_interrupted", domain.Usage{}, now)
+	if result.Terminal.Reason != TerminalUpstreamError || result.Terminal.Status != 200 ||
+		result.Terminal.ErrorCode == nil || *result.Terminal.ErrorCode != "response_interrupted" {
+		t.Fatalf("terminal = %+v", result.Terminal)
+	}
+	if TerminalUpstreamError != TerminalReason("upstream_error") ||
+		RetryReasonNoCandidates != "no_candidates" ||
+		RetryReasonStreamInterrupted != "response_interrupted" ||
+		RetryReasonStreamIdle != "stream_idle_timeout" {
+		t.Fatal("retry/terminal constants drifted from contract")
+	}
+}
+
+func int64Pointer(value int64) *int64 { return &value }
+
 func TestRecordDryRunUsesRecorder(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 20, 0, 0, time.UTC)
 	selected := router.Selection{Candidates: []router.Candidate{{

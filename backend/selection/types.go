@@ -4,6 +4,7 @@ package selection
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Selection order names accepted by Select.
@@ -54,6 +55,7 @@ type AdaptiveConfig struct {
 	MinSamples          int64 `json:"min_samples"`
 	ExploreEvery        int64 `json:"explore_every"`
 	DefaultOutputTokens int64 `json:"default_output_tokens"`
+	HalfLifeSeconds     int64 `json:"half_life_seconds"`
 }
 
 // Normalize returns a copy with zero-valued settings replaced by their defaults.
@@ -66,6 +68,9 @@ func (config AdaptiveConfig) Normalize() AdaptiveConfig {
 	}
 	if config.DefaultOutputTokens == 0 {
 		config.DefaultOutputTokens = 1024
+	}
+	if config.HalfLifeSeconds == 0 {
+		config.HalfLifeSeconds = 300
 	}
 	return config
 }
@@ -80,6 +85,9 @@ func (config AdaptiveConfig) Validate() error {
 	}
 	if config.DefaultOutputTokens < 1 {
 		return fmt.Errorf("adaptive default_output_tokens must be at least 1")
+	}
+	if config.HalfLifeSeconds < 1 || config.HalfLifeSeconds > 86400 {
+		return fmt.Errorf("adaptive half_life_seconds must be between 1 and 86400")
 	}
 	return nil
 }
@@ -100,21 +108,39 @@ func (config AffinityConfig) Normalize() AffinityConfig {
 	return config
 }
 
-// Validate rejects fallbacks that could recurse or are not supported.
+// Validate rejects fallbacks that could recurse or are not supported, plus
+// sensitive/empty headers and invalid body JSON Pointers.
 func (config AffinityConfig) Validate() error {
 	switch config.Normalize().Fallback {
 	case OrderFailover, OrderRoundRobin, OrderRandom, OrderWeightedRandom,
 		OrderWeightedRoundRobin, OrderLeastInflight, OrderAdaptive,
 		OrderQuotaAware, OrderCostFirst:
-		return nil
 	default:
 		return fmt.Errorf("affinity fallback %q is not supported", config.Fallback)
 	}
+	for _, header := range config.Headers {
+		if strings.TrimSpace(header) == "" {
+			return fmt.Errorf("affinity header must not be empty")
+		}
+		if sensitiveRuleHeader(header) {
+			return fmt.Errorf("sensitive header %q cannot be used for affinity", header)
+		}
+	}
+	for _, pointer := range config.BodyPaths {
+		if strings.TrimSpace(pointer) == "" {
+			return fmt.Errorf("affinity body path must not be empty")
+		}
+		if err := validateJSONPointer(pointer); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CostConfig controls currency matching and default token estimation. Cached
 // input is billed at CacheReadMicrosPerMillion instead of the ordinary input
-// price; zero preserves the legacy no-cache estimate.
+// price; when CacheReadMicrosPerMillion is zero (unconfigured), cache read tokens
+// fall back to InputMicrosPerMillion.
 type CostConfig struct {
 	Currency               string `json:"currency"`
 	DefaultOutputTokens    int64  `json:"default_output_tokens"`
@@ -143,16 +169,20 @@ func (config CostConfig) Validate() error {
 
 // RuleConfig controls first-match rules and unmatched behavior.
 type RuleConfig struct {
-	Rules         []Rule `json:"rules"`
-	Unmatched     string `json:"unmatched"`
-	FallbackOrder string `json:"fallback_order"`
+	Rules           []Rule `json:"rules"`
+	Unmatched       string `json:"unmatched"`
+	FallbackOrder   string `json:"fallback_order"`
+	Timezone        string `json:"timezone,omitempty"`
+	ContinueOnEmpty bool   `json:"continue_on_empty"`
 }
 
 // Rule matches all When conditions, then constrains candidates with Where.
+// Percent 0 means full traffic (100%); 1..100 selects a deterministic bucket share.
 type Rule struct {
-	Name  string      `json:"name"`
-	When  []Condition `json:"when"`
-	Where RuleWhere   `json:"where"`
+	Name    string      `json:"name"`
+	When    []Condition `json:"when"`
+	Where   RuleWhere   `json:"where"`
+	Percent int         `json:"percent"`
 }
 
 // Condition evaluates a fact extracted from the request.
@@ -190,10 +220,12 @@ type Candidate struct {
 
 // Performance contains gateway-observed latency and throughput EWMA values.
 type Performance struct {
-	TTFTEWMA          float64 `json:"ttft_ewma"`
-	ThroughputEWMA    float64 `json:"throughput_ewma"`
-	LatencySamples    int64   `json:"latency_samples"`
-	ThroughputSamples int64   `json:"throughput_samples"`
+	TTFTEWMA          float64   `json:"ttft_ewma"`
+	ThroughputEWMA    float64   `json:"throughput_ewma"`
+	LatencySamples    int64     `json:"latency_samples"`
+	ThroughputSamples int64     `json:"throughput_samples"`
+	SuccessEWMA       float64   `json:"success_ewma"`
+	UpdatedAt         time.Time `json:"-"`
 }
 
 // UsageWindows contains the current local minute and day counters.
@@ -215,6 +247,7 @@ type RequestFacts struct {
 	OutputTokens int64               `json:"output_tokens"`
 	SessionKey   string              `json:"session_key"`
 	Requirements RequestRequirements `json:"requirements"`
+	Now          time.Time           `json:"-"`
 }
 
 // Options contains independent strategy configuration. Nil pointers use defaults.
@@ -241,6 +274,8 @@ type Explanation struct {
 	Explore             *bool    `json:"explore,omitempty"`
 	AffinityHit         *bool    `json:"affinity_hit,omitempty"`
 	WeightShare         *float64 `json:"weight_share,omitempty"`
+	SuccessRate         *float64 `json:"success_rate,omitempty"`
+	Bucket              *int     `json:"bucket,omitempty"`
 	Note                string   `json:"note,omitempty"`
 }
 

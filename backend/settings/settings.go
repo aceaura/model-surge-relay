@@ -12,11 +12,14 @@ import (
 
 // Settings is an immutable service snapshot. Durations are represented as
 // seconds in PostgreSQL and JSON, and as time.Duration inside the backend.
+const DefaultStreamIdleTimeout = 120 * time.Second
+
 type Settings struct {
 	GatewayKey            string        `json:"gateway_key"`
 	CooldownThreshold     int           `json:"cooldown_threshold"`
 	CooldownDuration      time.Duration `json:"-"`
 	ResponseHeaderTimeout time.Duration `json:"-"`
+	StreamIdleTimeout     time.Duration `json:"-"`
 	LogRetentionDays      int           `json:"log_retention_days"`
 	CaptureBodies         bool          `json:"capture_bodies"`
 	UpdatedAt             time.Time     `json:"updated_at"`
@@ -28,6 +31,7 @@ type Input struct {
 	CooldownThreshold            int    `json:"cooldown_threshold"`
 	CooldownDurationSeconds      int    `json:"cooldown_duration_seconds"`
 	ResponseHeaderTimeoutSeconds int    `json:"response_header_timeout_seconds"`
+	StreamIdleTimeoutSeconds     int    `json:"stream_idle_timeout_seconds"`
 	LogRetentionDays             int    `json:"log_retention_days"`
 	CaptureBodies                bool   `json:"capture_bodies"`
 }
@@ -39,9 +43,18 @@ func (s Settings) Input() Input {
 		CooldownThreshold:            s.CooldownThreshold,
 		CooldownDurationSeconds:      int(s.CooldownDuration / time.Second),
 		ResponseHeaderTimeoutSeconds: int(s.ResponseHeaderTimeout / time.Second),
+		StreamIdleTimeoutSeconds:     streamIdleSeconds(s.StreamIdleTimeout),
 		LogRetentionDays:             s.LogRetentionDays,
 		CaptureBodies:                s.CaptureBodies,
 	}
+}
+
+func streamIdleSeconds(value time.Duration) int {
+	seconds := int(value / time.Second)
+	if seconds == 0 {
+		return int(DefaultStreamIdleTimeout / time.Second)
+	}
+	return seconds
 }
 
 // MarshalJSON exposes durations using the public seconds-based API shape.
@@ -73,6 +86,9 @@ func Validate(in Input, managementKey string) error {
 	if in.ResponseHeaderTimeoutSeconds < 1 || in.ResponseHeaderTimeoutSeconds > 600 {
 		return apperr.Field(apperr.InvalidRequest, "response_header_timeout_seconds", "response_header_timeout_seconds must be between 1 and 600")
 	}
+	if in.StreamIdleTimeoutSeconds != 0 && (in.StreamIdleTimeoutSeconds < 5 || in.StreamIdleTimeoutSeconds > 3600) {
+		return apperr.Field(apperr.InvalidRequest, "stream_idle_timeout_seconds", "stream_idle_timeout_seconds must be between 5 and 3600")
+	}
 	if in.LogRetentionDays < 1 || in.LogRetentionDays > 90 {
 		return apperr.Field(apperr.InvalidRequest, "log_retention_days", "log_retention_days must be between 1 and 90")
 	}
@@ -80,11 +96,16 @@ func Validate(in Input, managementKey string) error {
 }
 
 func settingsFromInput(in Input, updatedAt time.Time) Settings {
+	idleSeconds := in.StreamIdleTimeoutSeconds
+	if idleSeconds == 0 {
+		idleSeconds = int(DefaultStreamIdleTimeout / time.Second)
+	}
 	return Settings{
 		GatewayKey:            in.GatewayKey,
 		CooldownThreshold:     in.CooldownThreshold,
 		CooldownDuration:      time.Duration(in.CooldownDurationSeconds) * time.Second,
 		ResponseHeaderTimeout: time.Duration(in.ResponseHeaderTimeoutSeconds) * time.Second,
+		StreamIdleTimeout:     time.Duration(idleSeconds) * time.Second,
 		LogRetentionDays:      in.LogRetentionDays,
 		CaptureBodies:         in.CaptureBodies,
 		UpdatedAt:             updatedAt,

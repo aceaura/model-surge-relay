@@ -9,6 +9,7 @@ import '../ui/auto_refresh.dart';
 import '../ui/feedback.dart';
 import '../ui/log_filter_bar.dart';
 import '../ui/page_header.dart';
+import '../ui/policy_reason_labels.dart';
 import '../ui/segmented_tabs.dart';
 import '../ui/trend_chart.dart';
 import 'upstream_health_tab.dart';
@@ -53,6 +54,10 @@ class _UsagePageState extends State<UsagePage>
   int _autoRefreshSeconds = 0;
   String _granularity = 'auto';
   int _loadGeneration = 0;
+  List<PolicyComparisonRow>? _policyComparison;
+  bool _comparisonLoading = false;
+  Object? _comparisonError;
+  int _comparisonGeneration = 0;
 
   @override
   void initState() {
@@ -80,6 +85,7 @@ class _UsagePageState extends State<UsagePage>
   @override
   void dispose() {
     _loadGeneration++;
+    _comparisonGeneration++;
     widget.seed?.removeListener(_adoptSeed);
     _tabs.dispose();
     super.dispose();
@@ -118,7 +124,31 @@ class _UsagePageState extends State<UsagePage>
     }
   }
 
+  Future<void> _loadComparison() async {
+    final generation = ++_comparisonGeneration;
+    final filter = _filter;
+    setState(() {
+      _comparisonLoading = true;
+      _comparisonError = null;
+    });
+    try {
+      final rows = await widget.client.usagePolicyComparison(filter);
+      if (!mounted || generation != _comparisonGeneration) return;
+      setState(() {
+        _policyComparison = rows;
+        _comparisonLoading = false;
+      });
+    } catch (error) {
+      if (!mounted || generation != _comparisonGeneration) return;
+      setState(() {
+        _comparisonError = error;
+        _comparisonLoading = false;
+      });
+    }
+  }
+
   Future<void> _load() async {
+    _loadComparison();
     if (_refreshing) return;
     final generation = ++_loadGeneration;
     final filter = _filter;
@@ -275,11 +305,189 @@ class _UsagePageState extends State<UsagePage>
                       ],
                     ),
                   ),
+                  const SizedBox(height: 14),
+                  _policyComparisonCard(),
                 ],
               ),
             ),
           ),
       ],
+    );
+  }
+
+  String _costText(PolicyComparisonRow row) {
+    final amount = (row.estimatedCostMicros / 1e6).toStringAsFixed(4);
+    return switch (row.currency) {
+      'USD' => '\$$amount',
+      'CNY' => '¥$amount',
+      '' => amount,
+      _ => '${row.currency} $amount',
+    };
+  }
+
+  String _ttftText(PolicyComparisonRow row) {
+    if (row.ttfbP50Ms == null && row.ttfbP95Ms == null) return '—';
+    return '${row.ttfbP50Ms?.round() ?? '—'} / ${row.ttfbP95Ms?.round() ?? '—'} ms';
+  }
+
+  Widget _policyComparisonCard() {
+    final t = context.tokens;
+    final rows = _policyComparison;
+    return Container(
+      key: const Key('usage-policy-comparison-card'),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: t.surface,
+        border: Border.all(color: t.border),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '分组效果横比',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: t.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '按上游声明价估算（1 主单位 = 1,000,000 micros），非厂商账单',
+                      style: TextStyle(fontSize: 12, color: t.faint),
+                    ),
+                  ],
+                ),
+              ),
+              if (_comparisonLoading)
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (_comparisonError != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Wrap(
+                spacing: 12,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    '横比数据加载失败：${describeError(_comparisonError!)}',
+                    style: TextStyle(fontSize: 12, color: t.danger),
+                  ),
+                  TextButton(
+                    key: const Key('usage-policy-comparison-retry'),
+                    onPressed: _loadComparison,
+                    child: const Text('重试'),
+                  ),
+                ],
+              ),
+            )
+          else if (rows == null)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 28),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (rows.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 24),
+              child: Center(
+                child: Text(
+                  '所选时间范围内暂无分组调用数据',
+                  style: TextStyle(fontSize: 12.5, color: t.faint),
+                ),
+              ),
+            )
+          else
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: DataTable(
+                headingRowColor: WidgetStatePropertyAll(t.bg),
+                headingTextStyle: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: t.faint,
+                ),
+                dataTextStyle: TextStyle(fontSize: 12, color: t.ink),
+                headingRowHeight: 40,
+                dataRowMinHeight: 52,
+                dataRowMaxHeight: 60,
+                dividerThickness: 1,
+                border: TableBorder(
+                  horizontalInside: BorderSide(color: t.border),
+                ),
+                columnSpacing: 24,
+                horizontalMargin: 16,
+                columns: const [
+                  DataColumn(label: Text('分组')),
+                  DataColumn(label: Text('请求数'), numeric: true),
+                  DataColumn(label: Text('成功率'), numeric: true),
+                  DataColumn(label: Text('重试率'), numeric: true),
+                  DataColumn(label: Text('切换率'), numeric: true),
+                  DataColumn(label: Text('TTFT P50/P95'), numeric: true),
+                  DataColumn(label: Text('估算成本'), numeric: true),
+                  DataColumn(label: Text('缓存命中率'), numeric: true),
+                ],
+                rows: [
+                  for (var i = 0; i < rows.length; i++)
+                    DataRow(
+                      key: ValueKey('policy-comparison-${rows[i].policyId}-$i'),
+                      cells: [
+                        DataCell(
+                          SizedBox(
+                            width: 160,
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  rows[i].policyName.isEmpty
+                                      ? rows[i].policyId
+                                      : rows[i].policyName,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  policyModeLabelZh(rows[i].mode),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: t.faint,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        DataCell(Text('${rows[i].requests}')),
+                        DataCell(Text(_percent(rows[i].successRate))),
+                        DataCell(Text(_percent(rows[i].retryRate))),
+                        DataCell(Text(_percent(rows[i].switchRate))),
+                        DataCell(Text(_ttftText(rows[i]))),
+                        DataCell(
+                          Tooltip(
+                            message:
+                                '输入 ${rows[i].inputTokens} / 输出 ${rows[i].outputTokens} tokens',
+                            child: Text(_costText(rows[i])),
+                          ),
+                        ),
+                        DataCell(Text(_percent(rows[i].cacheHitRate))),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 

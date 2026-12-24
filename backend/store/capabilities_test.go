@@ -166,8 +166,8 @@ func TestUpstreamCapabilitiesCRUDDefaultsAndValidation(t *testing.T) {
 }
 
 func TestUpstreamCapabilitiesPolicyRouteAndV6Cache(t *testing.T) {
-	if store.RoutesCacheKey != "msr:v6:routes" {
-		t.Fatalf("RoutesCacheKey = %q, want msr:v6:routes", store.RoutesCacheKey)
+	if store.RoutesCacheKey != "msr:v7:routes" {
+		t.Fatalf("RoutesCacheKey = %q, want msr:v7:routes", store.RoutesCacheKey)
 	}
 
 	ctx := context.Background()
@@ -218,7 +218,7 @@ func TestUpstreamCapabilitiesPolicyRouteAndV6Cache(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(again.Policy.Upstreams[0].Upstream.Capabilities, sampleCapabilities()) {
 		t.Fatalf("mutating Route result leaked into cached snapshot: %+v, %v", again.Policy.Upstreams[0].Upstream.Capabilities, err)
 	}
-	raw, ok := backend.value("msr:v6:routes")
+	raw, ok := backend.value(store.RoutesCacheKey)
 	if !ok || !strings.Contains(string(raw), `"capabilities":{"vision":"supported"`) {
 		t.Fatalf("v6 cache snapshot missing capabilities: present=%v raw=%s", ok, raw)
 	}

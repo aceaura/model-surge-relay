@@ -22,15 +22,25 @@ const (
 )
 
 type Result struct {
-	Status     int
-	Committed  bool
-	Complete   bool
-	Transport  bool
-	Usage      domain.Usage
-	Metrics    domain.AttemptMetrics
-	RetryAfter *time.Time
-	Err        error
+	Status      int
+	Committed   bool
+	Complete    bool
+	Transport   bool
+	FailureKind string
+	Usage       domain.Usage
+	Metrics     domain.AttemptMetrics
+	RetryAfter  *time.Time
+	Err         error
 }
+
+const (
+	FailureResponseInterrupted = "response_interrupted"
+	FailureStreamIdleTimeout   = "stream_idle_timeout"
+	FailureClientCanceled      = "client_canceled"
+	FailureClientWrite         = "client_write"
+)
+
+var errStreamIdleTimeout = errors.New("upstream stream idle timeout")
 
 // RetryPolicy is resolved once per client request and shared by all attempts.
 // Status5xx is a range check so callers do not need to enumerate status codes.
@@ -59,11 +69,12 @@ func DefaultRetryPolicy() RetryPolicy {
 }
 
 type Attempt struct {
-	Client      *http.Client
-	Adapter     protocol.Adapter
-	RetryPolicy RetryPolicy
-	Capture     io.Writer
-	now         func() time.Time
+	Client            *http.Client
+	Adapter           protocol.Adapter
+	RetryPolicy       RetryPolicy
+	Capture           io.Writer
+	StreamIdleTimeout func() time.Duration
+	now               func() time.Time
 }
 
 func (a Attempt) currentTime() time.Time {
@@ -183,16 +194,24 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 	}
 	request.Host = ""
 
+	metrics := domain.AttemptMetrics{RawBytes: int64(len(body))}
 	startedAt := a.currentTime()
 	response, err := a.Client.Do(request)
 	if err != nil {
-		return Result{Transport: true, Err: errors.New("upstream transport failure")}
+		result := Result{Transport: true, Metrics: metrics, Err: errors.New("upstream transport failure")}
+		if ctx.Err() != nil {
+			result.FailureKind = FailureClientCanceled
+			result.Err = ctx.Err()
+		}
+		return result
 	}
 	defer response.Body.Close()
+	retryAfter := a.Adapter.RetryAfter(response.Header, time.Now().UTC())
 	if a.RetryPolicy.RetryStatus(response.StatusCode) {
 		return Result{
 			Status:     response.StatusCode,
-			RetryAfter: a.Adapter.RetryAfter(response.Header, time.Now().UTC()),
+			RetryAfter: retryAfter,
+			Metrics:    metrics,
 			Err:        errors.New("retryable upstream status"),
 		}
 	}
@@ -208,68 +227,199 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 	observer := a.Adapter.NewStreamObserver()
 	var nonStream bytes.Buffer
 	usageTruncated := false
-	buffer := make([]byte, copyBufferSize)
 	complete := false
-	var metrics domain.AttemptMetrics
 	var firstByteAt time.Time
-	for {
-		n, readErr := response.Body.Read(buffer)
-		if n > 0 {
-			if !metrics.FirstByte {
-				firstByteAt = a.currentTime()
-				metrics.FirstByte = true
-				metrics.TTFT = firstByteAt.Sub(startedAt)
+
+	type streamChunk struct {
+		data []byte
+		err  error
+	}
+	chunks := make(chan streamChunk, 1)
+	done := make(chan struct{})
+	defer close(done)
+	pumpDone := make(chan struct{})
+	go func() {
+		defer close(pumpDone)
+		buffer := make([]byte, copyBufferSize)
+		for {
+			n, readErr := response.Body.Read(buffer)
+			var data []byte
+			if n > 0 {
+				data = append([]byte(nil), buffer[:n]...)
 			}
-			chunk := buffer[:n]
-			if a.Capture != nil {
-				_, _ = a.Capture.Write(chunk)
+			select {
+			case chunks <- streamChunk{data: data, err: readErr}:
+			case <-done:
+				return
 			}
-			if streaming {
-				observer.Observe(chunk)
-			} else if !usageTruncated {
-				if nonStream.Len()+len(chunk) > maxUsageBody {
-					usageTruncated = true
-					nonStream.Reset()
-				} else {
-					_, _ = nonStream.Write(chunk)
-				}
-			}
-			written, writeErr := w.Write(chunk)
-			if writeErr != nil || written != len(chunk) {
-				if streaming {
-					observer.Finish()
-				}
-				return Result{Status: response.StatusCode, Committed: true, Complete: false,
-					Usage: observer.Usage(), Metrics: metrics, Err: errors.New("client write failure")}
-			}
-			if streaming && flusher != nil {
-				flusher.Flush()
+			if readErr != nil {
+				return
 			}
 		}
-		if readErr != nil {
-			complete = errors.Is(readErr, io.EOF)
+	}()
+
+	idleTimeout := time.Duration(0)
+	if a.StreamIdleTimeout != nil {
+		idleTimeout = a.StreamIdleTimeout()
+	}
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	if idleTimeout > 0 {
+		timer = time.NewTimer(idleTimeout)
+		defer timer.Stop()
+		timerC = timer.C
+	}
+
+	stopBodyAndWaitPump := func() {
+		_ = response.Body.Close()
+		select {
+		case <-pumpDone:
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	currentUsage := func() domain.Usage {
+		if streaming {
+			return observer.Usage()
+		}
+		return domain.Usage{}
+	}
+	sawTerminator := false
+	var tail []byte
+
+	for {
+		if timer != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(idleTimeout)
+		}
+		select {
+		case <-timerC:
+			stopBodyAndWaitPump()
 			if streaming {
 				observer.Finish()
 			}
-			usage := domain.Usage{}
+			return Result{Status: response.StatusCode, Committed: true, Complete: false, RetryAfter: retryAfter,
+				FailureKind: FailureStreamIdleTimeout, Usage: currentUsage(), Metrics: metrics, Err: errStreamIdleTimeout}
+		case <-ctx.Done():
+			stopBodyAndWaitPump()
 			if streaming {
-				usage = observer.Usage()
-			} else if complete && !usageTruncated {
-				usage = a.Adapter.UsageFromJSON(nonStream.Bytes())
+				observer.Finish()
 			}
-			if complete && response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices &&
-				usage.OutputTokens > 0 && metrics.FirstByte {
-				generationSeconds := a.currentTime().Sub(firstByteAt).Seconds()
-				if generationSeconds > 0 {
-					metrics.ThroughputTPS = float64(usage.OutputTokens) / generationSeconds
+			err := ctx.Err()
+			if err == nil {
+				err = context.Canceled
+			}
+			return Result{Status: response.StatusCode, Committed: true, Complete: false, RetryAfter: retryAfter,
+				FailureKind: FailureClientCanceled, Usage: currentUsage(), Metrics: metrics, Err: err}
+		case c := <-chunks:
+			if len(c.data) > 0 {
+				if !metrics.FirstByte {
+					firstByteAt = a.currentTime()
+					metrics.FirstByte = true
+					metrics.TTFT = firstByteAt.Sub(startedAt)
+				}
+				metrics.ResponseBytes += int64(len(c.data))
+				chunk := c.data
+				if a.Capture != nil {
+					_, _ = a.Capture.Write(chunk)
+				}
+				if streaming {
+					observer.Observe(chunk)
+					if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+						tail = append(tail, chunk...)
+						if len(tail) > 4096 {
+							tail = append([]byte(nil), tail[len(tail)-4096:]...)
+						}
+						if hasStreamTerminator(a.Adapter.Protocol(), tail) {
+							sawTerminator = true
+						}
+					}
+				} else if !usageTruncated {
+					if nonStream.Len()+len(chunk) > maxUsageBody {
+						usageTruncated = true
+						nonStream.Reset()
+					} else {
+						_, _ = nonStream.Write(chunk)
+					}
+				}
+				written, writeErr := w.Write(chunk)
+				if writeErr != nil || written != len(chunk) {
+					stopBodyAndWaitPump()
+					if streaming {
+						observer.Finish()
+					}
+					return Result{Status: response.StatusCode, Committed: true, Complete: false, RetryAfter: retryAfter,
+						FailureKind: FailureClientWrite, Usage: observer.Usage(), Metrics: metrics, Err: errors.New("client write failure")}
+				}
+				if streaming && flusher != nil {
+					flusher.Flush()
 				}
 			}
-			result := Result{Status: response.StatusCode, Committed: true, Complete: complete, Usage: usage, Metrics: metrics}
-			if !complete {
-				result.Err = errors.New("upstream body interrupted")
+			if c.err != nil {
+				if ctx.Err() != nil {
+					stopBodyAndWaitPump()
+					if streaming {
+						observer.Finish()
+					}
+					return Result{Status: response.StatusCode, Committed: true, Complete: false, RetryAfter: retryAfter,
+						FailureKind: FailureClientCanceled, Usage: observer.Usage(), Metrics: metrics, Err: ctx.Err()}
+				}
+				isEOF := errors.Is(c.err, io.EOF)
+				if streaming && response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+					complete = isEOF && sawTerminator
+				} else {
+					complete = isEOF
+				}
+				if streaming {
+					observer.Finish()
+				}
+				usage := domain.Usage{}
+				if streaming {
+					usage = observer.Usage()
+				} else if complete && !usageTruncated {
+					usage = a.Adapter.UsageFromJSON(nonStream.Bytes())
+				}
+				if complete && response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices &&
+					usage.OutputTokens > 0 && metrics.FirstByte {
+					generationSeconds := a.currentTime().Sub(firstByteAt).Seconds()
+					if generationSeconds > 0 {
+						metrics.ThroughputTPS = float64(usage.OutputTokens) / generationSeconds
+					}
+				}
+				result := Result{Status: response.StatusCode, Committed: true, Complete: complete, Usage: usage, Metrics: metrics, RetryAfter: retryAfter}
+				if !complete {
+					result.FailureKind = FailureResponseInterrupted
+					if !isEOF {
+						result.Err = c.err
+					} else {
+						result.Err = errors.New("upstream stream ended before completion terminator")
+					}
+					if result.Err == nil {
+						result.Err = errors.New("upstream body interrupted")
+					}
+				}
+				return result
 			}
-			return result
 		}
+	}
+}
+
+func hasStreamTerminator(p domain.Protocol, tail []byte) bool {
+	switch p {
+	case domain.OpenAIResponses:
+		return bytes.Contains(tail, []byte("event: response.completed")) ||
+			bytes.Contains(tail, []byte(`"type":"response.completed"`)) ||
+			bytes.Contains(tail, []byte(`"type": "response.completed"`))
+	case domain.Anthropic:
+		return bytes.Contains(tail, []byte("event: message_stop")) ||
+			bytes.Contains(tail, []byte(`"type":"message_stop"`)) ||
+			bytes.Contains(tail, []byte(`"type": "message_stop"`))
+	default:
+		return bytes.Contains(tail, []byte("[DONE]"))
 	}
 }
 

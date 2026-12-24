@@ -134,6 +134,7 @@ void main() {
       'config': {
         'max_attempts': 3,
         'retry_on': ['transport', 'status_429', 'status_5xx'],
+        'retry_backoff_ms': 0,
       },
       'upstreams': [
         {'upstream_id': 'u2', 'enabled': true, 'weight': 1},
@@ -144,7 +145,11 @@ void main() {
     expect(requests[3].url.path, '/admin/policies/p1');
     final update = jsonDecode(requests[3].body) as Map<String, dynamic>;
     expect(update.containsKey('custom'), isFalse);
-    expect(update['config'], {'max_attempts': 0, 'retry_on': retryConditions});
+    expect(update['config'], {
+      'max_attempts': 0,
+      'retry_on': retryConditions,
+      'retry_backoff_ms': 0,
+    });
     expect(update['upstreams'], isEmpty);
     expect(requests[4].method, 'DELETE');
     expect(

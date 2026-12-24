@@ -165,6 +165,7 @@ func TestV6RouteCacheHitRetainsSecretAndNeverReadsLegacyRoutes(t *testing.T) {
 	backend.put("msr:v3:routes", []byte(`[{"downstream":{"name":"also-wrong"},"policy":{"upstreams":[]}}]`))
 	backend.put("msr:v4:routes", []byte(`[{"downstream":{"name":"legacy-wrong"},"policy":{"policy":{"mode":"custom","custom":{"order":"random"}}}}]`))
 	backend.put("msr:v5:routes", []byte(`[{"downstream":{"name":"v5-wrong"},"policy":{"upstreams":[{"upstream":{"capabilities":{"vision":"unsupported"}}}]}}]`))
+	backend.put("msr:v6:routes", []byte(`[{"downstream":{"name":"v6-wrong"},"policy":{"upstreams":[]}}]`))
 
 	route, err := st2.Route(ctx, downstream.Name)
 	if err != nil || route.Downstream.ID != downstream.ID || route.Policy.Policy.ID != policy.ID || len(route.Policy.Upstreams) != 1 ||
@@ -193,8 +194,8 @@ func TestV6RouteCacheHitRetainsSecretAndNeverReadsLegacyRoutes(t *testing.T) {
 		bytes.Contains(raw, []byte(`"groups"`)) || bytes.Contains(raw, []byte(`"group_id"`)) {
 		t.Fatalf("single private v6 route snapshot = %s, present=%v", raw, ok)
 	}
-	if backend.keyCount() != 5 {
-		t.Fatalf("cache keys = %d, want untouched v2/v3/v4/v5 plus one v6", backend.keyCount())
+	if backend.keyCount() != 6 {
+		t.Fatalf("cache keys = %d, want untouched v2/v3/v4/v5/v6 plus one v7", backend.keyCount())
 	}
 	if old, ok := backend.value("msr:v2:routes"); !ok || !bytes.Contains(old, []byte("wrong")) {
 		t.Fatal("v6 route read unexpectedly consumed or invalidated v2")
@@ -295,6 +296,9 @@ func TestPolicyAndDownstreamWritesInvalidateV6AcrossStores(t *testing.T) {
 		t.Fatalf("second Store saw stale aggregate: %+v, %v", route, err)
 	}
 
+	if _, err := st1.UpdateDownstream(ctx, downstream.ID, downstream.Name, downstream.Note, false, mainPolicy.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := st1.UpdatePolicy(ctx, mainPolicy.ID, domain.PolicyInput{Name: "main updated", Note: "indirect note", Enabled: false,
 		Mode: domain.OrderFailover, Upstreams: newOrder}); err != nil {
 		t.Fatal(err)

@@ -401,21 +401,29 @@ void main() {
     await tester.pump();
     expect(find.text('规则名称不能为空'), findsOneWidget);
     expect(find.text('该 Header 涉及凭据，不能用于规则'), findsOneWidget);
-    expect(find.text('Body key 必须为空或以 / 开头'), findsOneWidget);
-    expect(find.text('数值比较必须使用数值'), findsOneWidget);
+    expect(find.text('Body key 必须是以 / 开头的 JSON Pointer'), findsOneWidget);
+    expect(find.text('比较值必须是数值'), findsOneWidget);
     expect(find.text('标签 key 不能重复'), findsNWidgets(2));
-    expect(find.text('标签 key 不能为空'), findsOneWidget);
+    expect(find.text('标签键不能为空'), findsOneWidget);
 
     await _enter(tester, const Key('policy-rule-name-0'), 'valid');
     await _enter(tester, const Key('policy-rule-condition-key-0-0'), 'x-safe');
     await _enter(tester, const Key('policy-rule-condition-key-0-1'), '');
+    expect(formKey.currentState!.validate(), isFalse);
+    await tester.pump();
+    expect(find.text('Body key 不能为空'), findsOneWidget);
+    await _enter(
+      tester,
+      const Key('policy-rule-condition-key-0-1'),
+      '/user/region',
+    );
     await _enter(tester, const Key('policy-rule-condition-value-0-2'), '6');
     await _enter(tester, const Key('policy-rule-where-tag-key-0-1'), 'unique');
     await _enter(tester, const Key('policy-rule-where-tag-key-0-2'), 'third');
     expect(formKey.currentState!.validate(), isTrue);
     await tester.pump();
-    expect(find.text('Body key 必须为空或以 / 开头'), findsNothing);
-    expect(latest!.rules.single.when[1].key, isEmpty);
+    expect(find.text('Body key 必须是以 / 开头的 JSON Pointer'), findsNothing);
+    expect(latest!.rules.single.when[1].key, '/user/region');
     expect(latest!.rules.single.when[2].value, 6);
   });
 

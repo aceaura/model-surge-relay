@@ -38,6 +38,8 @@ void main() {
       'note': 'public endpoint',
       'enabled': true,
       'policy_id': 'p1',
+      'rpm': 0,
+      'max_concurrency': 0,
     });
     expect(
       DownstreamDraft.fromDownstream(
@@ -249,6 +251,7 @@ void main() {
     expect(config.toWriteJson('round_robin'), {
       'max_attempts': 6,
       'retry_on': retryConditions,
+      'retry_backoff_ms': 0,
     });
 
     final draft = PolicyDraft(
@@ -264,14 +267,14 @@ void main() {
         name: 'default',
         mode: 'failover',
       ).toWriteJson()['config'],
-      {'max_attempts': 0, 'retry_on': retryConditions},
+      {'max_attempts': 0, 'retry_on': retryConditions, 'retry_backoff_ms': 0},
     );
     expect(
       const PolicyDraft(
         name: 'sticky',
         mode: 'sticky_failover',
       ).toWriteJson()['config'],
-      {'max_attempts': 0, 'retry_on': retryConditions},
+      {'max_attempts': 0, 'retry_on': retryConditions, 'retry_backoff_ms': 0},
     );
   });
 
@@ -303,7 +306,11 @@ void main() {
     ]);
     expect((write['upstreams'] as List).first.containsKey('position'), isFalse);
     expect(write.containsKey('custom'), isFalse);
-    expect(write['config'], {'max_attempts': 0, 'retry_on': retryConditions});
+    expect(write['config'], {
+      'max_attempts': 0,
+      'retry_on': retryConditions,
+      'retry_backoff_ms': 0,
+    });
   });
 
   test('Selection 解析 dry-run 分组元数据、候选顺序与排除原因', () {
@@ -345,7 +352,7 @@ void main() {
     expect(selection.candidates.single.policyName, 'pool');
     expect(selection.candidates.single.position, 2);
     expect(selection.excluded.single.policyName, 'pool');
-    expect(exclusionReasonLabel(selection.excluded.single.reason), '分组已禁用');
+    expect(exclusionReasonLabel(selection.excluded.single.reason), '分组已停用');
   });
 
   test('sticky_failover dry-run 解析活动上游并兼容旧 JSON 缺省', () {
@@ -420,6 +427,7 @@ void main() {
       'min_samples': 3,
       'explore_every': 16,
       'default_output_tokens': 1024,
+      'half_life_seconds': 300,
     });
     expect(const AffinityConfig().fallback, 'failover');
     final config = StrategyConfig.fromJson({
@@ -468,6 +476,7 @@ void main() {
       'min_samples': 5,
       'explore_every': 16,
       'default_output_tokens': 1024,
+      'half_life_seconds': 300,
     });
     expect(adaptiveWrite.containsKey('affinity'), isFalse);
     expect(adaptiveWrite.containsKey('cost'), isFalse);
@@ -537,6 +546,7 @@ void main() {
     expect(config.toWriteJson('sticky_failover'), {
       'max_attempts': 3,
       'retry_on': ['transport'],
+      'retry_backoff_ms': 0,
     });
   });
 
@@ -691,5 +701,398 @@ void main() {
     expect(legacy.ttftMs, isNull);
     expect(legacy.throughputTps, isNull);
     expect(legacy.windowUsage, isNull);
+  });
+
+  group('策略硬化模型契约（5.6 第 1 条）', () {
+    test('AdaptiveConfig half_life_seconds 默认 300 与显式 600 往返', () {
+      final defaultAdaptive = AdaptiveConfig.fromJson(const {});
+      expect(defaultAdaptive.halfLifeSeconds, 300);
+      expect(defaultAdaptive.toJson()['half_life_seconds'], 300);
+      final custom = AdaptiveConfig.fromJson(const {'half_life_seconds': 600});
+      expect(custom.halfLifeSeconds, 600);
+      expect(custom.toJson()['half_life_seconds'], 600);
+      expect(
+        StrategyConfig.fromJson(const {
+          'adaptive': {'half_life_seconds': 600},
+        }).toWriteJson('adaptive')['adaptive'],
+        containsPair('half_life_seconds', 600),
+      );
+    });
+
+    test('StrategyConfig retry_backoff_ms 往返一致', () {
+      final config = StrategyConfig.fromJson(const {'retry_backoff_ms': 450});
+      expect(config.retryBackoffMs, 450);
+      expect(config.toWriteJson('failover')['retry_backoff_ms'], 450);
+      expect(config.copyWith(retryBackoffMs: 1200).retryBackoffMs, 1200);
+      expect(StrategyConfig.fromJson(const {}).retryBackoffMs, 0);
+    });
+
+    test('RuleConfig timezone、continue_on_empty 与 percent 及条件数值序列化', () {
+      final defaultRule = RuleConfig.fromJson(const {});
+      expect(defaultRule.timezone, 'Local');
+      expect(defaultRule.continueOnEmpty, isFalse);
+      expect(RuleConfig.fromJson(const {'timezone': ''}).timezone, 'Local');
+      final customRule = RuleConfig.fromJson(const {
+        'timezone': 'Asia/Shanghai',
+        'continue_on_empty': true,
+        'rules': [
+          {
+            'name': '灰度早高峰',
+            'percent': 30,
+            'when': [
+              {'source': 'hour', 'op': 'gt', 'value': 8},
+              {
+                'source': 'weekday',
+                'op': 'in',
+                'values': ['Monday', 'TUESDAY'],
+              },
+            ],
+          },
+        ],
+      });
+      expect(customRule.timezone, 'Asia/Shanghai');
+      expect(customRule.continueOnEmpty, isTrue);
+      final roundTrip = RuleConfig.fromJson(customRule.toJson());
+      expect(roundTrip.timezone, 'Asia/Shanghai');
+      expect(roundTrip.continueOnEmpty, isTrue);
+      expect(roundTrip.rules.single.percent, 30);
+      expect(roundTrip.rules.single.toJson()['percent'], 30);
+      expect(customRule.rules.single.percent, 30);
+      expect(
+        RuleDefinition.fromJson(const {
+          'name': 'r',
+          'percent': 75,
+        }).toJson()['percent'],
+        75,
+      );
+
+      final hourCondition = RuleCondition(source: 'hour', op: 'gt', value: '9');
+      final hourJson = hourCondition.toJson();
+      expect(hourJson['value'], 9);
+      expect(hourJson['value'], isA<num>());
+      expect(hourJson['value'] is String, isFalse);
+
+      final hourIn = RuleCondition(
+        source: 'hour',
+        op: 'in',
+        values: const ['8', '12', 18],
+      ).toJson();
+      expect(hourIn['values'], [8, 12, 18]);
+      for (final item in hourIn['values'] as List) {
+        expect(item, isA<num>());
+      }
+
+      final tokensGt = RuleCondition(
+        source: 'body',
+        key: '/tokens',
+        op: 'gt',
+        value: '12.5',
+      ).toJson();
+      expect(tokensGt['value'], 12.5);
+      expect(tokensGt['value'], isA<num>());
+
+      final timeGt = RuleCondition(
+        source: 'time',
+        op: 'gte',
+        value: '09:30',
+      ).toJson();
+      expect(timeGt['value'], '09:30');
+
+      final weekdayEq = RuleCondition(
+        source: 'weekday',
+        op: 'eq',
+        value: 'Monday',
+      ).toJson();
+      expect(weekdayEq['value'], 'monday');
+      final weekdayIn = RuleCondition(
+        source: 'weekday',
+        op: 'in',
+        values: const ['Monday', 'WEDNESDAY'],
+      ).toJson();
+      expect(weekdayIn['values'], ['monday', 'wednesday']);
+    });
+
+    test('PolicyUpstreamBinding 省略 enabled 默认 true', () {
+      expect(
+        PolicyUpstreamBinding.fromJson(const {'upstream_id': 'u1'}).enabled,
+        isTrue,
+      );
+      expect(
+        PolicyUpstreamBinding.fromJson(const {
+          'upstream_id': 'u1',
+          'enabled': false,
+        }).enabled,
+        isFalse,
+      );
+    });
+
+    test('Downstream rpm 与 max_concurrency 缺省 0 且往返一致', () {
+      final defaults = Downstream.fromJson(const {
+        'id': 'd1',
+        'name': 'pub',
+        'policy_id': 'p1',
+      });
+      expect(defaults.rpm, 0);
+      expect(defaults.maxConcurrency, 0);
+      expect(defaults.toWriteJson()['rpm'], 0);
+      expect(defaults.toWriteJson()['max_concurrency'], 0);
+
+      final limited = Downstream.fromJson(const {
+        'id': 'd1',
+        'name': 'pub',
+        'policy_id': 'p1',
+        'rpm': 120,
+        'max_concurrency': 8,
+      });
+      expect(limited.rpm, 120);
+      expect(limited.maxConcurrency, 8);
+      final write = limited.toWriteJson();
+      expect(write['rpm'], 120);
+      expect(write['max_concurrency'], 8);
+      final draft = DownstreamDraft.fromDownstream(limited);
+      expect(draft.toWriteJson()['rpm'], 120);
+      expect(draft.toWriteJson()['max_concurrency'], 8);
+    });
+
+    test('AppSettings toWriteJson 恰含 7 键且 SettingsResponse 解析 log_writer', () {
+      final settings = AppSettings.fromJson(const {
+        'gateway_key': 'sk-g',
+        'cooldown_threshold': 5,
+        'cooldown_duration_seconds': 30,
+        'response_header_timeout_seconds': 45,
+        'stream_idle_timeout_seconds': 180,
+        'log_retention_days': 10,
+        'capture_bodies': true,
+        'updated_at': '2026-12-24T08:00:00Z',
+      });
+      expect(settings.streamIdleTimeoutSeconds, 180);
+      final write = settings.toWriteJson();
+      expect(write.keys.toSet(), {
+        'gateway_key',
+        'cooldown_threshold',
+        'cooldown_duration_seconds',
+        'response_header_timeout_seconds',
+        'stream_idle_timeout_seconds',
+        'log_retention_days',
+        'capture_bodies',
+      });
+      expect(write.containsKey('updated_at'), isFalse);
+      expect(write.containsKey('log_writer'), isFalse);
+      expect(AppSettings.fromJson(const {}).streamIdleTimeoutSeconds, 120);
+
+      final response = SettingsResponse.fromJson(const {
+        'settings': {'gateway_key': 'sk-g'},
+        'log_writer': {
+          'queued': 3,
+          'written': 99,
+          'dropped': 7,
+          'failed_batches': 2,
+        },
+      });
+      expect(response.logWriter.queued, 3);
+      expect(response.logWriter.written, 99);
+      expect(response.logWriter.dropped, 7);
+      expect(response.logWriter.failedBatches, 2);
+      expect(SettingsResponse.fromJson(const {}).logWriter.dropped, 0);
+    });
+
+    test('Selection 解析 5.1 A 完整真实结构（含 trace、fallback、reason_label、rank）', () {
+      final selection = Selection.fromJson({
+        'requirements': {
+          'has_images': false,
+          'image_count': 0,
+          'effort_kind': '',
+          'effort_name': '',
+        },
+        'requirements_satisfied': true,
+        'plan_preview': [
+          {
+            'id': 'u1',
+            'name': '上游A',
+            'plan_status': 'native',
+            'mode': '',
+            'effective': '',
+            'adjusted': false,
+          },
+        ],
+        'policy_id': '',
+        'policy_name': '草稿',
+        'mode': 'failover',
+        'effective_order': 'failover',
+        'max_attempts': 3,
+        'offset': 0,
+        'seed': 1,
+        'active_upstream_id': '',
+        'matched_rule': '',
+        'session_key_found': false,
+        'candidates': [
+          {
+            'id': 'u1',
+            'name': '上游A',
+            'protocol': 'openai_chat',
+            'native_model': 'm1',
+            'position': 0,
+            'active': true,
+            'weight': 1,
+            'inflight': 0,
+            'policy_id': '',
+            'policy_name': '草稿',
+            'rank': 1,
+            'score': null,
+            'reason': '按成员顺序依次优先，第 1 位',
+            'detail': '',
+            'explanation': null,
+          },
+          {
+            'id': 'u2',
+            'name': '上游B',
+            'protocol': 'openai_chat',
+            'native_model': 'm1',
+            'position': 1,
+            'active': false,
+            'weight': 1,
+            'inflight': 0,
+            'policy_id': '',
+            'policy_name': '草稿',
+            'rank': 2,
+            'score': 12.5,
+            'reason': '综合评分 12.5，第 2 位',
+            'detail': '',
+            'explanation': {'score': 12.5, 'note': '加权得分'},
+          },
+        ],
+        'effective_sequence': ['u1', 'u2'],
+        'effective_sequence_names': ['上游A', '上游B'],
+        'excluded': [
+          {
+            'upstream_id': 'u3',
+            'name': '上游C',
+            'policy_id': '',
+            'policy_name': '草稿',
+            'reason': 'cooling',
+            'reason_label': '冷却隔离中（含探针占用）',
+            'cooling_until': '2026-12-24T10:00:00Z',
+            'detail': '连续失败冷却',
+          },
+        ],
+        'scores': const <String, dynamic>{},
+        'fallback': {'used': false, 'order': null, 'reason': null},
+        'trace': {
+          'schema': 1,
+          'truncated': false,
+          'route': {
+            'downstream': {'id': 'd1', 'name': 'test'},
+            'policy': {'id': '', 'name': '草稿', 'mode': 'failover'},
+            'retry': {'transport': true, 'statuses': [], 'status_5xx': true},
+            'max_attempts': 3,
+          },
+          'facts': {'protocol': 'openai_chat', 'stream': false},
+          'context': {
+            'offset': 0,
+            'offset_used': false,
+            'seed': 1,
+            'active_upstream_id': null,
+          },
+          'attempts': const [],
+          'terminal': {
+            'reason': 'completed',
+            'status': 200,
+            'error_code': null,
+          },
+        },
+      });
+      expect(selection.effectiveSequence, ['u1', 'u2']);
+      expect(selection.effectiveSequenceNames, ['上游A', '上游B']);
+      expect(selection.fallback.used, isFalse);
+      expect(selection.candidates.first.rank, 1);
+      expect(selection.candidates.first.score, isNull);
+      expect(selection.candidates.first.reason, '按成员顺序依次优先，第 1 位');
+      expect(selection.candidates[1].score, 12.5);
+      expect(selection.candidates[1].explanation, isNotNull);
+      expect(selection.excluded.first.reasonLabel, '冷却隔离中（含探针占用）');
+      expect(
+        exclusionReasonLabel(
+          selection.excluded.first.reason,
+          reasonLabel: selection.excluded.first.reasonLabel,
+        ),
+        '冷却隔离中（含探针占用）',
+      );
+      expect(selection.trace, isNotNull);
+      expect(selection.trace!.schema, 1);
+      expect(selection.selectionError, isNull);
+
+      final fallbackSelection = Selection.fromJson({
+        'fallback': {
+          'used': true,
+          'order': 'failover',
+          'reason': 'session_key_not_found',
+        },
+        'selection_error': 'no_available_upstream',
+      });
+      expect(fallbackSelection.fallback.used, isTrue);
+      expect(fallbackSelection.fallback.order, 'failover');
+      expect(fallbackSelection.fallback.reason, 'session_key_not_found');
+      expect(fallbackSelection.selectionError, 'no_available_upstream');
+    });
+
+    test('PolicyComparisonRow 与 PolicyRevision、PolicyDryRunCompare 解析', () {
+      final row = PolicyComparisonRow.fromJson(const {
+        'policy_id': 'p1',
+        'policy_name': '主分组',
+        'mode': 'adaptive',
+        'requests': 120,
+        'success_rate': 0.983,
+        'retry_rate': null,
+        'switch_rate': null,
+        'ttfb_p50_ms': 120.5,
+        'ttfb_p95_ms': null,
+        'estimated_cost_micros': 123456.0,
+        'currency': 'USD',
+        'cache_hit_rate': null,
+        'input_tokens': 10000,
+        'output_tokens': 2000,
+        'cache_read_tokens': 4200,
+      });
+      expect(row.requests, 120);
+      expect(row.successRate, 0.983);
+      expect(row.retryRate, isNull);
+      expect(row.ttfbP50Ms, 120.5);
+      expect(row.ttfbP95Ms, isNull);
+      expect(row.estimatedCostMicros, 123456.0);
+      expect(row.cacheHitRate, isNull);
+
+      final revision = PolicyRevision.fromJson(const {
+        'id': 'rev1',
+        'policy_id': 'p1',
+        'revision': 3,
+        'summary': ['模式由 failover 改为 adaptive'],
+        'snapshot': {
+          'name': '主分组',
+          'mode': 'adaptive',
+          'upstreams': [
+            {'upstream_id': 'u1', 'enabled': true, 'weight': 1},
+          ],
+        },
+        'created_at': '2026-12-24T08:00:00Z',
+      });
+      expect(revision.revision, 3);
+      expect(revision.summary, ['模式由 failover 改为 adaptive']);
+      expect(revision.upstreamCount, 1);
+
+      final compare = PolicyDryRunCompare.fromJson(const {
+        'saved': {'policy_name': '主分组', 'mode': 'failover'},
+        'draft': {'policy_name': '草稿', 'mode': 'failover'},
+        'order_changed': true,
+        'first_candidate_changed': true,
+        'added': ['u2'],
+        'removed': ['u3'],
+        'added_names': ['上游B'],
+        'removed_names': ['上游C'],
+      });
+      expect(compare.orderChanged, isTrue);
+      expect(compare.firstCandidateChanged, isTrue);
+      expect(compare.addedNames, ['上游B']);
+      expect(compare.removedIds, ['u3']);
+    });
   });
 }

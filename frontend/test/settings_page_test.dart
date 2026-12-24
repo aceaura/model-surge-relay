@@ -34,10 +34,7 @@ void main() {
     expect(find.text('应用配置'), findsNothing);
     expect(find.text('ModelSurge Relay 配置中心'), findsOneWidget);
     expect(find.text('ModelSurge Relay · 连接设置'), findsNothing);
-    expect(
-      find.text('首次使用 ModelSurge Relay，请先连接独立网关的管理面。'),
-      findsNothing,
-    );
+    expect(find.text('首次使用 ModelSurge Relay，请先连接独立网关的管理面。'), findsNothing);
     expect(find.text('Relay 服务根地址，不需要追加 /admin'), findsNothing);
     expect(find.text('对应 MSR_ADMIN_KEY，不是客户端网关密钥'), findsNothing);
     final logo = tester.widget<Image>(find.byType(Image));
@@ -188,6 +185,8 @@ void main() {
     await tester.pump();
     expect(applyButton(tester).onPressed, isNotNull);
 
+    await tester.ensureVisible(find.text('放弃修改'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('放弃修改'));
     await tester.pump();
     expect(applyButton(tester).onPressed, isNull);
@@ -382,6 +381,7 @@ http.Response settingsResponse() => http.Response(
       'cooldown_threshold': 3,
       'cooldown_duration_seconds': 60,
       'response_header_timeout_seconds': 60,
+      'stream_idle_timeout_seconds': 120,
       'log_retention_days': 7,
       'capture_bodies': false,
       'updated_at': '2026-12-31T08:00:00Z',

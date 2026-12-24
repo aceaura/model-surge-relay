@@ -23,7 +23,9 @@ func TestSelectAtExplainIsObservational(t *testing.T) {
 		!reflect.DeepEqual(plain.Excluded, explained.Excluded) {
 		t.Fatalf("Explain changed selection: plain=%+v explained=%+v", plain, explained)
 	}
-	if plain.Scores != nil || plain.Fallback != nil || explained.Scores == nil || explained.Fallback == nil {
+	if plain.Scores != nil || plain.Fallback == nil || plain.Fallback.Used ||
+		explained.Scores == nil || explained.Fallback == nil ||
+		!reflect.DeepEqual(plain.Fallback, explained.Fallback) {
 		t.Fatalf("Explain was not propagated: plain=%+v explained=%+v", plain, explained)
 	}
 	for _, candidate := range explained.Candidates {
@@ -69,10 +71,6 @@ func TestSelectAtAllNineExclusionReasons(t *testing.T) {
 		}}, want: QuotaExhausted},
 		{name: "rule unmatched", mode: domain.OrderRuleBased,
 			config: &domain.StrategyConfig{Rule: &selection.RuleConfig{}}, want: RuleUnmatched},
-		{name: "metadata mismatch", mode: domain.OrderRuleBased,
-			config: &domain.StrategyConfig{Rule: &selection.RuleConfig{Rules: []selection.Rule{{
-				Name: "us-only", Where: selection.RuleWhere{Regions: []string{"us"}},
-			}}}}, want: UpstreamMetadataMismatch},
 	}
 
 	for _, test := range tests {

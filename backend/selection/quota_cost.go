@@ -39,7 +39,7 @@ func selectQuotaAware(candidates []Candidate) (Result, error) {
 	for i := range available {
 		ordered[i] = available[i].candidate
 	}
-	return Result{Candidates: ordered, Excluded: excluded}, nil
+	return Result{Candidates: ordered, Excluded: excluded, Fallback: &FallbackInfo{Used: false}}, nil
 }
 
 type quotaUsageRatio struct {
@@ -97,9 +97,9 @@ func compareQuotaUsageRatios(left, right quotaUsageRatio) int {
 	return 0
 }
 
-// selectCostFirst puts usable prices in the configured currency first and
-// orders them by estimated request cost. Upstreams without usable pricing are
-// retained at the end in their original order.
+// selectCostFirst puts usable prices in the reference currency first and orders
+// them by estimated request cost. Overflowing prices follow known non-overflow
+// prices, and upstreams without comparable pricing are retained at the end.
 func selectCostFirst(candidates []Candidate, request RequestFacts, config *CostConfig) (Result, error) {
 	normalized := CostConfig{}
 	if config != nil {
@@ -110,47 +110,25 @@ func selectCostFirst(candidates []Candidate, request RequestFacts, config *CostC
 		return quotaCostEmptyResult(), err
 	}
 
-	inputTokens := uint64(0)
-	if request.RawBytes > 0 {
-		inputTokens = uint64(request.RawBytes / 4)
-	}
-	outputTokens := uint64(normalized.DefaultOutputTokens)
-	if request.OutputTokens > 0 {
-		outputTokens = uint64(request.OutputTokens)
-	}
-	cacheReadTokens := uint64(normalized.DefaultCacheReadTokens)
-	if cacheReadTokens > inputTokens {
-		cacheReadTokens = inputTokens
-	}
-
-	currency := normalized.Currency
+	inputTokens, cacheReadTokens, outputTokens := costTokenEstimates(request, normalized)
+	refCurrency, hasRefCurrency := costReferenceCurrency(candidates, normalized.Currency)
 
 	type pricedCandidate struct {
 		candidate Candidate
 		cost      uint64
-		known     bool
+		rank      int
 	}
 	priced := make([]pricedCandidate, len(candidates))
 	for i, candidate := range candidates {
-		pricing := candidate.Routing.Pricing
-		known := pricing.Currency != "" &&
-			(currency == "" || strings.EqualFold(strings.TrimSpace(pricing.Currency), currency))
-		priced[i] = pricedCandidate{candidate: candidate, known: known}
-		if !known {
-			continue
-		}
-		cost, err := estimateRequestCost(pricing, inputTokens, cacheReadTokens, outputTokens)
-		if err != nil {
-			return quotaCostEmptyResult(), fmt.Errorf("estimate cost for upstream %q: %w", candidate.UpstreamID, err)
-		}
-		priced[i].cost = cost
+		rank, cost := costCandidateRank(candidate.Routing.Pricing, refCurrency, hasRefCurrency, inputTokens, cacheReadTokens, outputTokens)
+		priced[i] = pricedCandidate{candidate: candidate, cost: cost, rank: rank}
 	}
 
 	sort.SliceStable(priced, func(i, j int) bool {
-		if priced[i].known != priced[j].known {
-			return priced[i].known
+		if priced[i].rank != priced[j].rank {
+			return priced[i].rank < priced[j].rank
 		}
-		if !priced[i].known || priced[i].cost == priced[j].cost {
+		if priced[i].rank != costRankKnown {
 			return false
 		}
 		return priced[i].cost < priced[j].cost
@@ -160,7 +138,84 @@ func selectCostFirst(candidates []Candidate, request RequestFacts, config *CostC
 	for i := range priced {
 		ordered[i] = priced[i].candidate
 	}
-	return Result{Candidates: ordered, Excluded: make([]Exclusion, 0)}, nil
+	return Result{Candidates: ordered, Excluded: make([]Exclusion, 0), Fallback: &FallbackInfo{Used: false}}, nil
+}
+
+const (
+	costRankKnown = iota
+	costRankOverflow
+	costRankUnknown
+)
+
+func costTokenEstimates(request RequestFacts, config CostConfig) (inputTokens, cacheReadTokens, outputTokens uint64) {
+	if request.RawBytes > 0 {
+		inputTokens = uint64(request.RawBytes / 4)
+	}
+	outputTokens = uint64(config.DefaultOutputTokens)
+	if request.OutputTokens > 0 {
+		outputTokens = uint64(request.OutputTokens)
+	}
+	cacheReadTokens = uint64(config.DefaultCacheReadTokens)
+	if cacheReadTokens > inputTokens {
+		cacheReadTokens = inputTokens
+	}
+	return inputTokens, cacheReadTokens, outputTokens
+}
+
+// costReferenceCurrency picks the explicit currency or, when unset, the most
+// frequent non-empty currency among candidates (ties resolved by first
+// appearance in candidate order).
+func costReferenceCurrency(candidates []Candidate, configured string) (string, bool) {
+	if configured = strings.TrimSpace(configured); configured != "" {
+		return configured, true
+	}
+	type currencyStat struct {
+		display    string
+		count      int
+		firstIndex int
+	}
+	stats := make(map[string]currencyStat)
+	for index, candidate := range candidates {
+		currency := strings.TrimSpace(candidate.Routing.Pricing.Currency)
+		if currency == "" {
+			continue
+		}
+		key := strings.ToUpper(currency)
+		stat, exists := stats[key]
+		if !exists {
+			stat = currencyStat{display: currency, firstIndex: index}
+		}
+		stat.count++
+		stats[key] = stat
+	}
+	best := currencyStat{count: -1}
+	for _, stat := range stats {
+		if stat.count > best.count || (stat.count == best.count && stat.firstIndex < best.firstIndex) {
+			best = stat
+		}
+	}
+	if best.count <= 0 {
+		return "", false
+	}
+	return best.display, true
+}
+
+func costCandidateRank(pricing Pricing, refCurrency string, hasRefCurrency bool, inputTokens, cacheReadTokens, outputTokens uint64) (int, uint64) {
+	currency := strings.TrimSpace(pricing.Currency)
+	if !hasRefCurrency || currency == "" || !strings.EqualFold(currency, refCurrency) {
+		return costRankUnknown, 0
+	}
+	cost, err := estimateRequestCost(pricing, inputTokens, cacheReadTokens, outputTokens)
+	if err != nil {
+		return costRankOverflow, 0
+	}
+	return costRankKnown, cost
+}
+
+// EstimateRequestCost estimates request cost in pricing micros. Cache read
+// tokens fall back to the input token price when CacheReadMicrosPerMillion is 0.
+func EstimateRequestCost(pricing Pricing, inputTokens, cacheReadTokens, outputTokens uint64) (uint64, error) {
+	return estimateRequestCost(pricing, inputTokens, cacheReadTokens, outputTokens)
 }
 
 func estimateRequestCost(pricing Pricing, inputTokens, cacheReadTokens, outputTokens uint64) (uint64, error) {
@@ -172,7 +227,11 @@ func estimateRequestCost(pricing Pricing, inputTokens, cacheReadTokens, outputTo
 	if err != nil {
 		return 0, fmt.Errorf("input token cost overflows uint64")
 	}
-	cacheReadCost, err := tokenCostMicros(cacheReadTokens, pricing.CacheReadMicrosPerMillion)
+	cachePrice := pricing.CacheReadMicrosPerMillion
+	if cachePrice == 0 {
+		cachePrice = pricing.InputMicrosPerMillion
+	}
+	cacheReadCost, err := tokenCostMicros(cacheReadTokens, cachePrice)
 	if err != nil {
 		return 0, fmt.Errorf("cache read token cost overflows uint64")
 	}
@@ -207,5 +266,5 @@ func tokenCostMicros(tokens, microsPerMillion uint64) (uint64, error) {
 }
 
 func quotaCostEmptyResult() Result {
-	return Result{Candidates: make([]Candidate, 0), Excluded: make([]Exclusion, 0)}
+	return Result{Candidates: make([]Candidate, 0), Excluded: make([]Exclusion, 0), Fallback: &FallbackInfo{Used: false}}
 }

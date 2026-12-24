@@ -3,12 +3,14 @@ package selection
 import (
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"math"
 	"math/big"
 	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -16,6 +18,8 @@ const (
 	maxConditionsPerRule   = 32
 	maxRuleRegexPatternLen = 512
 )
+
+var ruleTimePattern = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
 
 // Normalize returns a copy with safe fail-closed defaults applied. It does not
 // modify the rule slice or any nested condition value.
@@ -28,12 +32,19 @@ func (config RuleConfig) Normalize() RuleConfig {
 	if config.FallbackOrder == "" {
 		config.FallbackOrder = OrderFailover
 	}
+	config.Timezone = strings.TrimSpace(config.Timezone)
+	if config.Timezone == "" {
+		config.Timezone = "Local"
+	}
 	return config
 }
 
 // Validate rejects malformed or unsafe rules before any request is evaluated.
 func (config RuleConfig) Validate() error {
 	config = config.Normalize()
+	if _, err := time.LoadLocation(config.Timezone); err != nil {
+		return fmt.Errorf("invalid rule timezone %q", config.Timezone)
+	}
 	if len(config.Rules) > maxRuleCount {
 		return fmt.Errorf("rule count exceeds %d", maxRuleCount)
 	}
@@ -62,6 +73,14 @@ func (config RuleConfig) Validate() error {
 			return fmt.Errorf("duplicate rule name %q", name)
 		}
 		names[name] = struct{}{}
+		if rule.Percent < 0 || rule.Percent > 100 {
+			return fmt.Errorf("rule %q percent must be between 0 and 100", rule.Name)
+		}
+		for tagKey := range rule.Where.Tags {
+			if strings.TrimSpace(tagKey) == "" {
+				return fmt.Errorf("rule tag key must not be empty")
+			}
+		}
 		if len(rule.When) > maxConditionsPerRule {
 			return fmt.Errorf("rule %q has more than %d conditions", rule.Name, maxConditionsPerRule)
 		}
@@ -76,6 +95,68 @@ func (config RuleConfig) Validate() error {
 
 func validateRuleCondition(condition Condition) error {
 	source := strings.ToLower(strings.TrimSpace(condition.Source))
+	op := strings.ToLower(strings.TrimSpace(condition.Op))
+
+	switch source {
+	case "hour":
+		switch op {
+		case "exists":
+			return nil
+		case "eq", "neq", "gt", "gte", "lt", "lte":
+			return validateHourValue(condition.Value)
+		case "in":
+			if len(condition.Values) == 0 {
+				return fmt.Errorf("in condition values must not be empty")
+			}
+			for _, value := range condition.Values {
+				if err := validateHourValue(value); err != nil {
+					return err
+				}
+			}
+			return nil
+		default:
+			return fmt.Errorf("unsupported condition op %q for source hour", condition.Op)
+		}
+	case "weekday":
+		switch op {
+		case "exists":
+			return nil
+		case "eq", "neq":
+			return validateWeekdayValue(condition.Value)
+		case "in":
+			if len(condition.Values) == 0 {
+				return fmt.Errorf("in condition values must not be empty")
+			}
+			for _, value := range condition.Values {
+				if err := validateWeekdayValue(value); err != nil {
+					return err
+				}
+			}
+			return nil
+		default:
+			return fmt.Errorf("unsupported condition op %q for source weekday", condition.Op)
+		}
+	case "time":
+		switch op {
+		case "exists":
+			return nil
+		case "eq", "neq", "gt", "gte", "lt", "lte":
+			return validateTimeValue(condition.Value)
+		case "in":
+			if len(condition.Values) == 0 {
+				return fmt.Errorf("in condition values must not be empty")
+			}
+			for _, value := range condition.Values {
+				if err := validateTimeValue(value); err != nil {
+					return err
+				}
+			}
+			return nil
+		default:
+			return fmt.Errorf("unsupported condition op %q for source time", condition.Op)
+		}
+	}
+
 	switch source {
 	case "protocol", "stream", "text":
 	case "header":
@@ -86,6 +167,9 @@ func validateRuleCondition(condition Condition) error {
 			return fmt.Errorf("sensitive header %q cannot be used in rules", condition.Key)
 		}
 	case "body":
+		if strings.TrimSpace(condition.Key) == "" {
+			return fmt.Errorf("body condition key must not be empty")
+		}
 		if err := validateJSONPointer(condition.Key); err != nil {
 			return err
 		}
@@ -93,9 +177,16 @@ func validateRuleCondition(condition Condition) error {
 		return fmt.Errorf("unsupported condition source %q", condition.Source)
 	}
 
-	op := strings.ToLower(strings.TrimSpace(condition.Op))
 	switch op {
-	case "exists", "eq", "neq", "in", "contains", "prefix", "suffix", "gt", "gte", "lt", "lte":
+	case "exists", "eq", "neq", "contains", "prefix", "suffix":
+	case "in":
+		if len(condition.Values) == 0 {
+			return fmt.Errorf("in condition values must not be empty")
+		}
+	case "gt", "gte", "lt", "lte":
+		if !ruleIsJSONNumber(condition.Value) {
+			return fmt.Errorf("condition value must be numeric")
+		}
 	case "regex":
 		pattern, ok := condition.Value.(string)
 		if !ok {
@@ -113,11 +204,67 @@ func validateRuleCondition(condition Condition) error {
 	return nil
 }
 
+func ruleIsJSONNumber(value any) bool {
+	rational, ok, err := ruleNumber(value)
+	return err == nil && ok && rational != nil
+}
+
+func validateHourValue(value any) error {
+	rational, ok, err := ruleNumber(value)
+	if err != nil || !ok || rational == nil {
+		return fmt.Errorf("condition value must be numeric")
+	}
+	if rational.Sign() < 0 || rational.Cmp(big.NewRat(23, 1)) > 0 {
+		return fmt.Errorf("hour condition value must be between 0 and 23")
+	}
+	return nil
+}
+
+func validateWeekdayValue(value any) error {
+	if name, ok := value.(string); ok {
+		if validWeekdayName(name) {
+			return nil
+		}
+		return fmt.Errorf("weekday condition value must be a weekday name or an integer 0..6")
+	}
+	rational, ok, err := ruleNumber(value)
+	if err != nil || !ok || rational == nil || !rational.IsInt() ||
+		rational.Sign() < 0 || rational.Cmp(big.NewRat(6, 1)) > 0 {
+		return fmt.Errorf("weekday condition value must be a weekday name or an integer 0..6")
+	}
+	return nil
+}
+
+func validWeekdayName(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateTimeValue(value any) error {
+	text, ok := value.(string)
+	if !ok || !ruleTimePattern.MatchString(text) {
+		return fmt.Errorf("time condition value must be HH:MM (00:00-23:59)")
+	}
+	return nil
+}
+
 func sensitiveRuleHeader(name string) bool {
 	normalized := strings.ToLower(strings.TrimSpace(name))
 	switch normalized {
 	case "authorization", "proxy-authorization", "cookie", "set-cookie",
-		"x-api-key", "api-key", "x-auth-token", "x-access-token":
+		"x-api-key", "api-key", "x-auth-token", "x-access-token",
+		"x-csrf-token", "x-xsrf-token", "csrf-token", "xsrf-token",
+		"x-session-token", "session-token", "access-token", "refresh-token", "x-refresh-token",
+		"id-token", "x-api-token", "api-token", "x-token", "auth-token",
+		"x-auth", "bearer-token", "x-bearer-token", "x-access-key", "access-key",
+		"secret-key", "x-secret-key", "client-secret", "x-client-secret",
+		"x-amz-security-token", "x-amz-session-token", "x-goog-api-key",
+		"ocp-apim-subscription-key", "private-token", "x-gitlab-token",
+		"x-github-token", "x-hub-signature", "x-hub-signature-256":
 		return true
 	default:
 		return false
@@ -139,8 +286,37 @@ func validateJSONPointer(pointer string) error {
 	return nil
 }
 
-// selectRuleBased applies the first matching rule and never falls through to a
-// later rule, including when the selected rule filters out every upstream.
+// mergeFallback combines an outer fallback reason with an inner fallback so
+// multi-level fallbacks report the final effective order and a chained reason.
+func mergeFallback(baseOrder *string, outerReason string, inner *FallbackInfo) *FallbackInfo {
+	effectiveOrder := ""
+	if baseOrder != nil {
+		effectiveOrder = *baseOrder
+	}
+	reasonChain := outerReason
+	if inner != nil && inner.Used {
+		if inner.Reason != nil && *inner.Reason != "" {
+			if reasonChain != "" {
+				reasonChain = reasonChain + " -> " + *inner.Reason
+			} else {
+				reasonChain = *inner.Reason
+			}
+		}
+		if inner.Order != nil && *inner.Order != "" {
+			effectiveOrder = *inner.Order
+		}
+	}
+	return &FallbackInfo{Used: true, Order: &effectiveOrder, Reason: &reasonChain}
+}
+
+func rulePercentBucket(randomSeed int64, ruleIndex int, ruleName, sessionKey string) int {
+	hash := fnv.New64a()
+	_, _ = hash.Write([]byte(fmt.Sprintf("%d|%d|%s|%s", randomSeed, ruleIndex, ruleName, sessionKey)))
+	return int(hash.Sum64() % 100)
+}
+
+// selectRuleBased evaluates rules in order and applies inline fallback ordering
+// when rules are unmatched or matched rules filter out every candidate.
 func selectRuleBased(candidates []Candidate, request RequestFacts, config *RuleConfig, options Options, randomSeed, sequence int64) (Result, error) {
 	normalized := RuleConfig{}
 	if config != nil {
@@ -150,15 +326,24 @@ func selectRuleBased(candidates []Candidate, request RequestFacts, config *RuleC
 	if err := normalized.Validate(); err != nil {
 		return ruleEmptyResult(), err
 	}
-	if normalized.FallbackOrder == OrderRuleBased {
-		return ruleEmptyResult(), fmt.Errorf("rule fallback_order cannot be rule_based")
+
+	loc, err := time.LoadLocation(normalized.Timezone)
+	if err != nil || loc == nil {
+		loc = time.Local
+	}
+	now := request.Now
+	if now.IsZero() {
+		now = time.Now()
 	}
 
-	matched := -1
+	sawEmpty := false
+	emptyRule := ""
+	emptyIndex := -1
+
 	for i, rule := range normalized.Rules {
 		matches := true
 		for _, condition := range rule.When {
-			conditionMatches, err := ruleConditionMatches(condition, request)
+			conditionMatches, err := ruleConditionMatches(condition, request, now, loc)
 			if err != nil {
 				return ruleEmptyResult(), fmt.Errorf("evaluate rule %q: %w", rule.Name, err)
 			}
@@ -167,51 +352,86 @@ func selectRuleBased(candidates []Candidate, request RequestFacts, config *RuleC
 				break
 			}
 		}
-		if matches {
-			matched = i
+		if !matches {
+			continue
+		}
+		if rule.Percent > 0 && rule.Percent < 100 {
+			if rulePercentBucket(randomSeed, i, rule.Name, request.SessionKey) >= rule.Percent {
+				continue
+			}
+		}
+
+		available := make([]Candidate, 0, len(candidates))
+		whereExcluded := make([]Exclusion, 0)
+		for _, candidate := range candidates {
+			if !ruleWhereMatches(rule.Where, candidate.Routing) {
+				whereExcluded = append(whereExcluded, Exclusion{
+					UpstreamID: candidate.UpstreamID,
+					Reason:     "upstream_metadata_mismatch",
+				})
+				continue
+			}
+			available = append(available, candidate)
+		}
+
+		if len(available) > 0 {
+			index := i
+			return Result{
+				Candidates:  available,
+				Excluded:    whereExcluded,
+				MatchedRule: rule.Name,
+				RuleIndex:   &index,
+				Fallback:    &FallbackInfo{Used: false},
+			}, nil
+		}
+
+		sawEmpty = true
+		emptyRule = rule.Name
+		emptyIndex = i
+		if !normalized.ContinueOnEmpty {
 			break
 		}
 	}
 
-	if matched < 0 {
-		if normalized.Unmatched == "all" {
-			if normalized.FallbackOrder == OrderRuleBased {
-				return ruleEmptyResult(), fmt.Errorf("rule fallback_order cannot be rule_based")
-			}
-			result, err := Select(normalized.FallbackOrder, candidates, request, options, randomSeed, sequence)
-			if result.Candidates == nil {
-				result.Candidates = make([]Candidate, 0)
-			}
-			if result.Excluded == nil {
-				result.Excluded = make([]Exclusion, 0)
-			}
-			return result, err
+	if sawEmpty {
+		result, err := Select(normalized.FallbackOrder, candidates, request, options, randomSeed, sequence)
+		if result.Candidates == nil {
+			result.Candidates = make([]Candidate, 0)
 		}
-		excluded := make([]Exclusion, len(candidates))
-		for i, candidate := range candidates {
-			excluded[i] = Exclusion{UpstreamID: candidate.UpstreamID, Reason: "rule_unmatched"}
+		if result.Excluded == nil {
+			result.Excluded = make([]Exclusion, 0)
 		}
-		return Result{Candidates: make([]Candidate, 0), Excluded: excluded}, nil
+		result.MatchedRule = emptyRule
+		index := emptyIndex
+		result.RuleIndex = &index
+		result.Fallback = mergeFallback(&normalized.FallbackOrder, "rule_empty_candidates", result.Fallback)
+		return result, err
 	}
 
-	rule := normalized.Rules[matched]
-	available := make([]Candidate, 0, len(candidates))
-	excluded := make([]Exclusion, 0)
-	for _, candidate := range candidates {
-		if !ruleWhereMatches(rule.Where, candidate.Routing) {
-			excluded = append(excluded, Exclusion{
-				UpstreamID: candidate.UpstreamID,
-				Reason:     "upstream_metadata_mismatch",
-			})
-			continue
+	if normalized.Unmatched == "all" {
+		result, err := Select(normalized.FallbackOrder, candidates, request, options, randomSeed, sequence)
+		if result.Candidates == nil {
+			result.Candidates = make([]Candidate, 0)
 		}
-		available = append(available, candidate)
+		if result.Excluded == nil {
+			result.Excluded = make([]Exclusion, 0)
+		}
+		result.MatchedRule = ""
+		result.RuleIndex = nil
+		result.Fallback = mergeFallback(&normalized.FallbackOrder, "rule_unmatched", result.Fallback)
+		return result, err
+	}
+
+	excluded := make([]Exclusion, len(candidates))
+	for i, candidate := range candidates {
+		excluded[i] = Exclusion{UpstreamID: candidate.UpstreamID, Reason: "rule_unmatched"}
 	}
 	return Result{
-		Candidates:  available,
+		Candidates:  make([]Candidate, 0),
 		Excluded:    excluded,
-		MatchedRule: rule.Name,
-		RuleIndex:   &matched,
+		MatchedRule: "",
+		RuleIndex:   nil,
+		Fallback:    &FallbackInfo{Used: false},
 	}, nil
 }
 
@@ -247,12 +467,97 @@ func ruleStringIn(value string, values []string) bool {
 	return false
 }
 
-func ruleConditionMatches(condition Condition, request RequestFacts) (bool, error) {
+func ruleConditionMatches(condition Condition, request RequestFacts, now time.Time, loc *time.Location) (bool, error) {
+	op := strings.ToLower(strings.TrimSpace(condition.Op))
+	source := strings.ToLower(strings.TrimSpace(condition.Source))
+
+	switch source {
+	case "hour", "weekday", "time":
+		if op == "exists" {
+			return true, nil
+		}
+		if now.IsZero() {
+			now = time.Now()
+		}
+		if loc == nil {
+			loc = time.Local
+		}
+		localNow := now.In(loc)
+		switch source {
+		case "hour":
+			actual := float64(localNow.Hour())
+			switch op {
+			case "eq":
+				return ruleValuesEqual(actual, condition.Value)
+			case "neq":
+				equal, err := ruleValuesEqual(actual, condition.Value)
+				return !equal, err
+			case "in":
+				return ruleValueIn(actual, ruleExpectedValues(condition))
+			case "gt", "gte", "lt", "lte":
+				return ruleNumericComparison(actual, condition.Value, op)
+			default:
+				return false, fmt.Errorf("unsupported condition op %q for source hour", condition.Op)
+			}
+		case "weekday":
+			weekday := localNow.Weekday()
+			switch op {
+			case "eq":
+				return ruleWeekdayMatches(weekday, condition.Value), nil
+			case "neq":
+				return !ruleWeekdayMatches(weekday, condition.Value), nil
+			case "in":
+				for _, expected := range ruleExpectedValues(condition) {
+					if ruleWeekdayMatches(weekday, expected) {
+						return true, nil
+					}
+				}
+				return false, nil
+			default:
+				return false, fmt.Errorf("unsupported condition op %q for source weekday", condition.Op)
+			}
+		case "time":
+			actual := fmt.Sprintf("%02d:%02d", localNow.Hour(), localNow.Minute())
+			switch op {
+			case "eq":
+				expected, ok := condition.Value.(string)
+				return ok && actual == expected, nil
+			case "neq":
+				expected, ok := condition.Value.(string)
+				return ok && actual != expected, nil
+			case "in":
+				for _, item := range ruleExpectedValues(condition) {
+					if expected, ok := item.(string); ok && actual == expected {
+						return true, nil
+					}
+				}
+				return false, nil
+			case "gt", "gte", "lt", "lte":
+				expected, ok := condition.Value.(string)
+				if !ok {
+					return false, nil
+				}
+				comparison := strings.Compare(actual, expected)
+				switch op {
+				case "gt":
+					return comparison > 0, nil
+				case "gte":
+					return comparison >= 0, nil
+				case "lt":
+					return comparison < 0, nil
+				default:
+					return comparison <= 0, nil
+				}
+			default:
+				return false, fmt.Errorf("unsupported condition op %q for source time", condition.Op)
+			}
+		}
+	}
+
 	actual, found, err := ruleRequestFact(condition.Source, condition.Key, request)
 	if err != nil {
 		return false, err
 	}
-	op := strings.ToLower(strings.TrimSpace(condition.Op))
 	if op == "exists" {
 		return found, nil
 	}
@@ -267,12 +572,7 @@ func ruleConditionMatches(condition Condition, request RequestFacts) (bool, erro
 		equal, err := ruleValuesEqual(actual, condition.Value)
 		return !equal, err
 	case "in":
-		expected := condition.Values
-		if len(expected) == 0 {
-			if values, ok := ruleValueSlice(condition.Value); ok {
-				expected = values
-			}
-		}
+		expected := ruleExpectedValues(condition)
 		if actualValues, ok := ruleValueSlice(actual); ok {
 			for _, actualValue := range actualValues {
 				in, err := ruleValueIn(actualValue, expected)
@@ -311,6 +611,27 @@ func ruleConditionMatches(condition Condition, request RequestFacts) (bool, erro
 	default:
 		return false, fmt.Errorf("unsupported condition op %q", condition.Op)
 	}
+}
+
+func ruleExpectedValues(condition Condition) []any {
+	if len(condition.Values) > 0 {
+		return condition.Values
+	}
+	if values, ok := ruleValueSlice(condition.Value); ok {
+		return values
+	}
+	return nil
+}
+
+func ruleWeekdayMatches(actual time.Weekday, expected any) bool {
+	if name, ok := expected.(string); ok {
+		return strings.ToLower(strings.TrimSpace(name)) == strings.ToLower(actual.String())
+	}
+	rational, ok, err := ruleNumber(expected)
+	if err != nil || !ok || rational == nil {
+		return false
+	}
+	return rational.Cmp(big.NewRat(int64(actual), 1)) == 0
 }
 
 func ruleRequestFact(source, key string, request RequestFacts) (any, bool, error) {
@@ -573,5 +894,9 @@ func ruleNumber(value any) (*big.Rat, bool, error) {
 }
 
 func ruleEmptyResult() Result {
-	return Result{Candidates: make([]Candidate, 0), Excluded: make([]Exclusion, 0)}
+	return Result{
+		Candidates: make([]Candidate, 0),
+		Excluded:   make([]Exclusion, 0),
+		Fallback:   &FallbackInfo{Used: false},
+	}
 }

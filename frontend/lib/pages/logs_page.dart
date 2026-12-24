@@ -7,6 +7,7 @@ import '../ui/auto_refresh.dart';
 import '../ui/feedback.dart';
 import '../ui/log_filter_bar.dart';
 import '../ui/page_header.dart';
+import '../ui/policy_reason_labels.dart';
 import '../ui/segmented_tabs.dart';
 import 'request_log_detail.dart';
 import 'service_log_tab.dart';
@@ -617,17 +618,24 @@ class _RequestLogsTabState extends State<_RequestLogsTab> {
 
   Widget _status(RequestLogSummary log) {
     final t = context.tokens;
+    final errorColor = Theme.of(context).colorScheme.error;
     final (label, color) = switch (log.statusClass) {
-      'success' => ('成功', t.success),
-      'client_error' => ('客户端错误', t.warnInk),
-      'rejected' => ('被拒', t.danger),
-      'canceled' => ('已取消', t.dim),
-      _ => ('上游错误', t.danger),
+      'success' => (statusClassLabelZh('success'), t.success),
+      'client_error' => (statusClassLabelZh('client_error'), t.warnInk),
+      'rejected' => (statusClassLabelZh('rejected'), t.warnInk),
+      'canceled' => (statusClassLabelZh('canceled'), t.dim),
+      'upstream_error' => (statusClassLabelZh('upstream_error'), errorColor),
+      _ when log.statusClass.isNotEmpty => (log.statusClass, errorColor),
+      _ when log.status >= 200 && log.status < 300 => ('成功', t.success),
+      _ when log.status >= 400 && log.status < 500 => ('客户端错误', t.warnInk),
+      _ => (statusClassLabelZh('upstream_error'), errorColor),
     };
     return Tooltip(
       message: log.errorMessage ?? log.errorCode ?? 'HTTP ${log.status}',
       child: Text(
-        '$label ${log.status}',
+        log.statusClass == 'upstream_error'
+            ? '$label (${log.status})'
+            : '$label ${log.status}',
         style: TextStyle(
           color: color,
           fontSize: 12,

@@ -20,7 +20,61 @@ const _fallbackOptions = [
   'cost_first',
   'session_affinity',
 ];
-const _conditionSources = ['protocol', 'stream', 'text', 'header', 'body'];
+const _conditionSources = [
+  'protocol',
+  'stream',
+  'text',
+  'header',
+  'body',
+  'hour',
+  'weekday',
+  'time',
+];
+const _hourOps = ['exists', 'eq', 'neq', 'in', 'gt', 'gte', 'lt', 'lte'];
+const _weekdayOps = ['exists', 'eq', 'neq', 'in'];
+const _timeOps = ['exists', 'eq', 'neq', 'in', 'gt', 'gte', 'lt', 'lte'];
+const _weekdays = [
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+];
+final _timePattern = RegExp(r'^([01]\d|2[0-3]):[0-5]\d$');
+
+List<String> _opsForSource(String source) => switch (source) {
+  'hour' => _hourOps,
+  'weekday' => _weekdayOps,
+  'time' => _timeOps,
+  _ => _conditionOps,
+};
+
+String _conditionSourceLabel(String source) => switch (source) {
+  'hour' => '小时 (0-23)',
+  'weekday' => '星期',
+  'time' => '时段 (HH:MM)',
+  _ => source,
+};
+
+bool _isTimeText(String value) => _timePattern.hasMatch(value.trim());
+
+num? _tryNumber(String text) {
+  final trimmed = text.trim();
+  return int.tryParse(trimmed) ?? double.tryParse(trimmed);
+}
+
+List<String>? _conditionValueItems(String raw) {
+  final text = raw.trim();
+  if (text.isEmpty) return const [];
+  final decoded = _conditionInputValue(text);
+  if (decoded is List) {
+    return [for (final item in decoded) item.toString().trim()];
+  }
+  return _commaSeparated(text);
+}
+
 const _conditionOps = [
   'exists',
   'eq',
@@ -99,11 +153,19 @@ class _PolicyRuleEditorState extends State<PolicyRuleEditor> {
       _fallbackOptions.contains(widget.initialValue.fallbackOrder)
       ? widget.initialValue.fallbackOrder
       : 'failover';
+  late final TextEditingController _timezone = TextEditingController(
+    text: widget.initialValue.timezone.isEmpty
+        ? 'Local'
+        : widget.initialValue.timezone,
+  );
+  late bool _continueOnEmpty = widget.initialValue.continueOnEmpty;
 
   RuleConfig get _value => RuleConfig(
     rules: [for (final rule in _rules) rule.value],
     unmatched: _unmatched,
     fallbackOrder: _fallbackOrder,
+    timezone: _timezone.text.trim(),
+    continueOnEmpty: _continueOnEmpty,
   );
 
   void _commit() => widget.onChanged(_value);
@@ -140,23 +202,67 @@ class _PolicyRuleEditorState extends State<PolicyRuleEditor> {
       if (_sensitiveHeaders.contains(key.toLowerCase())) {
         return '该 Header 涉及凭据，不能用于规则';
       }
-    } else if (condition.source == 'body' &&
-        key.isNotEmpty &&
-        !key.startsWith('/')) {
-      return 'Body key 必须为空或以 / 开头';
+    } else if (condition.source == 'body') {
+      if (key.isEmpty) return 'Body key 不能为空';
+      if (!key.startsWith('/')) return 'Body key 必须是以 / 开头的 JSON Pointer';
     }
     return null;
   }
 
   String? _validateConditionValue(_ConditionDraft condition, String? value) {
-    if (!const {'gt', 'gte', 'lt', 'lte'}.contains(condition.op)) return null;
-    final parsed = _conditionInputValue(value ?? '');
-    return parsed is num ? null : '数值比较必须使用数值';
+    final op = condition.op;
+    if (op == 'exists') return null;
+    final raw = value ?? '';
+    if (condition.source == 'hour') {
+      bool validHour(String item) {
+        final n = int.tryParse(item.trim());
+        return n != null && n >= 0 && n <= 23;
+      }
+
+      if (op == 'in') {
+        final items = _conditionValueItems(raw);
+        final ok = items != null && items.isNotEmpty && items.every(validHour);
+        return ok ? null : '小时值须为 0–23 的整数（in 用逗号分隔）';
+      }
+      return validHour(raw) ? null : '小时值须为 0–23 的整数';
+    }
+    if (condition.source == 'weekday') {
+      bool validWeekday(String item) =>
+          _weekdays.contains(item.trim().toLowerCase());
+      if (op == 'in') {
+        final items = _conditionValueItems(raw);
+        final ok =
+            items != null && items.isNotEmpty && items.every(validWeekday);
+        return ok ? null : '星期须为 monday–sunday（in 用逗号分隔）';
+      }
+      return validWeekday(raw) ? null : '星期须为 monday–sunday';
+    }
+    if (condition.source == 'time') {
+      if (op == 'in') {
+        final items = _conditionValueItems(raw);
+        final ok =
+            items != null && items.isNotEmpty && items.every(_isTimeText);
+        return ok ? null : '时段格式须为 HH:MM（00:00-23:59）';
+      }
+      return _isTimeText(raw) ? null : '时段格式须为 HH:MM（00:00-23:59）';
+    }
+    if (const {'gt', 'gte', 'lt', 'lte'}.contains(op)) {
+      return _tryNumber(raw) != null ? null : '比较值必须是数值';
+    }
+    return null;
+  }
+
+  String? _validatePercent(String? value) {
+    final parsed = int.tryParse((value ?? '').trim());
+    if (parsed == null || parsed < 0 || parsed > 100) {
+      return '灰度比例须为 0–100 的整数';
+    }
+    return null;
   }
 
   String? _validateTagKey(_RuleDraft rule, _TagDraft tag, String? value) {
     final key = (value ?? '').trim();
-    if (key.isEmpty) return '标签 key 不能为空';
+    if (key.isEmpty) return '标签键不能为空';
     final duplicate = rule.tags.any(
       (other) => !identical(other, tag) && other.key.text.trim() == key,
     );
@@ -168,6 +274,7 @@ class _PolicyRuleEditorState extends State<PolicyRuleEditor> {
     for (final rule in _rules) {
       rule.dispose();
     }
+    _timezone.dispose();
     super.dispose();
   }
 
@@ -212,7 +319,33 @@ class _PolicyRuleEditorState extends State<PolicyRuleEditor> {
             ),
           ),
         ),
-        const SizedBox(height: 22),
+        const SizedBox(height: 14),
+        LabeledField(
+          label: '时区（IANA，如 Asia/Shanghai，默认 Local）',
+          child: TextFormField(
+            key: const Key('policy-rule-timezone-field'),
+            controller: _timezone,
+            enabled: widget.enabled,
+            decoration: const InputDecoration(
+              hintText: 'Local',
+              border: OutlineInputBorder(),
+            ),
+            validator: (value) =>
+                (value ?? '').trim().isEmpty ? '时区不能为空' : null,
+            onChanged: (_) => _textChanged(),
+          ),
+        ),
+        SwitchListTile(
+          key: const Key('policy-rule-continue-on-empty'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('命中但滤空时继续下一规则'),
+          subtitle: const Text('某条规则命中但当条 where 过滤后无可用上游时，继续匹配后续规则'),
+          value: _continueOnEmpty,
+          onChanged: widget.enabled
+              ? (value) => _mutate(() => _continueOnEmpty = value)
+              : null,
+        ),
+        const SizedBox(height: 10),
         Divider(height: 1, color: t.border),
         const SizedBox(height: 18),
         FormSection(
@@ -308,18 +441,35 @@ class _PolicyRuleEditorState extends State<PolicyRuleEditor> {
               ),
             ],
           ),
-          LabeledField(
-            label: '规则名称',
-            child: TextFormField(
-              key: Key('policy-rule-name-$index'),
-              controller: rule.name,
-              enabled: widget.enabled,
-              decoration: const InputDecoration(
-                hintText: '例如 中国区工具请求',
-                border: OutlineInputBorder(),
+          FormRow2(
+            LabeledField(
+              label: '规则名称',
+              child: TextFormField(
+                key: Key('policy-rule-name-$index'),
+                controller: rule.name,
+                enabled: widget.enabled,
+                decoration: const InputDecoration(
+                  hintText: '例如 中国区工具请求',
+                  border: OutlineInputBorder(),
+                ),
+                validator: _validateRuleName,
+                onChanged: (_) => _textChanged(),
               ),
-              validator: _validateRuleName,
-              onChanged: (_) => _textChanged(),
+            ),
+            LabeledField(
+              label: '灰度比例 %（0 或 100 为全量）',
+              child: TextFormField(
+                key: Key('policy-rule-percent-$index'),
+                controller: rule.percent,
+                enabled: widget.enabled,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  hintText: '0',
+                  border: OutlineInputBorder(),
+                ),
+                validator: _validatePercent,
+                onChanged: (_) => _textChanged(),
+              ),
             ),
           ),
           const SizedBox(height: 14),
@@ -361,6 +511,7 @@ class _PolicyRuleEditorState extends State<PolicyRuleEditor> {
     final condition = _rules[ruleIndex].conditions[conditionIndex];
     final t = context.tokens;
     final hasKey = condition.source == 'header' || condition.source == 'body';
+    final allowedOps = _opsForSource(condition.source);
     return Container(
       key: ValueKey(condition),
       padding: const EdgeInsets.fromLTRB(10, 6, 6, 10),
@@ -403,11 +554,24 @@ class _PolicyRuleEditorState extends State<PolicyRuleEditor> {
                 ),
                 value: condition.source,
                 options: _conditionSources,
+                labelOf: _conditionSourceLabel,
                 enabled: widget.enabled,
                 decoration: const InputDecoration(border: OutlineInputBorder()),
                 onChanged: (value) {
                   if (value == null) return;
-                  _mutate(() => condition.source = value);
+                  _mutate(() {
+                    condition.source = value;
+                    final ops = _opsForSource(value);
+                    if (!ops.contains(condition.op)) condition.op = 'eq';
+                    if (value != 'header' && value != 'body') {
+                      condition.key.clear();
+                    }
+                    if (value == 'weekday' &&
+                        condition.op != 'exists' &&
+                        condition.valueText.text.trim().isEmpty) {
+                      condition.valueText.text = 'monday';
+                    }
+                  });
                 },
               ),
             ),
@@ -416,7 +580,7 @@ class _PolicyRuleEditorState extends State<PolicyRuleEditor> {
               child: StyledDropdownFormField(
                 key: Key('policy-rule-condition-op-$ruleIndex-$conditionIndex'),
                 value: condition.op,
-                options: _conditionOps,
+                options: allowedOps,
                 enabled: widget.enabled,
                 decoration: const InputDecoration(border: OutlineInputBorder()),
                 onChanged: (value) {
@@ -432,7 +596,9 @@ class _PolicyRuleEditorState extends State<PolicyRuleEditor> {
               label: condition.source == 'header'
                   ? 'Header key'
                   : 'Body JSON Pointer',
-              hint: condition.source == 'body' ? '空字符串表示整个请求 Body' : null,
+              hint: condition.source == 'body'
+                  ? '必填，以 / 开头的 JSON Pointer'
+                  : null,
               child: TextFormField(
                 key: Key(
                   'policy-rule-condition-key-$ruleIndex-$conditionIndex',
@@ -454,7 +620,17 @@ class _PolicyRuleEditorState extends State<PolicyRuleEditor> {
             const SizedBox(height: 10),
             LabeledField(
               label: '匹配值',
-              hint: '支持字面字符串或 JSON 值，例如 cn、5、true、["a","b"]',
+              hint: switch (condition.source) {
+                'hour' =>
+                  condition.op == 'in' ? '例如 9, 10, 11' : '0–23 整数，例如 9',
+                'weekday' =>
+                  condition.op == 'in'
+                      ? '例如 monday, wednesday'
+                      : 'monday–sunday，例如 monday',
+                'time' =>
+                  condition.op == 'in' ? '例如 09:00, 18:30' : 'HH:MM，例如 09:30',
+                _ => '支持字面字符串或 JSON 值，例如 cn、5、true、["a","b"]',
+              },
               child: TextFormField(
                 key: Key(
                   'policy-rule-condition-value-$ruleIndex-$conditionIndex',
@@ -581,6 +757,7 @@ class _PolicyRuleEditorState extends State<PolicyRuleEditor> {
 class _RuleDraft {
   _RuleDraft(RuleDefinition? initial)
     : name = TextEditingController(text: initial?.name ?? ''),
+      percent = TextEditingController(text: '${initial?.percent ?? 0}'),
       conditions = [
         for (final condition in initial?.when ?? const <RuleCondition>[])
           _ConditionDraft(condition),
@@ -602,6 +779,7 @@ class _RuleDraft {
       ];
 
   final TextEditingController name;
+  final TextEditingController percent;
   final List<_ConditionDraft> conditions;
   final TextEditingController regions;
   final TextEditingController compliance;
@@ -610,6 +788,7 @@ class _RuleDraft {
 
   RuleDefinition get value => RuleDefinition(
     name: name.text.trim(),
+    percent: int.tryParse(percent.text.trim()) ?? 0,
     when: [for (final condition in conditions) condition.value],
     where: RuleWhere(
       regions: _commaSeparated(regions.text),
@@ -633,6 +812,7 @@ class _RuleDraft {
 
   void dispose() {
     name.dispose();
+    percent.dispose();
     for (final condition in conditions) {
       condition.dispose();
     }
@@ -650,7 +830,14 @@ class _ConditionDraft {
     : source = _conditionSources.contains(initial?.source)
           ? initial!.source
           : 'protocol',
-      op = _conditionOps.contains(initial?.op) ? initial!.op : 'eq',
+      op =
+          _opsForSource(
+            _conditionSources.contains(initial?.source)
+                ? initial!.source
+                : 'protocol',
+          ).contains(initial?.op)
+          ? initial!.op
+          : 'eq',
       key = TextEditingController(text: initial?.key ?? ''),
       valueText = TextEditingController(
         text: initial == null ? '' : _initialConditionValue(initial),
@@ -671,15 +858,44 @@ class _ConditionDraft {
   }
 
   RuleCondition get value {
-    final parsed = _conditionInputValue(valueText.text);
-    final listValue = op == 'in' && parsed is List;
-    return RuleCondition(
-      source: source,
-      key: source == 'header' || source == 'body' ? key.text.trim() : '',
-      op: op,
-      value: op == 'exists' || listValue ? null : parsed,
-      values: listValue ? List<dynamic>.from(parsed) : const [],
-    );
+    final keyText = source == 'header' || source == 'body'
+        ? key.text.trim()
+        : '';
+    if (op == 'exists') {
+      return RuleCondition(source: source, key: keyText, op: op);
+    }
+    if (op == 'in') {
+      final items = _conditionValueItems(valueText.text) ?? const <String>[];
+      final List<dynamic> values;
+      if (source == 'hour') {
+        values = [
+          for (final item in items)
+            int.tryParse(item) ?? double.tryParse(item) ?? item,
+        ];
+      } else if (source == 'weekday') {
+        values = [for (final item in items) item.toLowerCase()];
+      } else {
+        values = items;
+      }
+      return RuleCondition(
+        source: source,
+        key: keyText,
+        op: op,
+        value: null,
+        values: values,
+      );
+    }
+    final text = valueText.text.trim();
+    final dynamic parsed;
+    if (source == 'hour' ||
+        (source != 'time' && const {'gt', 'gte', 'lt', 'lte'}.contains(op))) {
+      parsed = _tryNumber(text) ?? _conditionInputValue(text);
+    } else if (source == 'weekday') {
+      parsed = text.toLowerCase();
+    } else {
+      parsed = _conditionInputValue(text);
+    }
+    return RuleCondition(source: source, key: keyText, op: op, value: parsed);
   }
 
   void dispose() {

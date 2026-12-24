@@ -10,24 +10,54 @@ import (
 )
 
 func TestStatusClass(t *testing.T) {
-	t.Parallel()
 	tests := []struct {
+		name   string
 		status int
-		code   string
+		codes  []string
 		want   string
 	}{
-		{0, "client_canceled", StatusCanceled},
-		{200, "", StatusSuccess}, {201, "", StatusSuccess}, {204, "", StatusSuccess}, {299, "", StatusSuccess},
-		{400, "invalid_request", StatusClientError}, {404, "not_found", StatusClientError},
-		{408, "timeout", StatusClientError}, {422, "invalid_request", StatusClientError},
-		{401, "unauthorized", StatusRejected}, {403, "disabled", StatusRejected},
-		{429, "rate_limit", StatusUpstreamError}, {500, "upstream_status", StatusUpstreamError},
-		{503, "no_available_upstream", StatusUpstreamError}, {529, "upstream_status", StatusUpstreamError},
-		{302, "", StatusClientError},
+		{"variadic zero args 200", 200, nil, StatusSuccess},
+		{"variadic zero args 0", 0, nil, StatusCanceled},
+		{"variadic zero args 429", 429, nil, StatusUpstreamError},
+		{"variadic zero args 503", 503, nil, StatusUpstreamError},
+		{"variadic zero args 401", 401, nil, StatusRejected},
+		{"status 0 client canceled", 0, []string{"client_canceled"}, StatusCanceled},
+		{"status 0 empty code", 0, []string{""}, StatusCanceled},
+		{"200 empty code", 200, []string{""}, StatusSuccess},
+		{"201 empty code", 201, []string{""}, StatusSuccess},
+		{"204 empty code", 204, []string{""}, StatusSuccess},
+		{"299 empty code", 299, []string{""}, StatusSuccess},
+		{"300 is client error", 300, []string{""}, StatusClientError},
+		{"302 empty code", 302, []string{""}, StatusClientError},
+		{"200 response_interrupted", 200, []string{"response_interrupted"}, StatusUpstreamError},
+		{"204 response_interrupted", 204, []string{"response_interrupted"}, StatusUpstreamError},
+		{"200 stream_idle_timeout", 200, []string{"stream_idle_timeout"}, StatusUpstreamError},
+		{"status 0 response_interrupted precedence", 0, []string{"response_interrupted"}, StatusUpstreamError},
+		{"status 0 stream_idle_timeout precedence", 0, []string{"stream_idle_timeout"}, StatusUpstreamError},
+		{"503 response_interrupted", 503, []string{"response_interrupted"}, StatusUpstreamError},
+		{"429 rate_limit_exceeded", 429, []string{"rate_limit_exceeded"}, StatusRejected},
+		{"200 rate_limit_exceeded", 200, []string{"rate_limit_exceeded"}, StatusRejected},
+		{"503 rate_limit_exceeded", 503, []string{"rate_limit_exceeded"}, StatusRejected},
+		{"status 0 rate_limit_exceeded precedence", 0, []string{"rate_limit_exceeded"}, StatusRejected},
+		{"first code wins", 200, []string{"response_interrupted", "rate_limit_exceeded"}, StatusUpstreamError},
+		{"first code rate_limit wins", 429, []string{"rate_limit_exceeded", "response_interrupted"}, StatusRejected},
+		{"400 invalid_request", 400, []string{"invalid_request"}, StatusClientError},
+		{"404 not_found", 404, []string{"not_found"}, StatusClientError},
+		{"408 timeout", 408, []string{"timeout"}, StatusClientError},
+		{"422 invalid_request", 422, []string{"invalid_request"}, StatusClientError},
+		{"499 client", 499, []string{""}, StatusClientError},
+		{"401 unauthorized", 401, []string{"unauthorized"}, StatusRejected},
+		{"403 disabled", 403, []string{"disabled"}, StatusRejected},
+		{"429 rate_limit upstream", 429, []string{"rate_limit"}, StatusUpstreamError},
+		{"429 upstream 429 empty code", 429, []string{""}, StatusUpstreamError},
+		{"500 upstream_status", 500, []string{"upstream_status"}, StatusUpstreamError},
+		{"503 no_available_upstream", 503, []string{"no_available_upstream"}, StatusUpstreamError},
+		{"529 upstream_status", 529, []string{"upstream_status"}, StatusUpstreamError},
 	}
 	for _, test := range tests {
-		if got := StatusClass(test.status, test.code); got != test.want {
-			t.Errorf("StatusClass(%d, %q) = %q, want %q", test.status, test.code, got, test.want)
+		got := StatusClass(test.status, test.codes...)
+		if got != test.want {
+			t.Errorf("%s: StatusClass(%d, %q) = %q, want %q", test.name, test.status, test.codes, got, test.want)
 		}
 	}
 }

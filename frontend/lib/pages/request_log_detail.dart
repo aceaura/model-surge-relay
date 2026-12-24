@@ -7,6 +7,7 @@ import '../api_client.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../ui/feedback.dart';
+import '../ui/policy_reason_labels.dart';
 import '../ui/reason_chip.dart';
 import '../ui/segmented_tabs.dart';
 
@@ -227,11 +228,35 @@ class _RequestSummary extends StatelessWidget {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           _Pill(
-            label: success ? '成功' : _statusClassLabel(detail.statusClass),
-            color: success ? t.success : t.danger,
-            background: success ? t.successSoft : t.dangerSoft,
+            label: success
+                ? statusClassLabelZh('success')
+                : (statusClassLabelZh(detail.statusClass).isNotEmpty
+                      ? statusClassLabelZh(detail.statusClass)
+                      : (detail.status >= 200 && detail.status < 300
+                            ? '成功'
+                            : statusClassLabelZh('upstream_error'))),
+            color: success
+                ? t.success
+                : (detail.statusClass == 'client_error' ||
+                          detail.statusClass == 'rejected'
+                      ? t.warnInk
+                      : t.danger),
+            background: success
+                ? t.successSoft
+                : (detail.statusClass == 'client_error' ||
+                          detail.statusClass == 'rejected'
+                      ? t.warnSoft
+                      : t.dangerSoft),
           ),
           Text('HTTP ${detail.status}', style: TextStyle(color: t.dim)),
+          if (errorCodeLabelZh(detail.errorCode).isNotEmpty)
+            Tooltip(
+              message: detail.errorCode!,
+              child: Text(
+                errorCodeLabelZh(detail.errorCode),
+                style: TextStyle(color: t.danger, fontWeight: FontWeight.w600),
+              ),
+            ),
           Text('${detail.durationMs} ms', style: TextStyle(color: t.dim)),
           Text(
             '输入 ${detail.inputTokens} / 输出 ${detail.outputTokens} tokens',
@@ -280,7 +305,7 @@ class RequestTraceTimeline extends StatelessWidget {
           _TimelineSection(
             icon: Icons.replay_circle_filled_outlined,
             title: '尝试 ${attempt.seq}',
-            subtitle: attempt.chosen == null ? null : '选择 ${attempt.chosen}',
+            subtitle: _attemptSubtitle(detail, attempt),
             child: _AttemptDetail(attempt: attempt),
           ),
         _TimelineSection(
@@ -373,7 +398,7 @@ class _AttemptDetail extends StatelessWidget {
             if (selection.fallback.used)
               _Pill(
                 label:
-                    '回退 ${selection.fallback.order ?? ''}${selection.fallback.reason == null ? '' : ' · ${selection.fallback.reason}'}',
+                    '后备排序 ${selection.fallback.order == null ? '' : policyModeLabelZh(selection.fallback.order!)}${selection.fallback.reason == null || selection.fallback.reason!.isEmpty ? '' : ' · ${fallbackReasonLabelZh(selection.fallback.reason)}'}',
                 color: t.warnInk,
                 background: t.warnSoft,
               ),
@@ -476,7 +501,7 @@ class _AttemptDetail extends StatelessWidget {
             ('触发冷却', outcome.cooled ? '是' : '否'),
             (
               '重试判定',
-              '${outcome.retry.decision == 'retry' ? '重试' : '停止'} · ${outcome.retry.reason}',
+              '${retryDecisionLabelZh(outcome.retry.decision)} · ${retryReasonLabelZh(outcome.retry.reason)}',
             ),
           ],
         ),
@@ -550,9 +575,14 @@ class _FinalResult extends StatelessWidget {
     final terminal = detail.trace.terminal;
     return _FactWrap(
       facts: [
-        ('终止原因', _terminalLabel(terminal.reason)),
+        (
+          '终止原因',
+          terminal.reason.isEmpty
+              ? '—'
+              : terminalReasonLabelZh(terminal.reason),
+        ),
         ('HTTP 状态', '${terminal.status}'),
-        ('错误码', terminal.errorCode ?? detail.errorCode ?? '—'),
+        ('错误码', _errorCodeText(terminal.errorCode ?? detail.errorCode)),
         ('错误信息', detail.errorMessage ?? '—'),
         ('最终上游', detail.upstreamName ?? detail.upstreamId ?? '—'),
         ('尝试次数', '${detail.attempts}'),
@@ -863,23 +893,54 @@ String _stamp(DateTime? value) {
       '${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
 }
 
-String _statusClassLabel(String value) => switch (value) {
-  'success' => '成功',
-  'client_error' => '客户端错误',
-  'upstream_error' => '上游错误',
-  'rejected' => '已拒绝',
-  'canceled' => '已取消',
-  _ => value.isEmpty ? '未知' : value,
-};
+String? _attemptSubtitle(RequestLogDetail detail, AttemptTrace attempt) {
+  final chosen = attempt.chosen;
+  if (chosen == null || chosen.isEmpty) return null;
+  final name = _resolveAttemptUpstreamName(detail, attempt, chosen);
+  return '选择 $name';
+}
 
-String _terminalLabel(String value) => switch (value) {
-  'completed' => '已完成',
-  'no_candidates' => '无候选',
-  'all_excluded' => '全部排除',
-  'max_attempts' => '达到最大尝试次数',
-  'client_canceled' => '客户端取消',
-  'rejected' => '请求被拒',
-  'invalid_request' => '请求无效',
-  'internal' => '内部错误',
-  _ => value.isEmpty ? '—' : value,
-};
+String _resolveAttemptUpstreamName(
+  RequestLogDetail detail,
+  AttemptTrace attempt,
+  String chosen,
+) {
+  // ① DB 尝试行（AttemptRow）：同 seq 且 upstreamId 匹配优先，其次同 seq 有名称。
+  for (final row in detail.attemptRows) {
+    if (row.seq == attempt.seq &&
+        row.upstreamName.isNotEmpty &&
+        (row.upstreamId == chosen || row.upstreamId.isEmpty)) {
+      return row.upstreamName;
+    }
+  }
+  for (final row in detail.attemptRows) {
+    if (row.seq == attempt.seq && row.upstreamName.isNotEmpty) {
+      return row.upstreamName;
+    }
+  }
+  // ② 本次候选快照中 upstreamId 对应的名称。
+  for (final candidate in attempt.selection.candidates) {
+    if (candidate.upstreamId == chosen && candidate.name.isNotEmpty) {
+      return candidate.name;
+    }
+  }
+  // ③ 日志最终上游名称兜底（仅最后一次/唯一尝试或 upstreamId 一致）。
+  final traceAttempts = detail.trace.attempts;
+  final isLast =
+      traceAttempts.isEmpty || identical(attempt, traceAttempts.last);
+  final upstreamName = detail.upstreamName;
+  if (upstreamName != null &&
+      upstreamName.isNotEmpty &&
+      (isLast || traceAttempts.length == 1 || detail.upstreamId == chosen)) {
+    return upstreamName;
+  }
+  // ④ 短 ID 兜底，避免完整 UUID 独占一行。
+  return chosen.length > 12 ? '${chosen.substring(0, 8)}…' : chosen;
+}
+
+String _errorCodeText(String? code) {
+  final label = errorCodeLabelZh(code);
+  if (label.isEmpty) return '—';
+  final raw = code!.trim();
+  return label == raw ? label : '$label（$raw）';
+}

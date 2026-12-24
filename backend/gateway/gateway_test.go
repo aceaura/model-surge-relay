@@ -598,13 +598,20 @@ func TestCommittedInterruptedStreamNeverRetries(t *testing.T) {
 	if err := f.runtime.RecordFailure(context.Background(), members[0].ID, nil, false); err != nil {
 		t.Fatal(err)
 	}
+	beforeStates, err := f.runtime.States(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := beforeStates[members[0].ID]
 	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public","stream":true}`)
 	if response.Code != 200 || !strings.Contains(response.Body.String(), "data: first") || secondCalls.Load() != 0 {
 		t.Fatalf("interrupted stream = %d %q second=%d", response.Code, response.Body.String(), secondCalls.Load())
 	}
+	// CONTRACTS 3.5 新口径：已提交后断流属于上游失败（RecordCommittedFailure），
+	// 失败计数在原有基础上 +1，已消耗的响应请求数 +1，且不切换上游。
 	states, _ := f.runtime.States(context.Background())
-	if states[members[0].ID].ConsecutiveFailures != 1 || states[members[0].ID].Usage.RequestCount != 1 {
-		t.Fatalf("interrupted runtime = %+v", states[members[0].ID])
+	if states[members[0].ID].ConsecutiveFailures != before.ConsecutiveFailures+1 || states[members[0].ID].Usage.RequestCount != before.Usage.RequestCount+1 {
+		t.Fatalf("interrupted runtime = %+v, before=%+v", states[members[0].ID], before)
 	}
 }
 
@@ -641,7 +648,7 @@ func nativeStream(protocol domain.Protocol) string {
 	case domain.OpenAIResponses:
 		return "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":12,\"output_tokens\":6,\"input_tokens_details\":{\"cached_tokens\":3}}}}\n\n"
 	default:
-		return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":13,\"output_tokens\":1,\"cache_read_input_tokens\":4}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"hi\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":7}}\n\n"
+		return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":13,\"output_tokens\":1,\"cache_read_input_tokens\":4}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"hi\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":7}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 	}
 }
 

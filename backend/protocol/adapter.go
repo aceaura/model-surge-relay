@@ -154,24 +154,33 @@ func writeOpenAIError(w http.ResponseWriter, status int, code, message string, p
 }
 
 func retryAfter(header http.Header, now time.Time) *time.Time {
-	var selected *time.Time
-	consider := func(value *time.Time) {
-		if value != nil && (selected == nil || value.After(*selected)) {
-			selected = value
+	for _, name := range []string{"retry-after-ms", "x-ms-retry-after-ms"} {
+		if raw := strings.TrimSpace(header.Get(name)); raw != "" {
+			if ms, err := strconv.ParseFloat(raw, 64); err == nil && ms >= 0 {
+				value := now.Add(time.Duration(ms * float64(time.Millisecond)))
+				return &value
+			}
 		}
 	}
 	if raw := header.Get("Retry-After"); raw != "" {
-		consider(parseRetryValue(raw, now, true))
-	}
-	for _, name := range []string{
-		"anthropic-ratelimit-unified-reset", "anthropic-ratelimit-reset",
-		"x-ratelimit-reset", "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens",
-	} {
-		if raw := header.Get(name); raw != "" {
-			consider(parseRetryValue(raw, now, false))
+		if value := parseRetryValue(raw, now, true); value != nil {
+			return value
 		}
 	}
-	return selected
+	var earliest *time.Time
+	for _, name := range []string{
+		"anthropic-ratelimit-unified-reset", "anthropic-ratelimit-reset",
+		"x-ratelimit-reset-requests", "x-ratelimit-reset", "x-ratelimit-reset-tokens",
+	} {
+		if raw := header.Get(name); raw != "" {
+			if value := parseRetryValue(raw, now, false); value != nil && value.After(now) {
+				if earliest == nil || value.Before(*earliest) {
+					earliest = value
+				}
+			}
+		}
+	}
+	return earliest
 }
 
 func parseRetryValue(raw string, now time.Time, retryAfter bool) *time.Time {

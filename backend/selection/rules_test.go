@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSelectRuleBasedFirstMatchLocksAndFiltersMetadata(t *testing.T) {
@@ -40,13 +41,38 @@ func TestSelectRuleBasedFirstMatchLocksAndFiltersMetadata(t *testing.T) {
 		t.Fatalf("excluded = %#v", result.Excluded)
 	}
 
-	// The first matching rule remains locked even if it has no eligible member.
+	// Without ContinueOnEmpty, an empty matched rule falls back via FallbackOrder
+	// on the full candidate set while still reporting MatchedRule and RuleIndex.
 	result, err = selectRuleBased(candidates[:1], RequestFacts{Protocol: "openai"}, config, Options{}, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.MatchedRule != "first" || len(result.Candidates) != 0 || len(result.Excluded) != 1 {
-		t.Fatalf("first-match lock result = %#v", result)
+	if result.MatchedRule != "first" || result.RuleIndex == nil || *result.RuleIndex != 0 {
+		t.Fatalf("empty rule metadata = %#v", result)
+	}
+	if got := ruleCandidateIDs(result.Candidates); !reflect.DeepEqual(got, []string{"eu"}) {
+		t.Fatalf("fallback candidates = %v, want [eu]", got)
+	}
+	if len(result.Excluded) != 0 {
+		t.Fatalf("failover fallback exclusions = %#v, want none", result.Excluded)
+	}
+	if result.Fallback == nil || !result.Fallback.Used ||
+		result.Fallback.Reason == nil || *result.Fallback.Reason != "rule_empty_candidates" ||
+		result.Fallback.Order == nil || *result.Fallback.Order != OrderFailover {
+		t.Fatalf("fallback info = %+v", result.Fallback)
+	}
+
+	// ContinueOnEmpty skips the empty rule and lets a later rule match.
+	continued, err := selectRuleBased(candidates[:1], RequestFacts{Protocol: "openai"}, &RuleConfig{
+		ContinueOnEmpty: true,
+		Rules:           config.Rules,
+	}, Options{}, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if continued.MatchedRule != "second" || continued.Fallback == nil || continued.Fallback.Used ||
+		!reflect.DeepEqual(ruleCandidateIDs(continued.Candidates), []string{"eu"}) {
+		t.Fatalf("continue_on_empty result = %#v", continued)
 	}
 }
 
@@ -228,7 +254,7 @@ func TestRuleConditionOperators(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := ruleConditionMatches(test.condition, request)
+			got, err := ruleConditionMatches(test.condition, request, time.Now(), time.Local)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -243,7 +269,7 @@ func TestRuleNumericComparisonDoesNotLoseJSONPrecision(t *testing.T) {
 	request := RequestFacts{Body: map[string]any{"n": json.Number("9007199254740993")}}
 	matched, err := ruleConditionMatches(Condition{
 		Source: "body", Key: "/n", Op: "gt", Value: json.Number("9007199254740992"),
-	}, request)
+	}, request, time.Now(), time.Local)
 	if err != nil {
 		t.Fatal(err)
 	}

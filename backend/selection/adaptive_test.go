@@ -31,10 +31,13 @@ func TestAdaptiveColdStartRotatesAndPrioritizesColdMembers(t *testing.T) {
 	requireBasicOrder(t, result, err, "b", "c", "a")
 
 	candidates = adaptiveTestCandidates()
+	candidates[0].Performance = Performance{}
 	candidates[1].Performance = Performance{LatencySamples: 3}
 	candidates[2].Performance = Performance{ThroughputSamples: 3}
 	result, err = Select(OrderAdaptive, candidates, RequestFacts{}, Options{}, 2, 0)
-	requireBasicOrder(t, result, err, "c", "b", "a")
+	// a and c are pure-new cold (no latency samples and SuccessEWMA <= 0); b has
+	// latency samples so it trails pure-new cold candidates inside the cold tier.
+	requireBasicOrder(t, result, err, "c", "a", "b")
 }
 
 func TestAdaptiveWarmOrderingUsesTTFTAndExpectedOutput(t *testing.T) {
@@ -58,17 +61,35 @@ func TestAdaptiveExploresAtConfiguredOffset(t *testing.T) {
 		ExploreEvery:        4,
 		DefaultOutputTokens: 100,
 	}}
-	candidates := adaptiveTestCandidates()
+	candidates := append(adaptiveTestCandidates(), Candidate{
+		UpstreamID: "d", Name: "d", Position: 3,
+		Performance: Performance{TTFTEWMA: 0.05, ThroughputEWMA: 100},
+	})
 	candidates[0].Performance = adaptiveWarmPerformance(0.1, 1000)
 	candidates[1].Performance = adaptiveWarmPerformance(0.2, 10)
 	candidates[2].Performance = adaptiveWarmPerformance(0.3, 20)
 
-	// Offset four explores instead of using the performance order a,c,b.
+	// Offset four is an exploration slot: cold d is promoted ahead of warm a,c,b.
 	result, err := Select(OrderAdaptive, candidates, RequestFacts{}, options, 4, 0)
-	requireBasicOrder(t, result, err, "b", "c", "a")
+	requireBasicOrder(t, result, err, "d", "a", "c", "b")
 
+	// Offset five is not an exploration slot: warm score order a,c,b then cold d.
 	result, err = Select(OrderAdaptive, candidates, RequestFacts{}, options, 5, 0)
-	requireBasicOrder(t, result, err, "a", "c", "b")
+	requireBasicOrder(t, result, err, "a", "c", "b", "d")
+
+	explained, err := Select(OrderAdaptive, candidates, RequestFacts{}, Options{
+		Adaptive: options.Adaptive, Explain: true,
+	}, 4, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if explained.Scores["d"].Explore == nil || !*explained.Scores["d"].Explore ||
+		explained.Scores["d"].ColdStart == nil || !*explained.Scores["d"].ColdStart {
+		t.Fatalf("promoted cold explanation = %+v", explained.Scores["d"])
+	}
+	if explained.Scores["a"].Explore == nil || *explained.Scores["a"].Explore {
+		t.Fatalf("warm candidate marked explored: %+v", explained.Scores["a"])
+	}
 }
 
 func TestAdaptiveTiesUseOffsetRotation(t *testing.T) {

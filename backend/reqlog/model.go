@@ -21,8 +21,20 @@ const (
 )
 
 // StatusClass maps the externally visible result to the stable log category.
-// errorCode is optional; all upstream 5xx and 429 responses are upstream errors.
+// errorCode is optional (RequestLog.ErrorCode / gateway entry.Error); upstream
+// stream interruption and idle timeout codes override an already-committed 2xx,
+// and downstream rate_limit_exceeded is rejected rather than an upstream error.
 func StatusClass(status int, errorCode ...string) string {
+	code := ""
+	if len(errorCode) > 0 {
+		code = errorCode[0]
+	}
+	switch code {
+	case "rate_limit_exceeded":
+		return StatusRejected // 下游自身触发 RPM/并发限速，归 rejected 而非 upstream_error
+	case "response_interrupted", "stream_idle_timeout":
+		return StatusUpstreamError // 上游断流/流空闲超时即使 HTTP 200 已提交也归 upstream_error
+	}
 	if status == 0 {
 		return StatusCanceled
 	}
@@ -33,10 +45,7 @@ func StatusClass(status int, errorCode ...string) string {
 		return StatusRejected
 	}
 	if status == 429 || status >= 500 {
-		return StatusUpstreamError
-	}
-	if status == 503 && len(errorCode) > 0 && errorCode[0] == "no_available_upstream" {
-		return StatusUpstreamError
+		return StatusUpstreamError // 含 503 no_available_upstream 与上游非重试 429
 	}
 	return StatusClientError
 }

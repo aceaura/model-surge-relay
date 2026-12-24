@@ -523,3 +523,24 @@ END
 $$;
 CREATE INDEX IF NOT EXISTS chat_messages_session_idx
     ON chat_messages (session_id, id);
+
+-- Policy maturity hardening: success EWMA, half-open probe lease, downstream
+-- active rate limits, stream idle timeout setting and policy revision history.
+ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS success_ewma DOUBLE PRECISION;
+ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS probe_until TIMESTAMPTZ;
+ALTER TABLE downstreams ADD COLUMN IF NOT EXISTS rpm INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE downstreams ADD COLUMN IF NOT EXISTS max_concurrency INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS stream_idle_timeout_seconds INT NOT NULL DEFAULT 120;
+
+CREATE TABLE IF NOT EXISTS policy_revisions (
+    id         TEXT PRIMARY KEY,
+    policy_id  TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
+    revision   BIGINT NOT NULL,
+    summary    JSONB NOT NULL DEFAULT '[]'::jsonb,
+    snapshot   JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    CONSTRAINT policy_revisions_policy_revision_unique UNIQUE (policy_id, revision)
+);
+
+CREATE INDEX IF NOT EXISTS policy_revisions_policy_idx
+    ON policy_revisions (policy_id, revision DESC);

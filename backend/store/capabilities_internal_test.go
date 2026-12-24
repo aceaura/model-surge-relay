@@ -160,8 +160,8 @@ func TestDecodeUpstreamCapabilitiesDefaultsNormalizeAndErrors(t *testing.T) {
 }
 
 func TestRouteUpstreamConfigCapabilitiesDeepCopyAndV6Key(t *testing.T) {
-	if RoutesCacheKey != "msr:v6:routes" {
-		t.Fatalf("RoutesCacheKey = %q, want msr:v6:routes", RoutesCacheKey)
+	if RoutesCacheKey != "msr:v7:routes" {
+		t.Fatalf("RoutesCacheKey = %q, want msr:v7:routes", RoutesCacheKey)
 	}
 
 	source := domain.Upstream{

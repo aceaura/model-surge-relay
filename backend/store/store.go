@@ -10,8 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,6 +37,53 @@ const schemaLock int64 = 0x4d53525f53434845
 type Store struct {
 	pool  *pgxpool.Pool
 	cache *cache.Cache
+
+	// Process-local degraded snapshots used only while PostgreSQL is unreachable.
+	// Maps are lazily initialized under fallbackMu so zero-value Stores never panic.
+	fallbackMu      sync.Mutex
+	localRoutes     []domain.Route
+	localNextOffset map[string]int64
+	localPins       map[string]string
+
+	// pgCircuitUntil holds a UnixNano deadline while PG is treated as unreachable
+	// (blackhole packets dropped, not RST). CAS-advanced without extension so a
+	// fixed window always allows the next post-outage attempt to probe PG.
+	pgCircuitUntil atomic.Int64
+}
+
+const (
+	pgDataQueryTimeout = 1200 * time.Millisecond
+	pgCircuitCooldown  = 2 * time.Second
+)
+
+// PGCircuitOpen reports whether PG reads/writes on degraded data paths should
+// short-circuit to local snapshots for this cooldown window.
+func (s *Store) PGCircuitOpen() bool {
+	return time.Now().UnixNano() < s.pgCircuitUntil.Load()
+}
+
+// NotePGFailure opens the shared data-plane circuit for a fixed cooldown after
+// a non-benign PG error (timeouts, network failures; ignores ErrNoRows and caller cancel).
+func (s *Store) NotePGFailure(err error) {
+	if err == nil || errors.Is(err, pgx.ErrNoRows) || errors.Is(err, context.Canceled) {
+		return
+	}
+	now := time.Now().UnixNano()
+	until := now + int64(pgCircuitCooldown)
+	for {
+		cur := s.pgCircuitUntil.Load()
+		if now < cur {
+			return
+		}
+		if s.pgCircuitUntil.CompareAndSwap(cur, until) {
+			return
+		}
+	}
+}
+
+// NotePGSuccess closes the circuit as soon as any authoritative PG operation succeeds.
+func (s *Store) NotePGSuccess() {
+	s.pgCircuitUntil.Store(0)
 }
 
 // Open pings PostgreSQL before returning and idempotently initializes or
@@ -41,7 +92,27 @@ func Open(ctx context.Context, dsn string, caches ...*cache.Cache) (*Store, erro
 	if strings.TrimSpace(dsn) == "" {
 		return nil, errors.New("postgres DSN is required")
 	}
-	pool, err := pgxpool.New(ctx, dsn)
+	poolConfig, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, errors.New("open postgres connection pool")
+	}
+	maxConns := envInt("MSR_PG_MAX_CONNS", 32)
+	if maxConns < 1 {
+		maxConns = 32
+	}
+	minConns := envInt("MSR_PG_MIN_CONNS", 4)
+	if minConns < 0 {
+		minConns = 4
+	}
+	if minConns > maxConns {
+		minConns = maxConns
+	}
+	poolConfig.MaxConns = int32(maxConns)
+	poolConfig.MinConns = int32(minConns)
+	if poolConfig.ConnConfig.ConnectTimeout <= 0 || poolConfig.ConnConfig.ConnectTimeout > 2*time.Second {
+		poolConfig.ConnConfig.ConnectTimeout = 2 * time.Second
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		return nil, errors.New("open postgres connection pool")
 	}
@@ -80,19 +151,45 @@ func (s *Store) migrate(ctx context.Context) error {
 	return tx.Commit(ctx)
 }
 
-func (s *Store) Pool() *pgxpool.Pool            { return s.pool }
-func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
-func (s *Store) Close() error                   { s.pool.Close(); return nil }
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
+// Ping checks PostgreSQL directly with a bounded timeout and never degrades to a
+// local snapshot, so /healthz accurately reports database outages.
+func (s *Store) Ping(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	err := s.pool.Ping(ctx)
+	if err == nil {
+		s.NotePGSuccess()
+	}
+	return err
+}
+
+func (s *Store) Close() error { s.pool.Close(); return nil }
 
 func (s *Store) invalidateRoutes(ctx context.Context) {
 	// A committed write must still invalidate when the caller disconnects. The
 	// same advisory lock as route refills makes this DEL ordered after any old SET.
-	ctx = context.WithoutCancel(ctx)
+	// Bound the total time so a slow/unavailable PG never hangs admin handlers.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
 	_ = s.routeCacheLock(ctx, func(pgx.Tx) error {
 		// Invalidation remains best effort; PostgreSQL is still the authority.
 		s.cache.Invalidate(ctx, RoutesCacheKey)
 		return nil
 	})
+}
+
+func envInt(name string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	return value
 }
 
 type scanner interface {

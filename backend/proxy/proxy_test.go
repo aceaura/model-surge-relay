@@ -224,7 +224,7 @@ func TestExecuteMetricsUseFirstReadAndGenerationDuration(t *testing.T) {
 				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 				Body: &chunkBody{chunks: []string{
 					"data: first\n\n",
-					"data: {\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2}}\n\n",
+					"data: {\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n",
 				}},
 			}, nil
 		})},
@@ -290,8 +290,37 @@ func TestPolicySelectedStatusDoesNotCommit(t *testing.T) {
 	if result.Committed || result.Status != 429 || result.RetryAfter == nil || recorder.Body.Len() != 0 || recorder.Code != http.StatusOK {
 		t.Fatalf("retryable result = %+v, response = %d %q", result, recorder.Code, recorder.Body.String())
 	}
-	if result.Metrics != (domain.AttemptMetrics{}) {
-		t.Fatalf("retryable status invented metrics: %+v", result.Metrics)
+	if result.Metrics.RawBytes <= 0 || result.Metrics.FirstByte || result.Metrics.TTFT != 0 || result.Metrics.ResponseBytes != 0 {
+		t.Fatalf("retryable status metrics = %+v, want RawBytes only", result.Metrics)
+	}
+}
+
+func TestNonRetryStatusPassesThroughWithRetryAfter(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusTooManyRequests} {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "2")
+			w.Header().Set("X-Ratelimit-Reset-Tokens", "300")
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, `{"error":"upstream failure"}`)
+		}))
+		recorder := httptest.NewRecorder()
+		attempt := Attempt{
+			Client: upstream.Client(), Adapter: protocol.For(domain.OpenAIChat),
+			RetryPolicy: RetryPolicy{},
+		}
+		before := time.Now().UTC()
+		result := attempt.Execute(context.Background(), recorder, inbound(`{"model":"public"}`), testUpstream(upstream.URL), []byte(`{"model":"public"}`), false)
+		after := time.Now().UTC()
+		upstream.Close()
+		if !result.Committed || result.Status != status || result.Err != nil || recorder.Body.String() != `{"error":"upstream failure"}` {
+			t.Fatalf("status %d pass-through result = %+v body=%q", status, result, recorder.Body.String())
+		}
+		if result.RetryAfter == nil ||
+			result.RetryAfter.Before(before.Add(2*time.Second)) || result.RetryAfter.After(after.Add(2*time.Second)) {
+			t.Fatalf("status %d RetryAfter = %v, want within [%v, %v] (not amplified by 300s reset header)",
+				status, result.RetryAfter, before.Add(2*time.Second), after.Add(2*time.Second))
+		}
 	}
 }
 
@@ -360,7 +389,7 @@ func TestStreamingFlushesBeforeUpstreamFinishes(t *testing.T) {
 		w.(http.Flusher).Flush()
 		close(firstSent)
 		<-release
-		_, _ = io.WriteString(w, "data: {\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\n")
+		_, _ = io.WriteString(w, "data: {\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n")
 	}))
 	defer upstream.Close()
 	writer := &streamWriter{header: make(http.Header), chunk: make(chan string, 4)}
@@ -413,11 +442,11 @@ func TestCancellationReachesUpstream(t *testing.T) {
 		t.Fatal("upstream request was not canceled")
 	}
 	result := <-done
-	if result.Complete || result.Err == nil {
+	if result.Complete || result.Err == nil || result.FailureKind != FailureClientCanceled {
 		t.Fatalf("canceled result = %+v", result)
 	}
-	if result.Metrics != (domain.AttemptMetrics{}) {
-		t.Fatalf("cancellation invented metrics: %+v", result.Metrics)
+	if result.Metrics.RawBytes <= 0 || result.Metrics.FirstByte || result.Metrics.TTFT != 0 || result.Metrics.ResponseBytes != 0 {
+		t.Fatalf("cancellation metrics = %+v, want RawBytes only", result.Metrics)
 	}
 }
 
@@ -437,8 +466,11 @@ func TestClientWriteFailureIsCommittedAndKeepsObservedUsage(t *testing.T) {
 	if !result.Committed || result.Complete || result.Usage.InputTokens != 9 || result.Usage.OutputTokens != 3 {
 		t.Fatalf("write failure result = %+v", result)
 	}
-	if !result.Metrics.FirstByte || result.Metrics.ThroughputTPS != 0 {
-		t.Fatalf("write failure invented throughput: %+v", result.Metrics)
+	if result.FailureKind != FailureClientWrite {
+		t.Fatalf("write failure kind = %q, want %q", result.FailureKind, FailureClientWrite)
+	}
+	if !result.Metrics.FirstByte || result.Metrics.ThroughputTPS != 0 || result.Metrics.RawBytes <= 0 || result.Metrics.ResponseBytes <= 0 {
+		t.Fatalf("write failure metrics = %+v", result.Metrics)
 	}
 }
 
@@ -453,7 +485,10 @@ func TestTransportFailureDoesNotCommit(t *testing.T) {
 	if result.Err == nil || !result.Transport || result.Committed || recorder.Body.Len() != 0 || calls.Load() != 1 {
 		t.Fatalf("transport result = %+v", result)
 	}
-	if result.Metrics != (domain.AttemptMetrics{}) {
-		t.Fatalf("transport failure invented metrics: %+v", result.Metrics)
+	if result.FailureKind != "" {
+		t.Fatalf("transport failure kind = %q, want empty", result.FailureKind)
+	}
+	if result.Metrics.RawBytes <= 0 || result.Metrics.FirstByte || result.Metrics.TTFT != 0 || result.Metrics.ResponseBytes != 0 {
+		t.Fatalf("transport failure metrics = %+v, want RawBytes only", result.Metrics)
 	}
 }

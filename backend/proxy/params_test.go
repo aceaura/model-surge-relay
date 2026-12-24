@@ -3,10 +3,13 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/aceaura/model-surge-relay/backend/capability"
 	"github.com/aceaura/model-surge-relay/backend/domain"
+	"github.com/aceaura/model-surge-relay/backend/protocol"
 )
 
 func TestApplyParamsEmptyConfigurationReturnsOriginalBytes(t *testing.T) {
@@ -269,6 +272,158 @@ func TestApplyUpstreamBodyNativeProtocolsAndOutputDialects(t *testing.T) {
 				Efforts: []domain.EffortEntry{{Name: "high", Value: test.value}}}
 			body := decodeUpstreamBody(t, []byte(`{"reasoning_level":1}`), upstream)
 			test.assert(t, body)
+		})
+	}
+}
+
+func TestParamsThinWrapperMatchesCapabilityPipeline(t *testing.T) {
+	raw := []byte(`{"model":"m","big":9007199254740993,"nested":{"keep":1,"drop":2}}`)
+	defaults := map[string]any{
+		"big_default": json.Number("9007199254740993"),
+		"nested":      map[string]any{"from_default": json.Number("10000000000000001")},
+	}
+	overrides := map[string]any{
+		"override_num": json.Number("9007199254740995"),
+		"nested":       map[string]any{"drop": 3},
+	}
+	strip := []string{"nested.keep"}
+	u := domain.Upstream{
+		Protocol: domain.OpenAIChat, Defaults: defaults, Overrides: overrides, Strip: strip,
+	}
+
+	defaultsBefore := capability.CloneValue(defaults)
+	overridesBefore := capability.CloneValue(overrides)
+
+	parsed, err := decodeBody(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipelineOut, err := capability.ApplyBodyPipeline(parsed, defaults, overrides, strip, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantParams, err := json.Marshal(pipelineOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotParams, err := ApplyParams(raw, defaults, overrides, strip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotParams) != string(wantParams) {
+		t.Fatalf("ApplyParams = %s, want %s", gotParams, wantParams)
+	}
+	if !strings.Contains(string(gotParams), "9007199254740993") ||
+		!strings.Contains(string(gotParams), "10000000000000001") ||
+		!strings.Contains(string(gotParams), "9007199254740995") {
+		t.Fatalf("large json.Number values lost precision: %s", gotParams)
+	}
+
+	pipelineUpstream, err := capability.ApplyBodyPipeline(parsed, defaults, overrides, strip, &u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUpstream, err := json.Marshal(pipelineUpstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotUpstream, err := ApplyUpstreamBody(raw, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotUpstream) != string(wantUpstream) {
+		t.Fatalf("ApplyUpstreamBody = %s, want %s", gotUpstream, wantUpstream)
+	}
+	if !reflect.DeepEqual(defaults, defaultsBefore) || !reflect.DeepEqual(overrides, overridesBefore) {
+		t.Fatal("params maps were mutated")
+	}
+
+	// Strip path validation precedence is preserved even for invalid JSON.
+	if _, err := ApplyParams([]byte("not-json"), nil, nil, []string{"a..b"}); err == nil ||
+		err.Error() != "strip path segments must not be empty" {
+		t.Fatalf("strip validation error = %v", err)
+	}
+	// decodeBody single-JSON and object checks stay intact.
+	for _, invalid := range [][]byte{[]byte(`{"a":1} {"b":2}`), []byte(`[1,2]`), []byte(`null`)} {
+		if _, err := decodeBody(invalid); err == nil {
+			t.Fatalf("decodeBody accepted %s", invalid)
+		}
+	}
+}
+
+func TestPlanForBodyPreflightMatchesApplyUpstreamBodyForwarding(t *testing.T) {
+	levels := []string{"low", "medium", "high", "max"}
+	base := domain.Upstream{
+		Protocol: domain.OpenAIChat, EffortEnabled: false, EffortFormat: "openai_chat",
+		Capabilities: domain.Capabilities{Reasoning: domain.ReasoningCapabilities{
+			Support: domain.TriSupported, LevelsKnown: true, Levels: levels,
+		}},
+	}
+
+	cases := []struct {
+		name     string
+		mutate   func(*domain.Upstream)
+		raw      string
+		wantPlan capability.Status
+	}{
+		{
+			name: "overrides inject unsupported effort",
+			mutate: func(u *domain.Upstream) {
+				u.Overrides = map[string]any{"reasoning_effort": "ultra-unsupported"}
+			},
+			raw: `{"model":"m"}`, wantPlan: capability.StatusUnsupported,
+		},
+		{
+			name: "overrides lower default effort to supported",
+			mutate: func(u *domain.Upstream) {
+				u.Defaults = map[string]any{"reasoning_effort": "high"}
+				u.Overrides = map[string]any{"reasoning_effort": "low"}
+			},
+			raw: `{"model":"m"}`, wantPlan: capability.StatusOK,
+		},
+		{
+			name: "strip removes unsupported native effort",
+			mutate: func(u *domain.Upstream) {
+				u.Strip = []string{"reasoning_effort"}
+			},
+			raw: `{"model":"m","reasoning_effort":"ultra-unsupported"}`, wantPlan: capability.StatusOK,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u := base
+			tc.mutate(&u)
+			rawBytes := []byte(tc.raw)
+			rawBody, err := decodeBody(rawBytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := protocol.ExtractRequirements(u.Protocol, rawBody)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := capability.PlanForBody(u, u.Protocol, req, rawBody)
+			if plan.Status != tc.wantPlan {
+				t.Fatalf("PlanForBody status = %q (%q), want %q", plan.Status, plan.Dimension, tc.wantPlan)
+			}
+
+			forwardedRaw, err := ApplyUpstreamBody(rawBytes, u)
+			if err != nil {
+				t.Fatal(err)
+			}
+			forwardedBody, err := decodeBody(forwardedRaw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			forwardedReq, err := protocol.ExtractRequirements(u.Protocol, forwardedBody)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := capability.Plan(u, forwardedReq, forwardedBody); got.Status != plan.Status {
+				t.Fatalf("forwarded body plan status = %q, preflight status = %q (forwarded=%s)",
+					got.Status, plan.Status, forwardedRaw)
+			}
 		})
 	}
 }

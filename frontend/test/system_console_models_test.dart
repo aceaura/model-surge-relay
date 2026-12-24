@@ -9,6 +9,7 @@ void main() {
         'cooldown_threshold': 4,
         'cooldown_duration_seconds': 90,
         'response_header_timeout_seconds': 45,
+        'stream_idle_timeout_seconds': 120,
         'log_retention_days': 14,
         'capture_bodies': true,
         'updated_at': '2026-12-19T10:00:00.000Z',
@@ -22,6 +23,12 @@ void main() {
         'gateway_listen': ':12347',
         'admin_listen': ':12346',
         'redis': {'enabled': true, 'cache_ttl_seconds': 300},
+      },
+      'log_writer': {
+        'queued': 0,
+        'written': 0,
+        'dropped': 0,
+        'failed_batches': 0,
       },
     };
 
@@ -498,9 +505,9 @@ void main() {
       isFalse,
     );
 
-    expect(exclusionReasonLabel('vision_unsupported'), '识图能力不符');
-    expect(exclusionReasonLabel('effort_unsupported'), '推理档不符');
-    expect(exclusionReasonLabel('capability_unknown'), '能力未声明');
+    expect(exclusionReasonLabel('vision_unsupported'), '不支持图像输入');
+    expect(exclusionReasonLabel('effort_unsupported'), '不支持当前推理档');
+    expect(exclusionReasonLabel('capability_unknown'), '模型能力未通过预检');
 
     final legacy = Selection.fromJson(const {});
     expect(legacy.requirementsSatisfied, isTrue);

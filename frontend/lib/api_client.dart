@@ -30,12 +30,14 @@ class ValidationException extends ApiException {
     this.status, {
     this.field,
     this.retryable = false,
+    this.details,
   });
 
   final String code;
   final int status;
   final String? field;
   final bool retryable;
+  final Map<String, dynamic>? details;
 }
 
 class ApiClient {
@@ -103,6 +105,9 @@ class ApiClient {
         response.statusCode,
         field: error['field'] as String?,
         retryable: error['retryable'] == true,
+        details: error['details'] is Map
+            ? Map<String, dynamic>.from(error['details'] as Map)
+            : null,
       );
     } catch (_) {
       return ValidationException(
@@ -244,6 +249,71 @@ class ApiClient {
       },
     );
     return Selection.fromJson(response);
+  }
+
+  Future<Selection> dryRunPolicyDraft(Map<String, dynamic> body) async {
+    final response = await _send('POST', '/admin/policies/dry-run', body: body);
+    return Selection.fromJson(response);
+  }
+
+  Future<PolicyDryRunCompare> dryRunPolicyCompare(
+    Map<String, dynamic> body,
+  ) async {
+    final response = await _send(
+      'POST',
+      '/admin/policies/dry-run-compare',
+      body: body,
+    );
+    return PolicyDryRunCompare.fromJson(response);
+  }
+
+  Future<Map<String, dynamic>> exportPolicies() =>
+      _send('GET', '/admin/policies/export');
+
+  Future<Map<String, dynamic>> importPolicies(Map<String, dynamic> payload) =>
+      _send('POST', '/admin/policies/import', body: payload);
+
+  Future<List<PolicyRevision>> listPolicyRevisions(String policyId) async {
+    final body = await _send(
+      'GET',
+      '/admin/policies/${_segment(policyId)}/revisions',
+    );
+    return _jsonObjects(
+      body['revisions'],
+    ).map(PolicyRevision.fromJson).toList();
+  }
+
+  Future<PolicyRevision> getPolicyRevision(
+    String policyId,
+    int revision,
+  ) async {
+    final body = await _send(
+      'GET',
+      '/admin/policies/${_segment(policyId)}/revisions/$revision',
+    );
+    return PolicyRevision.fromJson(body);
+  }
+
+  Future<Policy> rollbackPolicy(String policyId, int revision) async {
+    final body = await _send(
+      'POST',
+      '/admin/policies/${_segment(policyId)}/revisions/$revision/rollback',
+      body: const {},
+    );
+    return Policy.fromJson(body);
+  }
+
+  Future<List<PolicyComparisonRow>> usagePolicyComparison(
+    LogFilter filter,
+  ) async {
+    final body = await _send(
+      'GET',
+      '/admin/usage/policy-comparison',
+      query: filter.toQuery(),
+    );
+    return _jsonObjects(
+      body['rows'],
+    ).map(PolicyComparisonRow.fromJson).toList();
   }
 
   Future<List<RuntimeState>> listRuntime() async {

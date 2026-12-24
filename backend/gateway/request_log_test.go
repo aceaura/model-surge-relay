@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,12 +19,29 @@ import (
 )
 
 type requestLogCapture struct {
+	mu   sync.Mutex
 	logs []reqlog.RequestLog
 }
 
 func (c *requestLogCapture) Enqueue(log reqlog.RequestLog) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.logs = append(c.logs, log)
 	return true
+}
+
+func (c *requestLogCapture) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.logs)
+}
+
+func (c *requestLogCapture) snapshot() []reqlog.RequestLog {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]reqlog.RequestLog, len(c.logs))
+	copy(out, c.logs)
+	return out
 }
 
 func captureRequestLogs(f *fixture) *requestLogCapture {
@@ -49,10 +67,10 @@ func TestGatewayAuthenticationRejectionWritesSecretFreeRequestLog(t *testing.T) 
 	request.Header.Set("Authorization", "Bearer presented-secret")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusUnauthorized || len(capture.logs) != 1 {
-		t.Fatalf("response/logs = %d %+v", response.Code, capture.logs)
+	if response.Code != http.StatusUnauthorized || capture.count() != 1 {
+		t.Fatalf("response/logs = %d %+v", response.Code, capture.snapshot())
 	}
-	log := capture.logs[0]
+	log := capture.snapshot()[0]
 	decoded := decodeRequestTrace(t, log)
 	if log.Source != "gateway" || log.Status != http.StatusUnauthorized || log.StatusClass != reqlog.StatusRejected ||
 		decoded.Terminal.Reason != trace.TerminalRejected || len(log.Attempts) != 0 || log.RequestBody != nil {
@@ -77,10 +95,10 @@ func TestRequestLogsCoverRoutingOutcomes(t *testing.T) {
 		defer upstream.Close()
 		f.route(t, draft("member", upstream.URL, domain.OpenAIChat))
 		response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
-		if response.Code != http.StatusOK || len(capture.logs) != 1 {
-			t.Fatalf("response/logs = %d %+v", response.Code, capture.logs)
+		if response.Code != http.StatusOK || capture.count() != 1 {
+			t.Fatalf("response/logs = %d %+v", response.Code, capture.snapshot())
 		}
-		log := capture.logs[0]
+		log := capture.snapshot()[0]
 		decoded := decodeRequestTrace(t, log)
 		if log.StatusClass != reqlog.StatusSuccess || decoded.Terminal.Reason != trace.TerminalCompleted ||
 			len(log.Attempts) != 1 || log.InputTokens != 11 || log.OutputTokens != 5 || log.CacheReadTokens != 2 {
@@ -104,10 +122,10 @@ func TestRequestLogsCoverRoutingOutcomes(t *testing.T) {
 		f.routeWithPolicy(t, domain.OrderFailover, &domain.StrategyConfig{MaxAttempts: 2, RetryOn: []domain.RetryCondition{domain.RetryStatus429}},
 			draft("first", first.URL, domain.OpenAIChat), draft("second", second.URL, domain.OpenAIChat))
 		response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
-		if response.Code != http.StatusOK || len(capture.logs) != 1 {
-			t.Fatalf("response/logs = %d %+v", response.Code, capture.logs)
+		if response.Code != http.StatusOK || capture.count() != 1 {
+			t.Fatalf("response/logs = %d %+v", response.Code, capture.snapshot())
 		}
-		log := capture.logs[0]
+		log := capture.snapshot()[0]
 		decoded := decodeRequestTrace(t, log)
 		if len(log.Attempts) != 2 || !log.Attempts[0].Retried || log.Attempts[0].RetryReason != "status_429" ||
 			len(decoded.Attempts) != 2 || decoded.Terminal.Reason != trace.TerminalCompleted {
@@ -132,10 +150,10 @@ func TestRequestLogsCoverRoutingOutcomes(t *testing.T) {
 		f.routeWithPolicy(t, domain.OrderFailover, &domain.StrategyConfig{MaxAttempts: 2, RetryOn: []domain.RetryCondition{domain.RetryStatus5xx}},
 			draft("first", upstream.URL, domain.OpenAIChat), draft("second", upstream.URL, domain.OpenAIChat))
 		response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
-		if response.Code != http.StatusServiceUnavailable || calls.Load() != 2 || len(capture.logs) != 1 {
-			t.Fatalf("response/calls/logs = %d %d %+v", response.Code, calls.Load(), capture.logs)
+		if response.Code != http.StatusServiceUnavailable || calls.Load() != 2 || capture.count() != 1 {
+			t.Fatalf("response/calls/logs = %d %d %+v", response.Code, calls.Load(), capture.snapshot())
 		}
-		log := capture.logs[0]
+		log := capture.snapshot()[0]
 		decoded := decodeRequestTrace(t, log)
 		if log.StatusClass != reqlog.StatusUpstreamError || len(log.Attempts) != 2 || decoded.Terminal.Reason != trace.TerminalMaxAttempts {
 			t.Fatalf("failed log = %+v, terminal=%+v", log, decoded.Terminal)
@@ -152,10 +170,10 @@ func TestRequestLogsCoverRoutingOutcomes(t *testing.T) {
 			t.Fatal(err)
 		}
 		response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public"}`)
-		if response.Code != http.StatusForbidden || len(capture.logs) != 1 {
-			t.Fatalf("response/logs = %d %+v", response.Code, capture.logs)
+		if response.Code != http.StatusForbidden || capture.count() != 1 {
+			t.Fatalf("response/logs = %d %+v", response.Code, capture.snapshot())
 		}
-		log := capture.logs[0]
+		log := capture.snapshot()[0]
 		decoded := decodeRequestTrace(t, log)
 		if log.StatusClass != reqlog.StatusRejected || decoded.Terminal.Reason != trace.TerminalRejected || len(log.Attempts) != 0 {
 			t.Fatalf("disabled log = %+v, terminal=%+v", log, decoded.Terminal)
@@ -191,13 +209,13 @@ func TestRequestLogsCoverRoutingOutcomes(t *testing.T) {
 		cancel()
 		_ = response.Body.Close()
 		deadline := time.Now().Add(2 * time.Second)
-		for len(capture.logs) == 0 && time.Now().Before(deadline) {
+		for capture.count() == 0 && time.Now().Before(deadline) {
 			time.Sleep(10 * time.Millisecond)
 		}
-		if len(capture.logs) != 1 {
-			t.Fatalf("cancellation logs = %+v", capture.logs)
+		if capture.count() != 1 {
+			t.Fatalf("cancellation logs = %+v", capture.snapshot())
 		}
-		log := capture.logs[0]
+		log := capture.snapshot()[0]
 		decoded := decodeRequestTrace(t, log)
 		if log.Status != 0 || log.StatusClass != reqlog.StatusCanceled || decoded.Terminal.Reason != trace.TerminalClientCanceled {
 			t.Fatalf("cancellation log = %+v, terminal=%+v", log, decoded.Terminal)
@@ -219,10 +237,10 @@ func TestExternalRequestCannotSpoofChatSourceAndCaptureDefaultsOff(t *testing.T)
 	request.Header.Set("X-Relay-Source", "chat")
 	response := httptest.NewRecorder()
 	f.handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || len(capture.logs) != 1 {
-		t.Fatalf("response/logs = %d %+v", response.Code, capture.logs)
+	if response.Code != http.StatusOK || capture.count() != 1 {
+		t.Fatalf("response/logs = %d %+v", response.Code, capture.snapshot())
 	}
-	log := capture.logs[0]
+	log := capture.snapshot()[0]
 	if log.Source != "gateway" || log.RequestBody != nil || log.ResponseBody != "" {
 		t.Fatalf("source/default capture = %+v", log)
 	}

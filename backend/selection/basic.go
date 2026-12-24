@@ -12,7 +12,7 @@ func emptyResult(candidates []Candidate) Result {
 	if candidates == nil {
 		candidates = make([]Candidate, 0)
 	}
-	return Result{Candidates: candidates, Excluded: make([]Exclusion, 0)}
+	return Result{Candidates: candidates, Excluded: make([]Exclusion, 0), Fallback: &FallbackInfo{Used: false}}
 }
 
 func selectFailover(candidates []Candidate) Result {

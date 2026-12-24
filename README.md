@@ -1,6 +1,6 @@
 # model-surge-relay
 
-独立的 OpenAI / Anthropic 兼容模型网关：上游模型中心统一管理协议端点，策略分组通过固定或自定义 relay 规则复用有序上游，下游公开模型各引用一个策略，直接转发三协议非流式或 SSE 流式请求，并记录上游冷却、失败与累计用量。
+独立的 OpenAI / Anthropic 兼容模型网关：上游模型中心统一管理协议端点，策略分组（Policy）以 12 种内置调度模式与内联后备排序复用有序上游，下游公开模型各引用一个策略，直接转发三协议非流式或 SSE 流式请求，并提供冷却半开、配额与 RPM/并发限速、用量与成本观测。
 
 ## 运行架构
 
@@ -9,16 +9,18 @@ Flutter Windows 管理端
         ↓ /admin/*
 Go 后端：Downstream → Policy → Upstream 单策略路由、原生代理、运行态
         ↓
-PostgreSQL 16（唯一权威存储） + Redis 7（可降级配置缓存）
+PostgreSQL 16（唯一权威存储） + Redis 7（路由缓存与跨实例 RPM 计数，均可降级）
 ```
 
 - **Upstream**：独立协议端点，保存名称、协议、Base URL、必填 API Key、真实模型名、Logo、headers、`defaults`、`overrides`、推理档映射、`strip` 和启停。Logo 支持内置厂商、自定义上传和默认 Relay 标识；推理档支持 OpenAI、Anthropic 与 Gemini 输出方言的行式映射、预算转换及关思考策略。
-- **Policy**：可复用策略分组，保存名称、备注、调度模式和启停；通过有序绑定引用任意多个 Upstream。`mode` 直接选择故障转移、粘性故障转移、轮询、随机、加权随机/轮询、最少在途、性能自适应、配额感知、成本优先、会话亲和或规则路由，统一携带尝试次数、重试条件和高级配置，不再区分固定与自定义模式。
-- **Downstream**：客户端使用的公开 `model`；每个下游只引用一个 Policy，客户端协议端点只沿该策略解析候选。
-- Policy ↔ Upstream 绑定独立保存 `enabled` 和 `position`，为 N:N；Downstream → Policy 为 N:1。解除策略成员绑定不会删除 Upstream。
-- **Runtime**：按 Upstream 记录冷却、连续失败、请求次数、输入/输出/缓存 tokens 和更新时间；共享上游在所有策略中共享同一份健康与用量，轮询游标独立持久化到 PostgreSQL。
+- **Policy**：可复用策略分组，保存名称、备注、调度模式和启停；通过有序绑定引用任意多个 Upstream。`mode` 直接选择故障转移、粘性故障转移、轮询、随机、加权随机/轮询、最少在途、性能自适应、配额感知、成本优先、会话亲和或规则路由，统一携带尝试次数、重试条件、切换退避（`retry_backoff_ms`）和高级子配置。保存与更新自动生成历史版本（`policy_revisions`），支持版本回滚、导出与跨环境导入（导入按上游名称匹配，绝不含 API Key）。
+- **Downstream**：客户端使用的公开 `model`；每个下游只引用一个 Policy，可配置主动限速 `rpm` 与单实例并发上限 `max_concurrency`（0 表示不限），客户端协议端点只沿该策略解析候选。
+- Policy ↔ Upstream 绑定独立保存 `enabled`、`weight` 和 `position`，为 N:N；创建/导入成员省略 `enabled` 时默认 `true`；Downstream → Policy 为 N:1。解除策略成员绑定不会删除 Upstream。启用中的 Downstream 不允许绑定已停用策略（409 `conflict`）；仍被启用 Downstream 引用的策略拒绝停用或删除（409 `conflict`，`error.details.downstreams` 返回引用清单）。
+- **Runtime**：按 Upstream 记录冷却、连续失败、成功率 EWMA（`success_ewma`）、半开探针租约（`probe_until`）、TTFT/吞吐 EWMA、请求次数、输入/输出/缓存 tokens；共享上游在所有策略与实例间共享同一份 PG 健康与用量，轮询游标持久化到 PostgreSQL。
 
-PostgreSQL 保存全部实体、策略配置、绑定、运行态和轮询游标，并以 `system_settings`、`request_logs`、`request_attempts`、`chat_sessions`、`chat_messages` 保存系统设置、请求与尝试日志及控制台对话；不使用 SQLite 作为运行降级。Redis 只缓存单策略路由快照；未配置、超时或宕机时自动回退 PostgreSQL。运行态与游标始终直读直写 PostgreSQL。
+PostgreSQL 保存全部实体、策略配置、绑定、运行态、轮询游标与策略版本历史；Redis 用于路由快照缓存（`msr:v7:routes`）与跨实例下游 RPM 固定窗口计数，Redis 未配置或故障时自动回退 PostgreSQL 与进程内本地限速窗口。不使用 SQLite 作为运行降级。
+
+**PG 短时故障数据面降级**：PG 不可达（含 `docker pause` 丢包保连的网络黑洞）时数据面不返回 500，而是回退进程内最近一次路由快照、本地互斥游标分配、本地 pin 与本地健康/冷却 overlay（游标/pin/路由回源单次查询有界超时 1.2s，运行态读写与锁清理均有独立超时上限，连接 `ConnectTimeout` ≤2s）。任一 PG 操作超时或连接失败会触发实例共享的 **2s PG 熔断窗口**（不随并发失败顺延），熔断期内直接走本地状态；任一 PG 探测或读写成功（含 `Ping`）立即闭合熔断回到 PG 权威状态（轮询游标、pin、路由均以 PG 为准，本地游标不回写覆盖 PG），并补写积压请求日志。期间 `GET /livez` 保持 200，`GET /healthz` 返回 503 `database:false`。请求日志通过有界异步队列批量写 PG，队列满或写入失败计入 `log_writer.dropped` / `failed_batches`，不影响转发。系统设置在 PG 以 `clock_timestamp()` 时间戳单调同步，各实例默认每 3 秒自动拉取其他实例的修改，无需重启。
 
 ## 快速开始
 
@@ -32,21 +34,21 @@ docker volume create model-surge-relay-redis-data
 docker compose up -d --build
 ```
 
-Compose 提供 PostgreSQL 16、Redis 7 和后端。管理面绑定 `127.0.0.1:12346`，公共协议面绑定 `127.0.0.1:12347`，两个监听仅挂载各自接口和 `GET /healthz`。开发环境的 PG/Redis 分别映射到本机 `5433/6380`，生产部署不应公开这些端口。
+Compose 提供 PostgreSQL 16、Redis 7 和后端。管理面绑定 `127.0.0.1:12346`（`/admin/*`、`/healthz`、`/livez` 与免鉴权 `/metrics`），公共协议面绑定 `127.0.0.1:12347`（`/v1/*`、`/healthz`、`/livez`）。开发环境的 PG/Redis 分别映射到本机 `5433/6380`，生产部署不应公开这些端口；`/metrics` 只在管理监听口挂载，不对公共协议面开放。
 
 存储与 Upstream 一致使用四个外部命名卷：`pgsql-config` 保存 PG 主配置，`pgsql-data` 保存数据目录，`redis-config` 保存 redis.conf，`redis-data` 保存 Redis 数据。配置卷只在缺失时初始化，重建不覆盖管理员修改；四个卷在 `docker compose down` 后仍保留。容器固定命名为 `model-surge-relay-postgres/redis/backend`，不使用 Compose 默认数字后缀。
 
 启动 `frontend/` 下的 Flutter Windows 管理端，首次连接时填写 `http://127.0.0.1:12346` 和 `MSR_ADMIN_KEY`，然后依次：
 
 1. 在「上游」创建独立上游。
-2. 在「分组」创建策略分组，勾选、排序上游并直接选择调度模式及其配置。
-3. 在「下游」创建公开模型并选择唯一策略。
+2. 在「分组」创建策略分组，勾选、排序上游并直接选择调度模式及其配置；编辑页可直接对未保存草稿做 dry-run 试算、改前/改后并排对比、查看版本历史与回滚、导入导出。
+3. 在「下游」创建公开模型，选择唯一策略并可配置 RPM/并发上限。
 
 从旧 SQLite 版本升级时，先按 [迁移指南](docs/migration.md) 离线搬迁。已有旧版 PostgreSQL 数据启动时会执行策略化预检：每个下游必须恰好绑定一个 Group，才能保留 ID 与成员顺序迁移为单 Policy 路由；零分组或多分组会列出名称并拒绝迁移，不会默认选择首组。原禁用下游绑定迁移后仍保持禁用，启动前仍应先备份 PG。
 
 ## 调用模型
 
-Downstream 的名称就是公开 `model`。Relay 只把请求交给相同协议的 Upstream，不做跨协议转换。
+Downstream 的名称就是公开 `model`。Relay 只把请求交给相同协议的 Upstream，不做跨协议转换，也不跨模型或跨 Policy fallback。
 
 | 客户端协议 | Relay 端点 | Upstream `protocol` |
 | --- | --- | --- |
@@ -63,26 +65,33 @@ curl http://127.0.0.1:12347/v1/chat/completions \
   -d '{"model":"my-downstream","messages":[{"role":"user","content":"hello"}],"stream":false}'
 ```
 
-路由先过滤策略、成员和 Upstream 的启停、协议与冷却状态，再按策略生成候选。`failover` 按成员 `position` 依次执行；`round_robin` 使用 PostgreSQL 持久化游标轮换起点；所有模式的 `config` 都可统一设置尝试上限和传输、401、403、408、429、5xx 切换条件。`max_attempts=0` 表示全部有效候选。同一 Upstream 在一次请求中至多尝试一次，单请求重试不会重复推进轮询游标。
+路由先过滤策略、成员和 Upstream 的启停、协议、冷却/半开探针占用与能力，再按策略生成候选。`failover` 按成员 `position` 依次执行；`round_robin` 使用 PostgreSQL 持久化游标轮换起点（PG 故障期用本地互斥游标）。所有模式的 `config` 都可统一设置尝试上限 `max_attempts`（0–32，0 表示全部有效候选）、重试条件 `retry_on`（`transport/status_401/status_403/status_408/status_429/status_5xx`）和切换退避 `retry_backoff_ms`（0–10000，0 为立即切换；非 0 时第 n 次切换前退避 `min(retry_backoff_ms*n, 5000ms)` 并响应客户端取消）。同一 Upstream 在一次请求中至多尝试一次，单请求重试只预留一次轮询游标。
 
-`mode` 可直接选择 `sticky_failover`、`random`、`weighted_random`、`weighted_round_robin`、`least_inflight`、`adaptive`、`quota_aware`、`cost_first`、`session_affinity` 和 `rule_based`，不再经过 `custom.order`。粘性故障转移按 `policy_id + protocol` 持久化最近完整成功的上游，后续请求优先使用它，失败时才切换并在新上游成功后换钉，原上游恢复不会自动回切。加权使用 Policy 成员 `weight`；Upstream `routing` 保存管理员声明的价格、配额、地域、合规、能力和标签。性能策略使用真实 TTFT/吞吐 EWMA 并周期探索，配额使用本网关分钟/UTC日窗口，成本使用整数 micros 估算；缓存读取 Token 按 `default_cache_read_tokens` 估算，从普通输入量中扣除后使用缓存价，避免重复计费。会话亲和使用一致性哈希，缺失会话键才走回退；规则路由按首条结构化规则匹配请求并过滤元数据，不执行 AI 质量判断。后备链需要的权重、自适应、成本和会话参数与主模式一样可配置，规则未命中也可使用会话亲和，再进入其后备模式。least-inflight 是单进程在途视图，成本 token 是路由估计，不冒充远端账单或余额。
+`mode` 可直接选择 12 种内置算法（含 `sticky_failover`），不再经过 `custom.order`：
+- `sticky_failover` 按 `policy_id + protocol` 持久化最近完整成功的上游，失败切换并在新上游完整成功后换钉，原上游恢复不自动回切。
+- `adaptive` 综合 TTFT/吞吐 EWMA 与成功率 EWMA（按 `half_life_seconds` 默认 300s 做时间半衰期衰减）打分，冷启动采用限比例探索而非全员冷优先轮转，持续失败的冷上游不会反复抢占首选。
+- `quota_aware` 使用本网关 PG 分钟/UTC 日窗口并合并进程内预留 token 估算，超额硬排除。
+- `cost_first` 使用上游 `routing.pricing` 声明的整数 micros 估算成本：缓存读价 `cache_read_micros_per_million` 为 0 时回退普通输入价；未指定 `cost.currency` 时只与最高频参考币种比较（不跨币种混比），溢出候选排尾而不让整个选择报 503。成本、配额均为本网关观测/声明值，不冒充厂商账单或余额。
+- `session_affinity` 使用一致性哈希，未找到会话键时进入 `affinity.fallback` 后备排序（客户端不传会话头/字段时会走后备）。
+- `rule_based` 支持首条命中规则过滤成员元数据，`timezone`（默认 `Local`）下 `hour`/`weekday`/`time` 时段条件、`percent`（0 或 100 为全量，1–99 为确定性灰度桶）灰度分流、`continue_on_empty`（命中但滤空时继续下一条规则；仍未有非空候选则走 `fallback_order`）。未命中按 `unmatched`（`reject`/`all`）处理。规则与亲和配置的敏感 header、JSON Pointer、数值比较值类型、RE2 正则、时区、权重与回退白名单均由**后端在保存时强制校验**，非法返回 400 `invalid_request`。
 
-上游 `capabilities` 声明原生识图与推理能力（`unknown/supported/unsupported` 三态，未知不等于不支持），与 `efforts` 参数映射及 `effort_enabled`（仅控制外部原生推理字段转换）分开。混合 Policy 允许成员推理档和识图能力不同：带显式图片或显式档名的请求先在每次调度前过滤出满足该组合的候选，再在候选内运行 12 种策略；静态无候选在预留游标前返回 400 `capability_unsupported`（不推游标、不冷却、不计尝试），候选临时不可用才返回 503。普通上游 400/422 原样透传，不做跨组自动换模型；harness 决定是否换 Downstream、OCR 或降级。`/v1/models` 的 `capabilities` 按协议同时给出 `common` 保守交集和 `profiles` 真实能力元组，避免把不存在的组合伪装成支持。`off/none` 不等于 `low`，显式映射 `Name→Value` 不二次 `Coerce`；`reasoning_name`/`reasoning_level` 在两个开关状态下都生效且在 overrides 后强制删除，不泄漏上游。
+内联后备在同一候选集上选前排序，最深 2 跳（`rule_based → session_affinity → 9 种基础序`），不跨 Policy。`explain` 与 dry-run 只读计算，不改变候选顺序或覆盖后备原因；`fallback.reason` 用 `" -> "` 连接规范原因码（`rule_unmatched`、`rule_empty_candidates`、`session_key_not_found`），`effective_order` 返回实际完成排序的内层 mode。
 
-Relay 改写上游地址、认证头和真实 `model`，再按 defaults（递归补缺）→ 推理档映射 → overrides（递归强制压盖）→ strip（点路径最后删除）处理参数。推理档可声明客户端输入格式、上游输出格式、有序档位/预算映射和关思考策略。`stream=true` 时逐块转发原生 SSE。
+上游 `capabilities` 声明原生识图与推理能力（`unknown/supported/unsupported` 三态，未知不等于不支持），与 `efforts` 参数映射及 `effort_enabled`（仅控制外部原生推理字段转换）分开。能力预检基于应用完整参数管线 `defaults → effort → overrides → strip` 后的最终 body 评估推理档（overrides/strip 改写后会被正确复核），图像需求始终按原始请求判定。静态能力无候选在预留游标前返回 400 `capability_unsupported`（不推游标、不冷却、不计尝试、不记 `tried`）；存在合格候选但临时不可用或重试耗尽才返回 503 `no_available_upstream`。普通上游非重试 4xx 原样透传，不做跨组自动换模型；harness 决定是否换 Downstream、OCR 或降级。`/v1/models` 的 `capabilities` 按协议同时给出 `common` 保守交集和 `profiles` 真实能力元组。`off/none` 不等于 `low`，显式映射 `Name→Value` 不二次 `Coerce`；`reasoning_name`/`reasoning_level` 在开关两种状态下都生效且在 overrides 后强制删除，不泄漏上游。
 
-## 故障切换与缓存
+Relay 改写上游地址、认证头和真实 `model`，再按 defaults（递归补缺）→ 推理档映射 → overrides（递归强制压盖）→ strip（点路径最后删除）处理参数。`stream=true` 时逐块转发原生 SSE。
 
-- 传输错误、401、403、408、429 和 5xx：响应尚未提交时尝试下一 Upstream。
-- 其他 4xx：原样返回，不切换。
-- 响应字节一旦提交：不再切换。
-- 连续失败达到阈值进入冷却；可信 Retry-After 可立即设置冷却。
-- 成功请求清零失败并解除冷却；重置健康保留累计用量。
-- Dry-run 在 Downstream 上执行，返回唯一策略、实际顺序、尝试上限、轮询偏移、完整候选和排除原因，不访问上游、不写运行态且不推进游标。
+## 健康反馈、故障切换、限速与缓存
 
-Redis 路由快照包含上游 API Key，因此 Redis 与 PG 同属秘密存储边界：不得向公网开放、不得记录缓存 value。任何策略、成员、下游或 Upstream 配置在 PG 提交后统一失效 `msr:v5:routes`，后续读取回填，避免间接变更留下旧缓存；旧两级 N:N 快照不会被新版路由读取。
+- **重试与冷却解耦**：`retry_on` 只决定是否本次换上游重试；传输失败、429、5xx、流中断与流空闲超时无论是否勾选 `retry_on` 都计入上游健康（连续失败、`success_ewma` 与冷却判断）。HTTP 401/403 归为权限类冷却（达到 `max(threshold,2)` 次才冷却，时长 `min(cooldown_duration, 30s)` 且下限 5s）；非重试普通 4xx（如 400/404）只记用量窗口，不惩罚上游健康。上游建议退避时间按 `retry-after-ms` → `x-ms-retry-after-ms` → `Retry-After` 优先级解析（显式 `Retry-After` 不被窗口 reset 提示头放大；无显式头时才取 reset 提示中最早的未来时间），仅作冷却参考（24h 可信上限，对 401/403/408/429/5xx 无论是否勾选 `retry_on` 均生效），不影响切换前退避。
+- **响应提交与流中断**：响应字节一旦提交绝不切换上游。已提交的 SSE/响应流未收到协议完成标记即断开（`response_interrupted`）或超过 `stream_idle_timeout_seconds` 无新字节（`stream_idle_timeout`），均不计成功：日志 `status_class="upstream_error"`（即使 HTTP 状态已是 200）、`error_code` 记对应原因，`consecutive_failures + 1` 且 `success_ewma` 按失败样本更新，但不切换上游。客户端主动取消记 `canceled`（`status=0`、`error_code=client_canceled`），不冷却上游。
+- **冷却与半开单探针**：连续失败达到阈值或可信 `Retry-After` 进入冷却，冷却记录存于 PG `upstream_runtime` 按 `upstream_id` 跨策略共享（上游行本身绑定唯一 `protocol + native_model`）。冷却到期进入半开（`half_open=true`），单请求执行前通过 PG 原子 `probe_until` 租约（TTL 30s）抢占唯一探针名额，并发请求只放 1 个探针到该上游，其余避开它选择其他候选；探针成功立即关闭冷却清零失败，探针失败立即重新全量冷却（无视阈值）。PG 故障期改用进程内互斥租约兜底。
+- **下游主动限速**：Downstream `rpm`（0–1,000,000，跨实例共享 Redis 分钟桶；Redis 故障降级单实例本地窗口；**拒绝不占额**，超限拒绝本身不再推高 Redis 或本地窗口计数）与 `max_concurrency`（0–100,000，单实例在途门控，并发满拒绝同样不消耗 RPM）任一超限即返回 429 `rate_limit_exceeded` 及 `Retry-After`、`X-RateLimit-Limit`（仅 RPM>0 时）、`X-RateLimit-Remaining: 0` 响应头；限速发生在游标预留与候选选择之前，不推游标、不选上游、不请求上游，日志 `status_class="rejected"`、`attempts=0`。
+- **重试与 TTFB 统计口径**：`request_logs.attempts` 与 `request_attempts` 只包含真实发起的上游尝试（`attempts=0` 时 `attempts` 列表为 `[]`）。只有后面真正发起了下一次 attempt，前一行 `retried` 才为 `true`（到达 `max_attempts` 而未重试的末次失败 `retried=false` 且 `retry_reason="max_attempts"`，无剩余候选为 `"no_candidates"`）。顶层 `ttfb_ms`、`upstream_id`、`upstream_name` 取最终产生对外结果的尝试（如先 50ms 502 再 1.2s 200，顶层 TTFB 记约 1200ms 而非 50ms），未拿到首字节的尝试 `ttfb_ms` 为 `null`。
+- **Dry-run**：支持已保存下游 `POST /admin/downstreams/{id}/dry-run`、未保存草稿 `POST /admin/policies/dry-run` 与改前/改后对比 `POST /admin/policies/dry-run-compare`。返回候选 `rank`、可空 `score`、非空中文 `reason` 与 `explanation`、完整排除列表（含中文 `reason_label`）、`effective_sequence`、`fallback` 与实际 `effective_order`；绝不写 PG（不推游标、不改 pin/在途/探针租约），绝不访问任何上游 URL。
+- **缓存键与一致性**：Redis 路由快照包含上游 API Key，因此 Redis 与 PG 同属秘密存储边界，不得向公网开放或记录缓存 value。当前路由缓存键为 `msr:v7:routes`（含 Downstream `rpm`/`max_concurrency`）；任何策略、成员、下游或 Upstream 配置在 PG 提交后统一失效该键并立即生效后续读取，不依赖缓存 TTL。旧 `msr:v2`–`msr:v6` 路由快照一律不再读取。
 
-API Key 在创建、编辑和拷贝上游时均为必填项，必须手动输入且不能为空白；已有密钥不回显，编辑时需要重新输入。读取配置永不返回 API Key 明文。列表启停使用独立接口，不需要提交密钥。
+API Key 在创建、编辑和拷贝上游时均为必填项，必须手动输入且不能为空白；已有密钥不回显，编辑时需要重新输入。读取配置与策略导出均永不返回 API Key 明文。列表启停使用独立接口，不需要提交密钥。
 
 ## 配置项
 
@@ -91,29 +100,34 @@ API Key 在创建、编辑和拷贝上游时均为必填项，必须手动输入
 | `MSR_GATEWAY_KEY` | 首次启动 | — | 初始化客户端协议端点 Bearer 密钥；之后由「设置」中的数据库值决定 |
 | `MSR_ADMIN_KEY` | 是 | — | `/admin/*` Bearer 密钥，必须与网关密钥不同 |
 | `MSR_PG_DSN` | 是 | — | PostgreSQL 16 DSN，唯一权威存储 |
-| `MSR_REDIS_ADDR` | 否 | 空 | Redis 地址；空表示完全不使用缓存 |
+| `MSR_PG_MAX_CONNS` | 否 | `32` | PostgreSQL 连接池最大连接数（≥1） |
+| `MSR_PG_MIN_CONNS` | 否 | `4` | PostgreSQL 连接池最小空闲连接数（0 至 `MSR_PG_MAX_CONNS`） |
+| `MSR_REDIS_ADDR` | 否 | 空 | Redis 地址；空表示不使用 Redis 缓存与分布式 RPM |
 | `MSR_REDIS_PASSWORD` | 否 | 空 | Redis 密码 |
 | `MSR_REDIS_DB` | 否 | `0` | Redis 逻辑库 |
 | `MSR_CACHE_TTL` | 否 | `5m` | 配置缓存 TTL，必须为正 |
-| `MSR_ADMIN_LISTEN` | 否 | `:12346` | 管理面监听地址，仅挂载 `/admin/*` 和健康检查 |
-| `MSR_GATEWAY_LISTEN` | 否 | `:12347` | 公共协议面监听地址，仅挂载 `/v1/*` 和健康检查 |
+| `MSR_ADMIN_LISTEN` | 否 | `:12346` | 管理面监听地址，挂载 `/admin/*`、`/healthz`、`/livez`、`/metrics` |
+| `MSR_GATEWAY_LISTEN` | 否 | `:12347` | 公共协议面监听地址，挂载 `/v1/*`、`/healthz`、`/livez`（不挂 `/metrics`） |
 | `MSR_COOLDOWN_THRESHOLD` | 否 | `3` | 首次初始化冷却阈值；之后由「设置」中的数据库值决定 |
 | `MSR_COOLDOWN_DURATION` | 否 | `1m` | 首次初始化冷却时长；之后由「设置」中的数据库值决定 |
 | `MSR_RESPONSE_HEADER_TIMEOUT` | 否 | `60s` | 首次初始化上游响应头超时；之后由「设置」中的数据库值决定 |
 
-## 健康检查与日志
+## 健康检查、指标与日志
 
-`GET /healthz` 免鉴权。PG 不可用返回 503；Redis 未配置或不可用只显示 `cache=false`，仍返回 200。
+- `GET /livez`（两个监听口，免鉴权）：纯进程存活探针，不访问 PG/Redis，始终快速返回 `200 {"status":"ok","process":true}`，适合作为容器 `liveness`。
+- `GET /healthz`（两个监听口，免鉴权）：就绪探针，PG Ping 有界超时 1.5s。PG 不可用返回 503（`database:false`），Redis 未配置或不可用只显示 `cache=false`，不影响 `ready`：
 
-```json
-{"ready":true,"process":true,"database":true,"cache":true,"configuration":true,"status":"ok"}
-```
+  ```json
+  {"ready":true,"process":true,"database":true,"cache":true,"configuration":true,"status":"ok"}
+  ```
 
-服务日志不记录请求 body、API Key、Authorization 或缓存值，仅记录 request_id、公开 Downstream 名、协议、Upstream ID、尝试次数、状态和耗时。请求日志异步批量写入 PostgreSQL，记录路由候选、评分、排除原因和每次尝试；默认保留 7 天。请求/响应内容采集默认关闭，开启后也只保存脱敏、限长摘要。
+- `GET /metrics`（仅管理监听口，免鉴权）：Prometheus 文本格式，暴露进程存活、PG 可达性、策略近 15 分钟窗口请求数/成功率/重试率（`attempts > 1`）/换钉次数/TTFT P50/P95/估算成本、上游尝试成功率/冷却触发次数/换入次数/估算成本、当前分钟与日窗口配额利用率，以及异步日志队列 `msr_reqlog_queue_depth`、`msr_reqlog_dropped_total`、`msr_reqlog_failed_batches_total`。成本按声明 micros 价估算（缓存读价为 0 回退输入价），按 `currency` 标签区分不混币；PG 故障时 `/metrics` 仍返回 200 且 `msr_postgres_up 0`。
+
+服务日志不记录请求 body、API Key、Authorization 或缓存值，仅记录 request_id、公开 Downstream 名、协议、Upstream ID、尝试次数、状态和耗时。请求日志异步批量写入 PostgreSQL，记录路由候选、评分、排除原因和每次真实尝试（含上游名称与 `retry_reason`）；默认保留 7 天。请求/响应内容采集默认关闭，开启后也只保存脱敏、限长摘要。`status_class` 五值口径：`success`（完整成功）、`client_error`（非 401/403 的 4xx）、`upstream_error`（429/5xx/503 `no_available_upstream` 以及 `response_interrupted`/`stream_idle_timeout`，含 HTTP 200 的断流）、`rejected`（401/403 与下游自身限速 429 `rate_limit_exceeded`）、`canceled`（`status=0` 客户端取消）。
 
 ## 管理 UI
 
-`frontend/` 是独立 Flutter Windows 应用，管理区依次为「上游」「分组」「下游」，系统区依次为「对话」「用量」「日志」「设置」。上游编辑分“原生能力声明”和“推理参数转换”，分组编辑非阻塞显示混合能力提示；对话支持自动或显式推理档、显式组合冲突提示，以及回形针/Ctrl+V 图片、预览、历史图片持久化回看，并始终走与公共请求相同的能力过滤与真实网关调度。用量汇总请求、tokens、趋势及上游健康；日志记录每个请求的完整路由判定过程；设置可即时修改网关密钥、冷却、超时和日志选项。界面高保真沿用 ModelSurge Upstream 配置中心的翡翠绿主题、分组侧栏、摘要搜索带、HoverCard 卡片与内联分区表单。策略编辑支持上游复选、排序、成员启停和条件式自定义参数；下游提供单策略选择与无副作用 dry-run。
+`frontend/` 是独立 Flutter Windows 应用，管理区依次为「上游」「分组」「下游」，系统区依次为「对话」「用量」「日志」「设置」。上游编辑分“原生能力声明”和“推理参数转换”，分组编辑非阻塞显示混合能力提示；对话支持自动或显式推理档、显式组合冲突提示，以及回形针/Ctrl+V 图片、预览、历史图片持久化回看，并始终走与公共请求相同的能力过滤与真实网关调度。用量页提供汇总、趋势、按上游/分组/下游分布及「分组效果横比」表（重试率、换钉率、TTFT P50/P95、估算成本、缓存命中率）。日志列表与详情按 `status_class` 着色（200 但 `upstream_error` 标红/橙），尝试行显示上游名称与中文原因码。分组页支持草稿 dry-run、改前/改后并排对比、版本历史与一键回滚、导出/导入、成员 `enabled` 缺省启用与停用引用冲突提示；下游页支持单策略选择、RPM/并发上限与 dry-run；设置页提供流空闲超时、日志写入队列统计与丢弃告警。界面沿用与 Relay LOGO 一致的**蓝紫品牌主题**、分组侧栏、摘要搜索带、紧凑双行 HoverCard 卡片与内联分区表单。
 
 ```bash
 cd frontend
@@ -122,11 +136,13 @@ flutter run -d windows
 
 ## 测试
 
+普通本地测试（未设置 `TEST_PG_DSN`/`TEST_REDIS_ADDR` 时真实 PG/Redis 集成用例会按 `testenv` 约定 `t.Skip`，因此本地全绿不等于集成测试跑过）：
+
 ```bash
 cd backend
 TEST_PG_DSN='postgres://msr:msr@127.0.0.1:5433/msr?sslmode=disable' \
 TEST_REDIS_ADDR='127.0.0.1:6380' \
-go test -count=1 -p 1 -timeout=120s ./...
+go test -count=1 -p 1 -timeout=30m ./...
 
 go vet ./...
 
@@ -136,4 +152,18 @@ flutter test
 flutter build windows
 ```
 
-完整接口见 [API 参考](docs/api.md)，旧版升级见 [SQLite 迁移指南](docs/migration.md)。
+**固化全量验收（真 PostgreSQL 16 + Redis 7 容器，`-race`，0 SKIP 硬门禁）**：本机无 gcc 也可直接运行，脚本复用本地 `golang:1.25` 镜像（自带 gcc）挂载仓库只读目录，在隔离 Docker 网络 `msr-hardening-net` 上使用专用测试容器 `msr-hardening-pg`/`msr-hardening-redis`（拒绝操作名称含 `model-surge-relay` 的生产容器）：
+
+```bash
+# 真 PG16/Redis7 下 go test -race -count=1 -p 1 -v ./...，并以 exit code 校验
+# 0 DATA RACE、0 FAIL、0 SKIP、包全 ok；--bench 追加 PG 热行/States 基准测试
+scripts/verify-race.sh --ensure-infra --bench
+
+# 真实编译产物 PG 黑洞（docker pause 专用 msr-failover-pg）故障冒烟：
+# /livez 200、/healthz 503 database:false 有界响应、数据面持续 200、恢复后日志补写与 msr_postgres_up 1
+scripts/smoke-pg-outage.sh
+```
+
+脚本强制 `-p 1` 串行执行包测试的原因：`testenv` 按测试二进制文件名哈希选择 Redis DB（`hash % 16`）并在建环境时清空该 DB 的 `msr:*` 测试键，不同包若哈希碰撞到同一 DB 并行执行会互相删键。多实例场景另有 `backend/settings/sync_integration_test.go`（跨实例设置 3 秒内同步）与 `e2e`/`gateway` 多实例并发粘性换钉测试覆盖。
+
+完整接口见 [API 参考](docs/api.md)，旧版升级见 [迁移指南](docs/migration.md)，竞品逻辑优点与演进路线见 [竞品演进路线](docs/competitive-roadmap.md)。

@@ -49,8 +49,9 @@ func TestExplainOrderingInvariantAllModes1000Iterations(t *testing.T) {
 					plain.SessionKeyFound != explained.SessionKeyFound {
 					t.Fatalf("iteration %d changed selection behavior: plain=%+v explained=%+v", iteration, plain, explained)
 				}
-				if plain.Scores != nil || plain.Fallback != nil {
-					t.Fatalf("iteration %d allocated explanations with Explain=false", iteration)
+				if plain.Scores != nil || plain.Fallback == nil ||
+					!reflect.DeepEqual(plain.Fallback, explained.Fallback) {
+					t.Fatalf("iteration %d changed fallback or allocated scores with Explain=false: plain=%+v explained=%+v", iteration, plain.Fallback, explained.Fallback)
 				}
 				if explained.Scores == nil || explained.Fallback == nil {
 					t.Fatalf("iteration %d omitted explanation collections", iteration)

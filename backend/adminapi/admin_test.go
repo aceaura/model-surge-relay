@@ -65,7 +65,7 @@ type dryResponse struct {
 func newTestStore(t *testing.T) *store.Store {
 	t.Helper()
 	st := testenv.Open(t)
-	if _, err := st.Pool().Exec(context.Background(), `TRUNCATE upstream_runtime, policy_cursors, policy_upstreams, downstreams, upstreams, policies CASCADE`); err != nil {
+	if _, err := st.Pool().Exec(context.Background(), `TRUNCATE policy_revisions, upstream_runtime, policy_cursors, policy_upstreams, downstreams, upstreams, policies CASCADE`); err != nil {
 		t.Fatalf("truncate policy test tables: %v", err)
 	}
 	return st

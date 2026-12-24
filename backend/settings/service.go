@@ -3,8 +3,10 @@ package settings
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -73,4 +75,45 @@ func (s *Service) Apply(ctx context.Context, in Input) (Settings, error) {
 	next.UpdatedAt = updatedAt.UTC()
 	s.current.Store(&next)
 	return next, nil
+}
+
+// SyncOnce reloads the database row and publishes it when its timestamp changed
+// since this instance's last known snapshot.
+func (s *Service) SyncOnce(ctx context.Context) error {
+	next, err := s.repo.Get(ctx)
+	if err != nil {
+		return err
+	}
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	current := s.Current()
+	// Every UpdatedAt originates from PostgreSQL clock_timestamp(); comparing
+	// inside applyMu prevents a pre-Apply Get from overwriting a newer local write.
+	if next.UpdatedAt.After(current.UpdatedAt) {
+		s.current.Store(&next)
+	}
+	return nil
+}
+
+// StartSync polls PostgreSQL on interval (default 3s when <= 0) until ctx ends.
+// Transient database errors keep the last known in-memory snapshot.
+func (s *Service) StartSync(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 3 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pollCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			err := s.SyncOnce(pollCtx)
+			cancel()
+			if err != nil {
+				slog.Debug("settings sync deferred", "error", err)
+			}
+		}
+	}
 }

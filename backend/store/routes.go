@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,7 +17,7 @@ import (
 // RoutesCacheKey is deliberately disjoint from every legacy route snapshot.
 // Store never reads old versioned keys, so previous JSON cannot be decoded as
 // the current route snapshot contract (including upstream capabilities).
-const RoutesCacheKey = "msr:v6:routes"
+const RoutesCacheKey = "msr:v7:routes"
 
 // routeCacheLockKey coordinates every v6 cache SET and DEL across processes.
 const routeCacheLockKey int64 = 0x4d53525f56365254
@@ -110,8 +111,11 @@ func (s *Store) routeCacheLock(ctx context.Context, callback func(pgx.Tx) error)
 		return fmt.Errorf("acquire route cache lock: %w", err)
 	}
 	defer func() {
+		// Never block indefinitely on cleanup in a PG packet-blackhole outage.
+		uctx, ucancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer ucancel()
 		var unlocked bool
-		unlockErr := conn.QueryRow(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, routeCacheLockKey).Scan(&unlocked)
+		unlockErr := conn.QueryRow(uctx, `SELECT pg_advisory_unlock($1)`, routeCacheLockKey).Scan(&unlocked)
 		if unlockErr == nil && !unlocked {
 			unlockErr = errors.New("route cache advisory lock was not held")
 		}
@@ -124,7 +128,11 @@ func (s *Store) routeCacheLock(ctx context.Context, callback func(pgx.Tx) error)
 	if err != nil {
 		return fmt.Errorf("begin route cache transaction: %w", err)
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer func() {
+		rctx, rcancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer rcancel()
+		_ = tx.Rollback(rctx)
+	}()
 	if err := callback(tx); err != nil {
 		return err
 	}
@@ -147,7 +155,7 @@ func (s *Store) cachedRoutes(ctx context.Context) ([]routeDownstream, error) {
 }
 
 func (s *Store) loadRoutes(ctx context.Context, tx pgx.Tx) ([]routeDownstream, error) {
-	downstreamRows, err := tx.Query(ctx, `SELECT id, name, note, enabled, policy_id, created_at, updated_at
+	downstreamRows, err := tx.Query(ctx, `SELECT `+downstreamColumns+`
 		FROM downstreams ORDER BY lower(name), id`)
 	if err != nil {
 		return nil, err
@@ -235,15 +243,50 @@ func (s *Store) loadRoutes(ctx context.Context, tx pgx.Tx) ([]routeDownstream, e
 	return routes, nil
 }
 
+// readRoutes serves authoritative cached/PostgreSQL routes while PostgreSQL is
+// healthy and falls back to the last successful in-memory snapshot only when the
+// authoritative read fails. localRoutes survives invalidateRoutes.
+func (s *Store) readRoutes(ctx context.Context) ([]domain.Route, error) {
+	if s.PGCircuitOpen() {
+		s.fallbackMu.Lock()
+		if s.localRoutes != nil {
+			out := cloneDomainRoutes(s.localRoutes)
+			s.fallbackMu.Unlock()
+			return out, nil
+		}
+		s.fallbackMu.Unlock()
+	}
+	qctx, cancel := context.WithTimeout(ctx, pgDataQueryTimeout)
+	routes, err := s.cachedRoutes(qctx)
+	cancel()
+	if err != nil {
+		s.NotePGFailure(err)
+		s.fallbackMu.Lock()
+		defer s.fallbackMu.Unlock()
+		if s.localRoutes != nil {
+			return cloneDomainRoutes(s.localRoutes), nil
+		}
+		return nil, err
+	}
+	out := make([]domain.Route, 0, len(routes))
+	for _, route := range routes {
+		out = append(out, publicRoute(route))
+	}
+	s.fallbackMu.Lock()
+	s.localRoutes = cloneDomainRoutes(out)
+	s.fallbackMu.Unlock()
+	return out, nil
+}
+
 // Route resolves one public downstream model only through its unique Policy.
 func (s *Store) Route(ctx context.Context, downstreamName string) (domain.Route, error) {
-	routes, err := s.cachedRoutes(ctx)
+	routes, err := s.readRoutes(ctx)
 	if err != nil {
 		return domain.Route{}, err
 	}
 	for _, route := range routes {
 		if route.Downstream.Name == downstreamName {
-			return publicRoute(route), nil
+			return route, nil
 		}
 	}
 	return domain.Route{}, apperr.New(apperr.NotFound, "downstream model not found")
@@ -251,26 +294,18 @@ func (s *Store) Route(ctx context.Context, downstreamName string) (domain.Route,
 
 // Routes returns all snapshots for model discovery and administration dry-runs.
 func (s *Store) Routes(ctx context.Context) ([]domain.Route, error) {
-	routes, err := s.cachedRoutes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]domain.Route, 0, len(routes))
-	for _, route := range routes {
-		out = append(out, publicRoute(route))
-	}
-	return out, nil
+	return s.readRoutes(ctx)
 }
 
 // RouteByID resolves an administrative dry-run without trusting a public name.
 func (s *Store) RouteByID(ctx context.Context, downstreamID string) (domain.Route, error) {
-	routes, err := s.cachedRoutes(ctx)
+	routes, err := s.readRoutes(ctx)
 	if err != nil {
 		return domain.Route{}, err
 	}
 	for _, route := range routes {
 		if route.Downstream.ID == downstreamID {
-			return publicRoute(route), nil
+			return route, nil
 		}
 	}
 	return domain.Route{}, apperr.New(apperr.NotFound, "downstream not found")
@@ -291,4 +326,89 @@ func publicRoute(route routeDownstream) domain.Route {
 func clonePolicy(policy domain.Policy) domain.Policy {
 	policy.Config = domain.CloneStrategyConfig(policy.Config)
 	return policy
+}
+
+// cloneDomainRoutes deep-copies routes without JSON round-tripping so json.Number
+// values and nil/empty slice distinctions are preserved exactly.
+func cloneDomainRoutes(routes []domain.Route) []domain.Route {
+	if routes == nil {
+		return nil
+	}
+	out := make([]domain.Route, len(routes))
+	for index, route := range routes {
+		out[index] = cloneDomainRoute(route)
+	}
+	return out
+}
+
+func cloneDomainRoute(route domain.Route) domain.Route {
+	cloned := route
+	cloned.Policy.Policy = clonePolicy(route.Policy.Policy)
+	edges := make([]domain.RouteUpstream, len(route.Policy.Upstreams))
+	for index, edge := range route.Policy.Upstreams {
+		clonedEdge := edge
+		upstream := edge.Upstream
+		upstream.Routing.Compliance = slices.Clone(upstream.Routing.Compliance)
+		upstream.Routing.Capabilities = slices.Clone(upstream.Routing.Capabilities)
+		upstream.Routing.Tags = cloneStringMapExact(upstream.Routing.Tags)
+		upstream.Headers = cloneStringMapExact(upstream.Headers)
+		upstream.Defaults = cloneAnyMapExact(upstream.Defaults)
+		upstream.Overrides = cloneAnyMapExact(upstream.Overrides)
+		upstream.Efforts = slices.Clone(upstream.Efforts)
+		upstream.EffortBudgets = cloneIntMapExact(upstream.EffortBudgets)
+		upstream.Capabilities = domain.CloneCapabilities(upstream.Capabilities)
+		upstream.Strip = slices.Clone(upstream.Strip)
+		clonedEdge.Upstream = upstream
+		edges[index] = clonedEdge
+	}
+	cloned.Policy.Upstreams = edges
+	return cloned
+}
+
+func cloneStringMapExact(values map[string]string) map[string]string {
+	if values == nil {
+		return nil
+	}
+	out := make(map[string]string, len(values))
+	for key, value := range values {
+		out[key] = value
+	}
+	return out
+}
+
+func cloneIntMapExact(values map[string]int) map[string]int {
+	if values == nil {
+		return nil
+	}
+	out := make(map[string]int, len(values))
+	for key, value := range values {
+		out[key] = value
+	}
+	return out
+}
+
+func cloneAnyMapExact(values map[string]any) map[string]any {
+	if values == nil {
+		return nil
+	}
+	out := make(map[string]any, len(values))
+	for key, value := range values {
+		out[key] = cloneAnyExact(value)
+	}
+	return out
+}
+
+func cloneAnyExact(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return cloneAnyMapExact(typed)
+	case []any:
+		out := make([]any, len(typed))
+		for index, item := range typed {
+			out[index] = cloneAnyExact(item)
+		}
+		return out
+	default:
+		return value
+	}
 }

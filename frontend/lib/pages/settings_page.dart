@@ -47,10 +47,12 @@ class _SettingsPageState extends State<SettingsPage> {
   final _cooldownThreshold = TextEditingController();
   final _cooldownDuration = TextEditingController();
   final _responseHeaderTimeout = TextEditingController();
+  final _streamIdleTimeout = TextEditingController();
   final _logRetentionDays = TextEditingController();
   final _clientUrl = TextEditingController();
 
   AppSettings? _settings;
+  LogWriterStats _logWriterStats = const LogWriterStats();
   List<EnvEntry> _env = const [];
   SettingsDerived? _derived;
   bool _captureBodies = false;
@@ -70,6 +72,9 @@ class _SettingsPageState extends State<SettingsPage> {
     );
     _responseHeaderTimeout.addListener(
       () => _fieldChanged('response_header_timeout_seconds'),
+    );
+    _streamIdleTimeout.addListener(
+      () => _fieldChanged('stream_idle_timeout_seconds'),
     );
     _logRetentionDays.addListener(() => _fieldChanged('log_retention_days'));
     widget.draftRegistry?.register('settings', _confirmLeave);
@@ -92,6 +97,7 @@ class _SettingsPageState extends State<SettingsPage> {
         setState(() {
           _settings = null;
           _derived = null;
+          _logWriterStats = const LogWriterStats();
           _env = const [];
           _loadError = null;
         });
@@ -108,6 +114,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _cooldownThreshold.dispose();
     _cooldownDuration.dispose();
     _responseHeaderTimeout.dispose();
+    _streamIdleTimeout.dispose();
     _logRetentionDays.dispose();
     _clientUrl.dispose();
     super.dispose();
@@ -129,6 +136,7 @@ class _SettingsPageState extends State<SettingsPage> {
       setState(() {
         _env = response.env;
         _derived = response.derived;
+        _logWriterStats = response.logWriter;
         _clientUrl.text = _gatewayUrl;
         _adoptSettings(response.settings);
       });
@@ -146,6 +154,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _cooldownThreshold.text = '${settings.cooldownThreshold}';
     _cooldownDuration.text = '${settings.cooldownDurationSeconds}';
     _responseHeaderTimeout.text = '${settings.responseHeaderTimeoutSeconds}';
+    _streamIdleTimeout.text = '${settings.streamIdleTimeoutSeconds}';
     _logRetentionDays.text = '${settings.logRetentionDays}';
     _captureBodies = settings.captureBodies;
     _serverErrors.clear();
@@ -159,6 +168,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _cooldownDuration.text != '${settings.cooldownDurationSeconds}' ||
         _responseHeaderTimeout.text !=
             '${settings.responseHeaderTimeoutSeconds}' ||
+        _streamIdleTimeout.text != '${settings.streamIdleTimeoutSeconds}' ||
         _logRetentionDays.text != '${settings.logRetentionDays}' ||
         _captureBodies != settings.captureBodies;
   }
@@ -193,6 +203,13 @@ class _SettingsPageState extends State<SettingsPage> {
       _responseHeaderTimeout.text,
       1,
       600,
+    );
+    _validateInteger(
+      errors,
+      'stream_idle_timeout_seconds',
+      _streamIdleTimeout.text,
+      5,
+      3600,
     );
     _validateInteger(
       errors,
@@ -240,6 +257,7 @@ class _SettingsPageState extends State<SettingsPage> {
           cooldownThreshold: int.parse(_cooldownThreshold.text),
           cooldownDurationSeconds: int.parse(_cooldownDuration.text),
           responseHeaderTimeoutSeconds: int.parse(_responseHeaderTimeout.text),
+          streamIdleTimeoutSeconds: int.parse(_streamIdleTimeout.text),
           logRetentionDays: int.parse(_logRetentionDays.text),
           captureBodies: _captureBodies,
         ),
@@ -382,7 +400,7 @@ class _SettingsPageState extends State<SettingsPage> {
             key: const Key('settings-section-health'),
             icon: Icons.monitor_heart_outlined,
             title: '健康与超时',
-            subtitle: '失败冷却阈值、冷却时长与响应头超时',
+            subtitle: '失败冷却阈值、冷却时长、响应头与流空闲超时',
             child: _healthSection(),
           ),
           const SizedBox(height: 14),
@@ -393,6 +411,8 @@ class _SettingsPageState extends State<SettingsPage> {
             subtitle: '请求内容采集与保留策略',
             child: _logsSection(),
           ),
+          const SizedBox(height: 14),
+          _logWriterCard(),
           const SizedBox(height: 14),
           CollapsibleSection(
             key: const Key('settings-section-connection'),
@@ -532,6 +552,13 @@ class _SettingsPageState extends State<SettingsPage> {
             helper: '范围 1–600 秒',
             field: 'response_header_timeout_seconds',
           ),
+          _numberField(
+            key: const Key('settings-stream-idle-timeout-field'),
+            controller: _streamIdleTimeout,
+            label: '流空闲超时（秒）',
+            helper: 'SSE 流式响应超过该时长无数据判定为流空闲超时；范围 5–3600，默认 120',
+            field: 'stream_idle_timeout_seconds',
+          ),
         ];
         if (!wide) {
           return Column(
@@ -549,7 +576,12 @@ class _SettingsPageState extends State<SettingsPage> {
           runSpacing: 16,
           children: [
             for (final field in fields)
-              SizedBox(width: (constraints.maxWidth - 32) / 3, child: field),
+              SizedBox(
+                width: fields.length >= 4
+                    ? (constraints.maxWidth - 16) / 2
+                    : (constraints.maxWidth - 32) / 3,
+                child: field,
+              ),
           ],
         );
       },
@@ -571,7 +603,161 @@ class _SettingsPageState extends State<SettingsPage> {
       decoration: InputDecoration(
         labelText: label,
         helperText: helper,
+        helperMaxLines: 2,
         errorText: _errorFor(field),
+      ),
+    );
+  }
+
+  Widget _logWriterCard() {
+    final t = context.tokens;
+    final stats = _logWriterStats;
+    final metrics = <(String, String, Color)>[
+      ('当前排队', '${stats.queued}', t.ink),
+      ('累计写入', '${stats.written}', t.ink),
+      ('已丢弃', '${stats.dropped}', stats.dropped > 0 ? t.warnInk : t.ink),
+      (
+        '失败批次',
+        '${stats.failedBatches}',
+        stats.failedBatches > 0 ? t.danger : t.ink,
+      ),
+    ];
+    return Card(
+      key: const Key('settings-log-writer-card'),
+      margin: EdgeInsets.zero,
+      elevation: 0,
+      color: t.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppConst.radiusCard),
+        side: BorderSide(color: t.border),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.sync_alt_outlined, size: 18, color: t.primaryInk),
+                const SizedBox(width: 8),
+                Text(
+                  '请求日志写入器',
+                  style: TextStyle(
+                    color: t.ink,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+            if (stats.dropped > 0) ...[
+              const SizedBox(height: 12),
+              Container(
+                key: const Key('settings-log-writer-dropped-warning'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: t.warnSoft,
+                  borderRadius: BorderRadius.circular(AppConst.radiusCtrl),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 18,
+                      color: t.warnInk,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '日志队列已满或写入阻塞，已丢弃 ${stats.dropped} 条请求日志',
+                        style: TextStyle(
+                          color: t.warnInk,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (stats.failedBatches > 0) ...[
+              const SizedBox(height: 8),
+              Container(
+                key: const Key('settings-log-writer-failed-warning'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: t.dangerSoft,
+                  borderRadius: BorderRadius.circular(AppConst.radiusCtrl),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.error_outline, size: 18, color: t.danger),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '有 ${stats.failedBatches} 个日志批次落库失败',
+                        style: TextStyle(
+                          color: t.danger,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final wide = constraints.maxWidth >= 560;
+                final width = wide
+                    ? (constraints.maxWidth - 36) / 4
+                    : (constraints.maxWidth - 12) / 2;
+                return Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    for (final (label, value, color) in metrics)
+                      SizedBox(
+                        width: width,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              label,
+                              style: TextStyle(color: t.dim, fontSize: 12),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              value,
+                              style: TextStyle(
+                                color: color,
+                                fontSize: 20,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 14),
+            Text(
+              '多实例部署时系统设置变更约 3 秒内自动同步到各实例；PG 连接池上下限由环境变量 MSR_PG_MAX_CONNS / MSR_PG_MIN_CONNS 控制。',
+              style: TextStyle(color: t.faint, fontSize: 11.5, height: 1.45),
+            ),
+          ],
+        ),
       ),
     );
   }

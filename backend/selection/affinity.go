@@ -30,6 +30,7 @@ func selectSessionAffinity(candidates []Candidate, request RequestFacts, config 
 			return affinityEmptyResult(), err
 		}
 		if !found {
+			fallbackOrder := normalized.Fallback
 			result, err := Select(normalized.Fallback, candidates, request, options, randomSeed, sequence)
 			if result.Candidates == nil {
 				result.Candidates = make([]Candidate, 0)
@@ -38,6 +39,9 @@ func selectSessionAffinity(candidates []Candidate, request RequestFacts, config 
 				result.Excluded = make([]Exclusion, 0)
 			}
 			result.SessionKeyFound = false
+			if err == nil {
+				result.Fallback = mergeFallback(&fallbackOrder, "session_key_not_found", result.Fallback)
+			}
 			return result, err
 		}
 	}
@@ -64,6 +68,7 @@ func selectSessionAffinity(candidates []Candidate, request RequestFacts, config 
 		Candidates:      ordered,
 		Excluded:        make([]Exclusion, 0),
 		SessionKeyFound: true,
+		Fallback:        &FallbackInfo{Used: false},
 	}, nil
 }
 
@@ -130,5 +135,5 @@ func affinityScalarKey(value any) (string, bool) {
 }
 
 func affinityEmptyResult() Result {
-	return Result{Candidates: make([]Candidate, 0), Excluded: make([]Exclusion, 0)}
+	return Result{Candidates: make([]Candidate, 0), Excluded: make([]Exclusion, 0), Fallback: &FallbackInfo{Used: false}}
 }

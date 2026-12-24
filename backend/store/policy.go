@@ -15,36 +15,86 @@ import (
 )
 
 const policyColumns = `id, name, note, enabled, mode, custom, created_at, updated_at`
+const downstreamColumns = "id, name, note, enabled, policy_id, rpm, max_concurrency, created_at, updated_at"
 
 // ActiveUpstream returns the persistent sticky-failover target for one policy
 // and protocol. An empty ID means that no successful response has pinned one.
 func (s *Store) ActiveUpstream(ctx context.Context, policyID string, protocol domain.Protocol) (string, error) {
-	var upstreamID string
-	err := s.pool.QueryRow(ctx, `SELECT upstream_id FROM policy_active_upstreams
-		WHERE policy_id = $1 AND protocol = $2`, policyID, protocol).Scan(&upstreamID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+	key := policyID + "|" + string(protocol)
+	if !s.PGCircuitOpen() {
+		qctx, cancel := context.WithTimeout(ctx, pgDataQueryTimeout)
+		var upstreamID string
+		err := s.pool.QueryRow(qctx, `SELECT upstream_id FROM policy_active_upstreams
+			WHERE policy_id = $1 AND protocol = $2`, policyID, protocol).Scan(&upstreamID)
+		cancel()
+		if err == nil {
+			s.NotePGSuccess()
+			s.fallbackMu.Lock()
+			if s.localPins == nil {
+				s.localPins = make(map[string]string)
+			}
+			s.localPins[key] = upstreamID
+			s.fallbackMu.Unlock()
+			return upstreamID, nil
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			s.NotePGSuccess()
+			s.fallbackMu.Lock()
+			if s.localPins == nil {
+				s.localPins = make(map[string]string)
+			}
+			s.localPins[key] = ""
+			s.fallbackMu.Unlock()
+			return "", nil
+		}
+		s.NotePGFailure(err)
 	}
-	return upstreamID, err
+
+	s.fallbackMu.Lock()
+	defer s.fallbackMu.Unlock()
+	if s.localPins == nil {
+		s.localPins = make(map[string]string)
+	}
+	return s.localPins[key], nil
 }
 
 // PinActiveUpstream unconditionally lets the latest completed successful writer
 // win. INSERT ... SELECT confirms that both FK targets still exist; a missing or
 // concurrently deleted target is never resurrected as an active-upstream row.
 func (s *Store) PinActiveUpstream(ctx context.Context, policyID string, protocol domain.Protocol, upstreamID string) error {
-	result, err := s.pool.Exec(ctx, `INSERT INTO policy_active_upstreams
-		(policy_id, protocol, upstream_id, updated_at)
-		SELECT p.id, $2, u.id, $4 FROM policies p, upstreams u
-		WHERE p.id = $1 AND u.id = $3
-		ON CONFLICT (policy_id, protocol) DO UPDATE SET
-		upstream_id = EXCLUDED.upstream_id, updated_at = EXCLUDED.updated_at`,
-		policyID, protocol, upstreamID, pgTime(time.Now()))
-	if err != nil {
-		return err
+	key := policyID + "|" + string(protocol)
+	if !s.PGCircuitOpen() {
+		qctx, cancel := context.WithTimeout(ctx, pgDataQueryTimeout)
+		result, err := s.pool.Exec(qctx, `INSERT INTO policy_active_upstreams
+			(policy_id, protocol, upstream_id, updated_at)
+			SELECT p.id, $2, u.id, $4 FROM policies p, upstreams u
+			WHERE p.id = $1 AND u.id = $3
+			ON CONFLICT (policy_id, protocol) DO UPDATE SET
+			upstream_id = EXCLUDED.upstream_id, updated_at = EXCLUDED.updated_at`,
+			policyID, protocol, upstreamID, pgTime(time.Now()))
+		cancel()
+		if err == nil {
+			s.NotePGSuccess()
+			if result.RowsAffected() == 0 {
+				return apperr.New(apperr.NotFound, "policy or upstream not found")
+			}
+			s.fallbackMu.Lock()
+			if s.localPins == nil {
+				s.localPins = make(map[string]string)
+			}
+			s.localPins[key] = upstreamID
+			s.fallbackMu.Unlock()
+			return nil
+		}
+		s.NotePGFailure(err)
 	}
-	if result.RowsAffected() == 0 {
-		return apperr.New(apperr.NotFound, "policy or upstream not found")
+
+	s.fallbackMu.Lock()
+	defer s.fallbackMu.Unlock()
+	if s.localPins == nil {
+		s.localPins = make(map[string]string)
 	}
+	s.localPins[key] = upstreamID
 	return nil
 }
 
@@ -54,15 +104,21 @@ type policyDB interface {
 }
 
 // PolicyReferenceError retains the complete conflict list for the admin API.
+// Kind is "disable" when refusing to disable a policy referenced by enabled
+// downstreams, and "" when refusing to delete a referenced policy.
 // Unwrap preserves the shared 409 error contract through apperr.From.
 type PolicyReferenceError struct {
 	Downstreams []domain.Downstream
+	Kind        string
 }
 
 func (e *PolicyReferenceError) Error() string {
 	names := make([]string, 0, len(e.Downstreams))
 	for _, downstream := range e.Downstreams {
 		names = append(names, downstream.Name)
+	}
+	if e.Kind == "disable" {
+		return "policy is referenced by enabled downstreams: " + strings.Join(names, ", ")
 	}
 	return "policy is referenced by downstreams: " + strings.Join(names, ", ")
 }
@@ -71,9 +127,26 @@ func (e *PolicyReferenceError) Unwrap() error {
 	return apperr.New(apperr.Conflict, e.Error())
 }
 
-// CreatePolicy atomically persists the policy body, strategy config and all
-// ordered member edges. There is intentionally no separate binding write API.
+// CreatePolicy atomically persists the policy body, strategy config, ordered
+// member edges and an immutable initial revision in one transaction.
 func (s *Store) CreatePolicy(ctx context.Context, input domain.PolicyInput) (domain.PolicyDetail, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return domain.PolicyDetail{}, err
+	}
+	defer tx.Rollback(ctx)
+	detail, err := createPolicyTx(ctx, tx, input)
+	if err != nil {
+		return domain.PolicyDetail{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.PolicyDetail{}, err
+	}
+	s.invalidateRoutes(ctx)
+	return detail, nil
+}
+
+func createPolicyTx(ctx context.Context, tx pgx.Tx, input domain.PolicyInput) (domain.PolicyDetail, error) {
 	input = input.Normalized()
 	if err := domain.ValidatePolicyInput(input); err != nil {
 		return domain.PolicyDetail{}, err
@@ -82,11 +155,6 @@ func (s *Store) CreatePolicy(ctx context.Context, input domain.PolicyInput) (dom
 	if err != nil {
 		return domain.PolicyDetail{}, err
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return domain.PolicyDetail{}, err
-	}
-	defer tx.Rollback(ctx)
 	now := pgTime(time.Now())
 	custom, err := marshalConfig(input.Config)
 	if err != nil {
@@ -104,15 +172,11 @@ func (s *Store) CreatePolicy(ctx context.Context, input domain.PolicyInput) (dom
 	if err := replacePolicyUpstreams(ctx, tx, id, input.Upstreams); err != nil {
 		return domain.PolicyDetail{}, err
 	}
-	detail, err := getPolicyDetail(ctx, tx, id)
-	if err != nil {
+	summary := policyDiffSummary(nil, input, nil)
+	if err := insertPolicyRevision(ctx, tx, id, input, summary); err != nil {
 		return domain.PolicyDetail{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.PolicyDetail{}, err
-	}
-	s.invalidateRoutes(ctx)
-	return detail, nil
+	return getPolicyDetail(ctx, tx, id)
 }
 
 func (s *Store) GetPolicy(ctx context.Context, id string) (domain.PolicyDetail, error) {
@@ -160,38 +224,16 @@ func (s *Store) ListPolicies(ctx context.Context) ([]domain.PolicySummary, error
 	return policies, rows.Err()
 }
 
-// UpdatePolicy replaces the complete aggregate in one transaction. Validation
-// or any missing member leaves both the old body and old member order untouched.
+// UpdatePolicy replaces the complete aggregate in one transaction. Validation,
+// disable protection or any missing member leaves both the old body, old member
+// order and revision history untouched.
 func (s *Store) UpdatePolicy(ctx context.Context, id string, input domain.PolicyInput) (domain.PolicyDetail, error) {
-	input = input.Normalized()
-	if err := domain.ValidatePolicyInput(input); err != nil {
-		return domain.PolicyDetail{}, err
-	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return domain.PolicyDetail{}, err
 	}
 	defer tx.Rollback(ctx)
-	custom, err := marshalConfig(input.Config)
-	if err != nil {
-		return domain.PolicyDetail{}, err
-	}
-	result, err := tx.Exec(ctx, `UPDATE policies SET name = $1, note = $2, enabled = $3,
-		mode = $4, custom = $5::jsonb, updated_at = $6 WHERE id = $7`,
-		input.Name, input.Note, input.Enabled, input.Mode, custom, pgTime(time.Now()), id)
-	if isUnique(err) {
-		return domain.PolicyDetail{}, apperr.Field(apperr.Conflict, "name", "a policy with this name already exists")
-	}
-	if err != nil {
-		return domain.PolicyDetail{}, err
-	}
-	if result.RowsAffected() == 0 {
-		return domain.PolicyDetail{}, apperr.New(apperr.NotFound, "policy not found")
-	}
-	if err := replacePolicyUpstreams(ctx, tx, id, input.Upstreams); err != nil {
-		return domain.PolicyDetail{}, err
-	}
-	detail, err := getPolicyDetail(ctx, tx, id)
+	detail, err := updatePolicyTx(ctx, tx, id, input, nil)
 	if err != nil {
 		return domain.PolicyDetail{}, err
 	}
@@ -200,6 +242,105 @@ func (s *Store) UpdatePolicy(ctx context.Context, id string, input domain.Policy
 	}
 	s.invalidateRoutes(ctx)
 	return detail, nil
+}
+
+func updatePolicyTx(ctx context.Context, tx pgx.Tx, id string, input domain.PolicyInput, summaryPrefix []string) (domain.PolicyDetail, error) {
+	input = input.Normalized()
+	if err := domain.ValidatePolicyInput(input); err != nil {
+		return domain.PolicyDetail{}, err
+	}
+	var lockedID string
+	err := tx.QueryRow(ctx, `SELECT id FROM policies WHERE id = $1 FOR UPDATE`, id).Scan(&lockedID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.PolicyDetail{}, apperr.New(apperr.NotFound, "policy not found")
+	}
+	if err != nil {
+		return domain.PolicyDetail{}, err
+	}
+	beforeDetail, err := getPolicyDetail(ctx, tx, id)
+	if err != nil {
+		return domain.PolicyDetail{}, err
+	}
+	if !input.Enabled {
+		references, err := listEnabledPolicyDownstreams(ctx, tx, id)
+		if err != nil {
+			return domain.PolicyDetail{}, err
+		}
+		if len(references) > 0 {
+			return domain.PolicyDetail{}, &PolicyReferenceError{Kind: "disable", Downstreams: references}
+		}
+	}
+	custom, err := marshalConfig(input.Config)
+	if err != nil {
+		return domain.PolicyDetail{}, err
+	}
+	_, err = tx.Exec(ctx, `UPDATE policies SET name = $1, note = $2, enabled = $3,
+		mode = $4, custom = $5::jsonb, updated_at = $6 WHERE id = $7`,
+		input.Name, input.Note, input.Enabled, input.Mode, custom, pgTime(time.Now()), id)
+	if isUnique(err) {
+		return domain.PolicyDetail{}, apperr.Field(apperr.Conflict, "name", "a policy with this name already exists")
+	}
+	if err != nil {
+		return domain.PolicyDetail{}, err
+	}
+	if err := replacePolicyUpstreams(ctx, tx, id, input.Upstreams); err != nil {
+		return domain.PolicyDetail{}, err
+	}
+	detail, err := getPolicyDetail(ctx, tx, id)
+	if err != nil {
+		return domain.PolicyDetail{}, err
+	}
+	beforeInput := policyDetailInput(beforeDetail).Normalized()
+	upstreamNames, err := policyUpstreamNames(ctx, tx)
+	if err != nil {
+		return domain.PolicyDetail{}, err
+	}
+	diff := policyDiffSummary(&beforeInput, input, upstreamNames)
+	if len(diff) == 0 {
+		diff = []string{"保存分组（配置无差异）"}
+	}
+	summary := make([]string, 0, len(summaryPrefix)+len(diff))
+	summary = append(summary, summaryPrefix...)
+	summary = append(summary, diff...)
+	if err := insertPolicyRevision(ctx, tx, id, input, summary); err != nil {
+		return domain.PolicyDetail{}, err
+	}
+	return detail, nil
+}
+
+func listEnabledPolicyDownstreams(ctx context.Context, db policyDB, policyID string) ([]domain.Downstream, error) {
+	rows, err := db.Query(ctx, `SELECT `+downstreamColumns+`
+		FROM downstreams WHERE policy_id = $1 AND enabled = true ORDER BY lower(name), id`, policyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	references := make([]domain.Downstream, 0)
+	for rows.Next() {
+		downstream, err := scanDownstream(rows)
+		if err != nil {
+			return nil, err
+		}
+		references = append(references, downstream)
+	}
+	return references, rows.Err()
+}
+
+func policyUpstreamNames(ctx context.Context, tx pgx.Tx) (map[string]string, error) {
+	rows, err := tx.Query(ctx, `SELECT id, name FROM upstreams`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := make(map[string]string)
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		names[id] = name
+	}
+	return names, rows.Err()
 }
 
 func (s *Store) DeletePolicy(ctx context.Context, id string) error {
@@ -215,7 +356,7 @@ func (s *Store) DeletePolicy(ctx context.Context, id string) error {
 	if !exists {
 		return apperr.New(apperr.NotFound, "policy not found")
 	}
-	rows, err := tx.Query(ctx, `SELECT id, name, note, enabled, policy_id, created_at, updated_at
+	rows, err := tx.Query(ctx, `SELECT `+downstreamColumns+`
 		FROM downstreams WHERE policy_id = $1 ORDER BY lower(name), id`, id)
 	if err != nil {
 		return err
@@ -235,7 +376,7 @@ func (s *Store) DeletePolicy(ctx context.Context, id string) error {
 	}
 	rows.Close()
 	if len(references) > 0 {
-		return &PolicyReferenceError{Downstreams: references}
+		return &PolicyReferenceError{Kind: "", Downstreams: references}
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM policies WHERE id = $1`, id); err != nil {
 		return err
@@ -348,22 +489,40 @@ func marshalConfig(config *domain.StrategyConfig) (any, error) {
 
 // Downstream CRUD. Every public model has exactly one Policy foreign key.
 func (s *Store) CreateDownstream(ctx context.Context, name, note string, enabled bool, policyID string) (domain.Downstream, error) {
-	name = strings.TrimSpace(name)
-	policyID = strings.TrimSpace(policyID)
+	return s.CreateDownstreamWithLimits(ctx, domain.DownstreamInput{
+		Name: name, Note: note, Enabled: enabled, PolicyID: policyID,
+	})
+}
+
+func (s *Store) CreateDownstreamWithLimits(ctx context.Context, input domain.DownstreamInput) (domain.Downstream, error) {
+	name := strings.TrimSpace(input.Name)
+	policyID := strings.TrimSpace(input.PolicyID)
 	if err := validateDownstreamName(name); err != nil {
 		return domain.Downstream{}, err
 	}
 	if policyID == "" {
 		return domain.Downstream{}, apperr.Field(apperr.InvalidRequest, "policy_id", "policy_id is required")
 	}
+	if err := domain.ValidateDownstreamLimits(input.RPM, input.MaxConcurrency); err != nil {
+		return domain.Downstream{}, err
+	}
 	id, err := domain.NewID()
 	if err != nil {
 		return domain.Downstream{}, err
 	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return domain.Downstream{}, err
+	}
+	defer tx.Rollback(ctx)
+	if err := validateDownstreamPolicy(ctx, tx, policyID, input.Enabled); err != nil {
+		return domain.Downstream{}, err
+	}
 	now := pgTime(time.Now())
-	downstream, err := scanDownstream(s.pool.QueryRow(ctx, `INSERT INTO downstreams
-		(id, name, note, enabled, policy_id, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7)
-		RETURNING id, name, note, enabled, policy_id, created_at, updated_at`, id, name, note, enabled, policyID, now, now))
+	downstream, err := scanDownstream(tx.QueryRow(ctx, `INSERT INTO downstreams
+		(id, name, note, enabled, policy_id, rpm, max_concurrency, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		RETURNING `+downstreamColumns, id, name, input.Note, input.Enabled, policyID, input.RPM, input.MaxConcurrency, now, now))
 	if isUnique(err) {
 		return domain.Downstream{}, apperr.Field(apperr.Conflict, "name", "a downstream with this name already exists")
 	}
@@ -373,12 +532,30 @@ func (s *Store) CreateDownstream(ctx context.Context, name, note string, enabled
 	if err != nil {
 		return domain.Downstream{}, err
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.Downstream{}, err
+	}
 	s.invalidateRoutes(ctx)
 	return downstream, nil
 }
 
+func validateDownstreamPolicy(ctx context.Context, tx pgx.Tx, policyID string, enabled bool) error {
+	var policyEnabled bool
+	err := tx.QueryRow(ctx, `SELECT enabled FROM policies WHERE id = $1 FOR SHARE`, policyID).Scan(&policyEnabled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return apperr.Field(apperr.InvalidRequest, "policy_id", "policy does not exist")
+	}
+	if err != nil {
+		return err
+	}
+	if enabled && !policyEnabled {
+		return apperr.Field(apperr.Conflict, "policy_id", "cannot enable a downstream bound to a disabled policy")
+	}
+	return nil
+}
+
 func (s *Store) ListDownstreams(ctx context.Context) ([]domain.Downstream, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, name, note, enabled, policy_id, created_at, updated_at
+	rows, err := s.pool.Query(ctx, `SELECT `+downstreamColumns+`
 		FROM downstreams ORDER BY lower(name), id`)
 	if err != nil {
 		return nil, err
@@ -396,7 +573,7 @@ func (s *Store) ListDownstreams(ctx context.Context) ([]domain.Downstream, error
 }
 
 func (s *Store) GetDownstream(ctx context.Context, id string) (domain.Downstream, error) {
-	downstream, err := scanDownstream(s.pool.QueryRow(ctx, `SELECT id, name, note, enabled, policy_id, created_at, updated_at FROM downstreams WHERE id = $1`, id))
+	downstream, err := scanDownstream(s.pool.QueryRow(ctx, `SELECT `+downstreamColumns+` FROM downstreams WHERE id = $1`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Downstream{}, apperr.New(apperr.NotFound, "downstream not found")
 	}
@@ -412,10 +589,18 @@ func (s *Store) UpdateDownstream(ctx context.Context, id, name, note string, ena
 	if policyID == "" {
 		return domain.Downstream{}, apperr.Field(apperr.InvalidRequest, "policy_id", "policy_id is required")
 	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return domain.Downstream{}, err
+	}
+	defer tx.Rollback(ctx)
+	if err := validateDownstreamPolicy(ctx, tx, policyID, enabled); err != nil {
+		return domain.Downstream{}, err
+	}
 	now := pgTime(time.Now())
-	downstream, err := scanDownstream(s.pool.QueryRow(ctx, `UPDATE downstreams SET name = $1, note = $2,
+	downstream, err := scanDownstream(tx.QueryRow(ctx, `UPDATE downstreams SET name = $1, note = $2,
 		enabled = $3, policy_id = $4, updated_at = $5 WHERE id = $6
-		RETURNING id, name, note, enabled, policy_id, created_at, updated_at`, name, note, enabled, policyID, now, id))
+		RETURNING `+downstreamColumns, name, note, enabled, policyID, now, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Downstream{}, apperr.New(apperr.NotFound, "downstream not found")
 	}
@@ -426,6 +611,52 @@ func (s *Store) UpdateDownstream(ctx context.Context, id, name, note string, ena
 		return domain.Downstream{}, apperr.Field(apperr.InvalidRequest, "policy_id", "policy does not exist")
 	}
 	if err != nil {
+		return domain.Downstream{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.Downstream{}, err
+	}
+	s.invalidateRoutes(ctx)
+	return downstream, nil
+}
+
+func (s *Store) UpdateDownstreamWithLimits(ctx context.Context, id string, input domain.DownstreamInput) (domain.Downstream, error) {
+	name := strings.TrimSpace(input.Name)
+	policyID := strings.TrimSpace(input.PolicyID)
+	if err := validateDownstreamName(name); err != nil {
+		return domain.Downstream{}, err
+	}
+	if policyID == "" {
+		return domain.Downstream{}, apperr.Field(apperr.InvalidRequest, "policy_id", "policy_id is required")
+	}
+	if err := domain.ValidateDownstreamLimits(input.RPM, input.MaxConcurrency); err != nil {
+		return domain.Downstream{}, err
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return domain.Downstream{}, err
+	}
+	defer tx.Rollback(ctx)
+	if err := validateDownstreamPolicy(ctx, tx, policyID, input.Enabled); err != nil {
+		return domain.Downstream{}, err
+	}
+	now := pgTime(time.Now())
+	downstream, err := scanDownstream(tx.QueryRow(ctx, `UPDATE downstreams SET name = $1, note = $2,
+		enabled = $3, policy_id = $4, rpm = $5, max_concurrency = $6, updated_at = $7 WHERE id = $8
+		RETURNING `+downstreamColumns, name, input.Note, input.Enabled, policyID, input.RPM, input.MaxConcurrency, now, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Downstream{}, apperr.New(apperr.NotFound, "downstream not found")
+	}
+	if isUnique(err) {
+		return domain.Downstream{}, apperr.Field(apperr.Conflict, "name", "a downstream with this name already exists")
+	}
+	if isForeignKey(err) {
+		return domain.Downstream{}, apperr.Field(apperr.InvalidRequest, "policy_id", "policy does not exist")
+	}
+	if err != nil {
+		return domain.Downstream{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return domain.Downstream{}, err
 	}
 	s.invalidateRoutes(ctx)
@@ -447,7 +678,7 @@ func (s *Store) DeleteDownstream(ctx context.Context, id string) error {
 func scanDownstream(row scanner) (domain.Downstream, error) {
 	var downstream domain.Downstream
 	if err := row.Scan(&downstream.ID, &downstream.Name, &downstream.Note, &downstream.Enabled,
-		&downstream.PolicyID, &downstream.CreatedAt, &downstream.UpdatedAt); err != nil {
+		&downstream.PolicyID, &downstream.RPM, &downstream.MaxConcurrency, &downstream.CreatedAt, &downstream.UpdatedAt); err != nil {
 		return domain.Downstream{}, err
 	}
 	downstream.CreatedAt = downstream.CreatedAt.UTC()

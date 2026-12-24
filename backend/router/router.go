@@ -21,6 +21,7 @@ const (
 	AlreadyTried             ExcludeReason = "already_tried"
 	QuotaExhausted           ExcludeReason = "quota_exhausted"
 	RuleUnmatched            ExcludeReason = "rule_unmatched"
+	RuleEmptyCandidates      ExcludeReason = "rule_empty_candidates"
 	UpstreamMetadataMismatch ExcludeReason = "upstream_metadata_mismatch"
 	VisionUnsupported        ExcludeReason = "vision_unsupported"
 	EffortUnsupported        ExcludeReason = "effort_unsupported"
@@ -145,6 +146,7 @@ func SelectAt(route domain.Route, states map[string]domain.Runtime, protocol dom
 
 	result := Selection{
 		Candidates: make([]Candidate, 0), Excluded: make([]Excluded, 0), Seed: options.Seed,
+		Fallback: &selection.FallbackInfo{Used: false},
 	}
 	candidates := make([]selection.Candidate, 0, len(upstreams))
 	byID := make(map[string]Candidate, len(upstreams))
@@ -236,6 +238,9 @@ func SelectAt(route domain.Route, states map[string]domain.Runtime, protocol dom
 		strategyOptions.Rule = policy.Config.Rule
 	}
 	request := options.Request
+	if request.Now.IsZero() {
+		request.Now = now
+	}
 	if request.Protocol == "" {
 		request.Protocol = string(protocol)
 	}
@@ -250,7 +255,9 @@ func SelectAt(route domain.Route, states map[string]domain.Runtime, protocol dom
 	result.SessionKeyFound = selected.SessionKeyFound
 	result.SessionHit = selected.SessionKeyFound
 	result.Scores = selected.Scores
-	result.Fallback = selected.Fallback
+	if selected.Fallback != nil {
+		result.Fallback = selected.Fallback
+	}
 
 	// Keep the two fixed policy modes byte-for-byte compatible with their
 	// historical ordering, including case-sensitive name tie-breaking.
@@ -275,7 +282,7 @@ func SelectAt(route domain.Route, states map[string]domain.Runtime, protocol dom
 		}
 		reason := ExcludeReason(exclusion.Reason)
 		switch reason {
-		case QuotaExhausted, RuleUnmatched, UpstreamMetadataMismatch:
+		case QuotaExhausted, RuleUnmatched, RuleEmptyCandidates, UpstreamMetadataMismatch:
 			result.Excluded = append(result.Excluded, Excluded{
 				UpstreamID: exclusion.UpstreamID, Name: candidate.Upstream.Name,
 				PolicyID: policy.ID, PolicyName: policy.Name, Reason: reason,
@@ -308,6 +315,12 @@ func selectionPerformance(state domain.Runtime) selection.Performance {
 	}
 	if state.ThroughputEWMA != nil {
 		performance.ThroughputEWMA = *state.ThroughputEWMA
+	}
+	if state.SuccessEWMA != nil {
+		performance.SuccessEWMA = *state.SuccessEWMA
+	}
+	if state.PerformanceUpdatedAt != nil {
+		performance.UpdatedAt = *state.PerformanceUpdatedAt
 	}
 	return performance
 }

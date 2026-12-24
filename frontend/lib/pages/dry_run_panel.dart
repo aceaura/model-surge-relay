@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../api_client.dart';
@@ -6,6 +8,7 @@ import '../theme.dart';
 import '../ui/collapsible_section.dart';
 import '../ui/feedback.dart';
 import '../ui/json_field.dart';
+import '../ui/policy_reason_labels.dart';
 import '../ui/styled_dropdown.dart';
 import '../ui/summary_band.dart';
 
@@ -242,7 +245,15 @@ class _DryRunPanelState extends State<DryRunPanel> {
                   ),
                 if (_selection != null) ...[
                   const SizedBox(height: 14),
-                  _result(context, _selection!),
+                  Container(
+                    key: const Key('dry-run-result'),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: t.bg,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: SelectionResultView(selection: _selection!),
+                  ),
                 ],
               ],
             ),
@@ -251,169 +262,284 @@ class _DryRunPanelState extends State<DryRunPanel> {
       ),
     );
   }
+}
 
-  Widget _result(BuildContext context, Selection selection) {
+/// 下游 dry-run 与策略草稿试算共用的 Selection 结果渲染。
+class SelectionResultView extends StatelessWidget {
+  const SelectionResultView({super.key, required this.selection});
+
+  final Selection selection;
+
+  @override
+  Widget build(BuildContext context) {
     final t = context.tokens;
-    return Container(
-      key: const Key('dry-run-result'),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: t.bg,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                '分组 ${selection.policyName}',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: t.ink,
-                ),
+    final effectiveOrder = selection.effectiveOrder.isEmpty
+        ? selection.mode
+        : selection.effectiveOrder;
+    final effectiveLabel = policyModeLabelZh(effectiveOrder);
+    final modeLabel = policyModeLabelZh(
+      selection.mode.isEmpty ? effectiveOrder : selection.mode,
+    );
+    final names = selection.effectiveSequenceNames;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              '分组 ${selection.policyName.isEmpty ? '草稿' : selection.policyName}',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: t.ink,
               ),
+            ),
+            StatusPill(
+              label: modeLabel,
+              color: t.primaryInk,
+              background: t.primarySoft,
+            ),
+            if (selection.fallback.used && effectiveLabel != modeLabel)
               StatusPill(
-                label: policyModeLabel(selection.mode),
+                label: '实际生效：$effectiveLabel',
                 color: t.primaryInk,
                 background: t.primarySoft,
               ),
-              if (selection.activeUpstreamId.isNotEmpty)
-                Tooltip(
-                  message: '当前活动上游：${selection.activeUpstreamId}',
-                  child: StatusPill(
-                    label: '当前活动',
-                    color: t.dim,
-                    background: t.surface,
-                  ),
+            if (selection.activeUpstreamId.isNotEmpty)
+              Tooltip(
+                message: '当前活动上游：${selection.activeUpstreamId}',
+                child: StatusPill(
+                  label: '当前活动',
+                  color: t.dim,
+                  background: t.surface,
                 ),
-            ],
-          ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 14,
+          runSpacing: 5,
+          children: [
+            _metric('实际顺序', effectiveLabel),
+            _metric(
+              '尝试上限',
+              selection.maxAttempts == 0
+                  ? '全部有效候选'
+                  : '${selection.maxAttempts} 次',
+            ),
+            _metric('本次偏移', '${selection.offset}'),
+            _metric('随机 seed', selection.seed?.toString() ?? '—'),
+            _metric(
+              '命中规则',
+              selection.matchedRule == null || selection.matchedRule!.isEmpty
+                  ? '—'
+                  : selection.matchedRule!,
+            ),
+            _metric('找到会话键', switch (selection.sessionKeyFound) {
+              true => '是',
+              false => '否',
+              null => '—',
+            }),
+          ],
+        ),
+        if (names.isNotEmpty) ...[
           const SizedBox(height: 8),
-          Wrap(
-            spacing: 14,
-            runSpacing: 5,
-            children: [
-              _metric('实际顺序', policyModeLabel(selection.effectiveOrder)),
-              _metric(
-                '尝试上限',
-                selection.maxAttempts == 0
-                    ? '全部有效候选'
-                    : '${selection.maxAttempts} 次',
-              ),
-              _metric('本次偏移', '${selection.offset}'),
-              _metric('随机 seed', selection.seed?.toString() ?? '—'),
-              _metric(
-                '命中规则',
-                selection.matchedRule == null || selection.matchedRule!.isEmpty
-                    ? '—'
-                    : selection.matchedRule!,
-              ),
-              _metric('找到会话键', switch (selection.sessionKeyFound) {
-                true => '是',
-                false => '否',
-                null => '—',
-              }),
-            ],
+          Text(
+            '生效顺序：${[for (var i = 0; i < names.length; i++) '${i + 1}. ${names[i]}'].join(' → ')}',
+            style: TextStyle(fontSize: 12, color: t.ink),
           ),
+        ],
+        if (selection.policyId.isNotEmpty) ...[
           const SizedBox(height: 6),
           Text(
             '分组 ID：${selection.policyId}',
             style: TextStyle(fontSize: 11, color: t.faint),
           ),
+        ],
+        if (selection.fallback.used) ...[
+          const SizedBox(height: 10),
+          _fallbackBanner(context),
+        ],
+        if (selection.selectionError != null &&
+            selection.selectionError!.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text(
+            '${errorCodeLabelZh(selection.selectionError)}（${selection.selectionError}）',
+            style: TextStyle(fontSize: 12, color: t.danger),
+          ),
+        ],
+        const Divider(height: 22),
+        Text(
+          '候选顺序',
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: t.ink,
+          ),
+        ),
+        const SizedBox(height: 8),
+        if (selection.candidates.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text(
+              '没有可用候选。请检查上游协议、分组与成员启停及冷却状态。',
+              style: TextStyle(fontSize: 12, color: t.faint),
+            ),
+          )
+        else
+          for (var index = 0; index < selection.candidates.length; index++)
+            _candidate(context, selection.candidates[index], index),
+        if (selection.excluded.isNotEmpty) ...[
           const Divider(height: 22),
           Text(
-            '候选顺序',
+            '排除上游与原因',
             style: TextStyle(
               fontSize: 12.5,
               fontWeight: FontWeight.w600,
               color: t.ink,
             ),
           ),
-          const SizedBox(height: 8),
-          if (selection.candidates.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(
-                '没有可用候选。请检查上游协议、分组与成员启停及冷却状态。',
-                style: TextStyle(fontSize: 12, color: t.faint),
-              ),
-            )
-          else
-            for (var index = 0; index < selection.candidates.length; index++)
-              _candidate(selection.candidates[index], index),
-          if (selection.excluded.isNotEmpty) ...[
-            const Divider(height: 22),
-            Text(
-              '排除上游与原因',
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: t.ink,
-              ),
+          const SizedBox(height: 6),
+          for (final excluded in selection.excluded)
+            _excluded(context, excluded),
+        ],
+        if (selection.trace case final trace?) ...[
+          const Divider(height: 22),
+          Text(
+            'Trace 摘要',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: t.ink,
             ),
-            const SizedBox(height: 6),
-            for (final excluded in selection.excluded) _excluded(excluded),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 14,
+            runSpacing: 5,
+            children: [
+              if (trace.terminal.reason.isNotEmpty)
+                _metric('终止原因', terminalReasonLabelZh(trace.terminal.reason)),
+              _metric('候选数', '${selection.candidates.length}'),
+              _metric('尝试数', '${trace.attempts.length}'),
+              _metric('游标偏移', '${trace.context.offset}'),
+            ],
+          ),
+          if (trace.terminal.errorCode != null &&
+              trace.terminal.errorCode!.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              '错误码：${errorCodeLabelZh(trace.terminal.errorCode)}',
+              style: TextStyle(fontSize: 12, color: t.danger),
+            ),
           ],
+          const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => _showTraceJson(context, trace),
+              icon: const Icon(Icons.code, size: 16),
+              label: const Text('查看原始 trace JSON'),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _fallbackBanner(BuildContext context) {
+    final t = context.tokens;
+    final fallback = selection.fallback;
+    final orderLabel = policyModeLabelZh(
+      fallback.order ?? (selection.effectiveOrder),
+    );
+    final reason = fallbackReasonLabelZh(fallback.reason);
+    final text = StringBuffer('已启用后备排序：实际按「$orderLabel」排序');
+    if (reason.isNotEmpty) text.write(' · 触发原因：$reason');
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: t.warnSoft,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.alt_route, size: 16, color: t.warnInk),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              text.toString(),
+              style: TextStyle(fontSize: 12, color: t.warnInk, height: 1.4),
+            ),
+          ),
         ],
       ),
     );
   }
 
   Widget _metric(String label, String value) {
-    final t = context.tokens;
-    return Text.rich(
-      TextSpan(
-        children: [
+    return Builder(
+      builder: (context) {
+        final t = context.tokens;
+        return Text.rich(
           TextSpan(
-            text: '$label  ',
-            style: TextStyle(color: t.faint),
+            children: [
+              TextSpan(
+                text: '$label  ',
+                style: TextStyle(color: t.faint),
+              ),
+              TextSpan(
+                text: value,
+                style: TextStyle(fontWeight: FontWeight.w600, color: t.ink),
+              ),
+            ],
           ),
-          TextSpan(
-            text: value,
-            style: TextStyle(fontWeight: FontWeight.w600, color: t.ink),
-          ),
-        ],
-      ),
-      style: const TextStyle(fontSize: 12),
+          style: const TextStyle(fontSize: 12),
+        );
+      },
     );
   }
 
-  Widget _candidate(Candidate candidate, int index) {
+  Widget _candidate(BuildContext context, Candidate candidate, int index) {
     final t = context.tokens;
+    final rank = candidate.rank ?? index + 1;
+    final score = candidate.score;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 5),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          CircleAvatar(
-            radius: 12,
-            backgroundColor: t.primarySoft,
-            child: Text(
-              '${index + 1}',
-              style: TextStyle(fontSize: 11, color: t.primaryInk),
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: StatusPill(
+              label: '#$rank',
+              color: t.primaryInk,
+              background: t.primarySoft,
             ),
           ),
-          const SizedBox(width: 9),
+          const SizedBox(width: 8),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Wrap(
                   spacing: 8,
-                  runSpacing: 2,
+                  runSpacing: 4,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
-                      '${candidate.policyName} / ${candidate.name}',
+                      candidate.policyName.isEmpty
+                          ? candidate.name
+                          : '${candidate.policyName} / ${candidate.name}',
                       style: TextStyle(
                         fontSize: 12.5,
-                        fontWeight: FontWeight.w500,
+                        fontWeight: FontWeight.w600,
                         color: t.ink,
                       ),
                     ),
@@ -423,23 +549,48 @@ class _DryRunPanelState extends State<DryRunPanel> {
                         color: t.dim,
                         background: t.surface,
                       ),
+                    if (score != null)
+                      StatusPill(
+                        label: '评分 ${score.toStringAsFixed(2)}',
+                        color: t.primaryInk,
+                        background: t.primarySoft,
+                      )
+                    else
+                      StatusPill(
+                        label: '顺位 $rank',
+                        color: t.dim,
+                        background: t.surface,
+                      ),
                   ],
                 ),
-                const SizedBox(height: 2),
+                const SizedBox(height: 3),
                 Text(
                   '${candidate.nativeModel} · ${protocolLabel(candidate.protocol)} · 成员位置 ${candidate.upstreamPosition}',
                   style: TextStyle(fontSize: 11, color: t.faint),
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '权重 ${candidate.weight} · 在途 ${candidate.inflight?.toString() ?? '—'} · 评分 ${candidate.score?.toString() ?? '—'}',
+                  '权重 ${candidate.weight} · 在途 ${candidate.inflight?.toString() ?? '—'}',
                   style: TextStyle(fontSize: 11, color: t.faint),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  '调度原因：${candidate.reason.isEmpty ? '—' : candidate.reason}',
-                  style: TextStyle(fontSize: 11, color: t.dim),
-                ),
+                if (candidate.reason.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    candidate.reason,
+                    style: TextStyle(fontSize: 11.5, color: t.dim, height: 1.4),
+                  ),
+                ],
+                if (candidate.detail.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    candidate.detail,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: t.faint,
+                      height: 1.35,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -448,7 +599,7 @@ class _DryRunPanelState extends State<DryRunPanel> {
     );
   }
 
-  Widget _excluded(ExcludedUpstream excluded) {
+  Widget _excluded(BuildContext context, ExcludedUpstream excluded) {
     final t = context.tokens;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 5),
@@ -456,23 +607,171 @@ class _DryRunPanelState extends State<DryRunPanel> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(
-            child: Text(
-              excluded.policyName.isEmpty
-                  ? excluded.name
-                  : '${excluded.policyName} / ${excluded.name}',
-              style: TextStyle(fontSize: 12, color: t.dim),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  excluded.policyName.isEmpty
+                      ? excluded.name
+                      : '${excluded.policyName} / ${excluded.name}',
+                  style: TextStyle(fontSize: 12, color: t.dim),
+                ),
+                if (excluded.detail.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    excluded.detail,
+                    style: TextStyle(fontSize: 11, color: t.faint),
+                  ),
+                ],
+              ],
             ),
           ),
           const SizedBox(width: 8),
           Flexible(
             child: StatusPill(
-              label: exclusionReasonLabel(excluded.reason),
+              label: exclusionReasonLabel(
+                excluded.reason,
+                reasonLabel: excluded.reasonLabel,
+              ),
               color: t.warn,
               background: t.warn.withValues(alpha: .12),
             ),
           ),
         ],
       ),
+    );
+  }
+
+  Future<void> _showTraceJson(BuildContext context, RouteTrace trace) {
+    final pretty = const JsonEncoder.withIndent('  ').convert(trace.toJson());
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('原始 trace JSON'),
+        content: SizedBox(
+          width: 680,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 420),
+            child: SingleChildScrollView(
+              child: SelectableText(
+                pretty,
+                style: const TextStyle(
+                  fontFamily: AppConst.fontMono,
+                  fontSize: 11.5,
+                ),
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 改前（已保存）与改后（草稿）试算对比视图。
+class PolicyDryRunCompareView extends StatelessWidget {
+  const PolicyDryRunCompareView({super.key, required this.compare});
+
+  final PolicyDryRunCompare compare;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final added = compare.addedNames.isNotEmpty
+        ? compare.addedNames
+        : compare.addedIds;
+    final removed = compare.removedNames.isNotEmpty
+        ? compare.removedNames
+        : compare.removedIds;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            StatusPill(
+              label: compare.orderChanged ? '顺序已变化' : '顺序未变',
+              color: compare.orderChanged ? t.warnInk : t.primaryInk,
+              background: compare.orderChanged ? t.warnSoft : t.primarySoft,
+            ),
+            StatusPill(
+              label: compare.firstCandidateChanged ? '首选已切换' : '首选未变',
+              color: compare.firstCandidateChanged ? t.warnInk : t.primaryInk,
+              background: compare.firstCandidateChanged
+                  ? t.warnSoft
+                  : t.primarySoft,
+            ),
+            if (added.isNotEmpty)
+              StatusPill(
+                label: '新增：${added.join('、')}',
+                color: t.success,
+                background: t.success.withValues(alpha: .12),
+              ),
+            if (removed.isNotEmpty)
+              StatusPill(
+                label: '移除：${removed.join('、')}',
+                color: t.dangerInk,
+                background: t.dangerSoft,
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final savedPane = _pane(context, '改前（已保存）', compare.saved);
+            final draftPane = _pane(context, '改后（草稿）', compare.draft);
+            if (constraints.maxWidth >= 760) {
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: savedPane),
+                  const SizedBox(width: 12),
+                  Expanded(child: draftPane),
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [savedPane, const SizedBox(height: 12), draftPane],
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _pane(BuildContext context, String title, Selection selection) {
+    final t = context.tokens;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          title,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: t.ink,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: t.bg,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: SelectionResultView(selection: selection),
+        ),
+      ],
     );
   }
 }

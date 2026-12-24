@@ -17,7 +17,9 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/config"
 	"github.com/aceaura/model-surge-relay/backend/gateway"
 	"github.com/aceaura/model-surge-relay/backend/httpapi"
+	"github.com/aceaura/model-surge-relay/backend/metrics"
 	"github.com/aceaura/model-surge-relay/backend/proxy"
+	"github.com/aceaura/model-surge-relay/backend/ratelimit"
 	"github.com/aceaura/model-surge-relay/backend/reqlog"
 	"github.com/aceaura/model-surge-relay/backend/runtime"
 	"github.com/aceaura/model-surge-relay/backend/settings"
@@ -61,11 +63,12 @@ func runWithRing(log *slog.Logger, ring *svclog.Ring) error {
 	settingsService, err := settings.Load(ctx, settings.NewRepo(st.Pool()), settings.Settings{
 		GatewayKey: cfg.GatewayKey, CooldownThreshold: cfg.CooldownThreshold,
 		CooldownDuration: cfg.CooldownDuration, ResponseHeaderTimeout: cfg.ResponseHeaderTimeout,
-		LogRetentionDays: 7, CaptureBodies: false,
+		StreamIdleTimeout: settings.DefaultStreamIdleTimeout, LogRetentionDays: 7, CaptureBodies: false,
 	}, cfg.AdminKey)
 	if err != nil {
 		return err
 	}
+	go settingsService.StartSync(ctx, 3*time.Second)
 	states := runtime.New(st, func() (int, time.Duration) {
 		current := settingsService.Current()
 		return current.CooldownThreshold, current.CooldownDuration
@@ -80,11 +83,13 @@ func runWithRing(log *slog.Logger, ring *svclog.Ring) error {
 		Store: st, Runtime: states, Client: proxy.NewClient(func() time.Duration {
 			return settingsService.Current().ResponseHeaderTimeout
 		}), Settings: settingsService, Logs: logWriter, Logger: logging,
+		RateLimiter: ratelimit.New(redisBackend),
 	}
 	chatService := chat.New(st.Pool(), st, dataPlane)
 	management := &adminapi.Server{Store: st, Runtime: states, AdminKey: cfg.AdminKey,
-		Settings: settingsService, Config: &cfg, Logs: logRepo, ServiceLogs: ring, Chat: chatService}
-	api := &httpapi.Server{Gateway: dataPlane.Handler(), Admin: httpapi.RequestLogger(log, management.Handler()), Store: st, Cache: configurationCache, ConfigurationReady: true}
+		Settings: settingsService, Config: &cfg, Logs: logRepo, ServiceLogs: ring, Chat: chatService, LogWriter: logWriter}
+	api := &httpapi.Server{Gateway: dataPlane.Handler(), Admin: httpapi.RequestLogger(log, management.Handler()), Store: st, Cache: configurationCache, ConfigurationReady: true,
+		Metrics: metrics.New(st.Pool(), states, logWriter, time.Now())}
 	adminServer := &http.Server{Addr: cfg.AdminListen, Handler: api.AdminHandler(), ReadHeaderTimeout: 10 * time.Second}
 	gatewayServer := &http.Server{Addr: cfg.GatewayListen, Handler: api.GatewayHandler(), ReadHeaderTimeout: 10 * time.Second}
 	errCh := make(chan error, 2)

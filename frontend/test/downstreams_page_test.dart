@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:msr_admin/api_client.dart';
+import 'package:msr_admin/pages/downstream_form.dart';
 import 'package:msr_admin/pages/downstreams_page.dart';
 import 'package:msr_admin/pages/dry_run_panel.dart';
 import 'package:msr_admin/ui/collapsible_section.dart';
@@ -92,6 +93,7 @@ class _Server {
   List<Map<String, dynamic>> policies;
   final requests = <http.Request>[];
   bool failWrites = false;
+  String failMessage = 'write rejected';
   Completer<void>? writeGate;
   int dryRunStatus = 200;
   var _generated = 0;
@@ -174,7 +176,7 @@ class _Server {
     jsonEncode({
       'error': {
         'code': 'invalid_request',
-        'message': 'write rejected',
+        'message': failMessage,
         'field': 'policy_id',
       },
     }),
@@ -284,6 +286,8 @@ void main() {
       'note': 'draft note',
       'enabled': true,
       'policy_id': 'p2',
+      'rpm': 0,
+      'max_concurrency': 0,
     });
     expect(
       server.requests.where(
@@ -357,6 +361,39 @@ void main() {
     expect(server.writeBody()['policy_id'], 'p1');
     expect(find.byKey(const Key('downstream-name-field')), findsNothing);
     expect(find.text('unsaved-public'), findsWidgets);
+  });
+
+  test('policyFieldErrorLabel 已知 policy_id 英文错误映射中文，未知文案透传', () {
+    expect(policyFieldErrorLabel('policy_id is required'), '请选择要绑定的分组');
+    expect(
+      policyFieldErrorLabel('policy does not exist'),
+      '所选分组不存在（可能已被删除），请重新选择分组',
+    );
+    expect(
+      policyFieldErrorLabel(
+        'cannot enable a downstream bound to a disabled policy',
+      ),
+      '所选分组已停用：请先启用该分组、改用其他分组，或先停用本下游后再保存',
+    );
+    expect(policyFieldErrorLabel('write rejected'), 'write rejected');
+  });
+
+  testWidgets('服务端停用分组拒绝时内联展示中文可执行说明', (tester) async {
+    final server = _Server()
+      ..failWrites = true
+      ..failMessage = 'cannot enable a downstream bound to a disabled policy';
+    await _pump(tester, server);
+    await tester.tap(find.byTooltip('编辑下游'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('所选分组已停用：请先启用该分组、改用其他分组，或先停用本下游后再保存'), findsOneWidget);
+    expect(
+      find.text('cannot enable a downstream bound to a disabled policy'),
+      findsNothing,
+    );
+    expect(server.writes, hasLength(1));
   });
 
   testWidgets('DraftGuard 注册 downstreams，active 刷新不覆盖脏草稿', (tester) async {
@@ -442,6 +479,8 @@ void main() {
       'note': 'public endpoint',
       'enabled': false,
       'policy_id': 'p1',
+      'rpm': 0,
+      'max_concurrency': 0,
     });
     expect(
       tester

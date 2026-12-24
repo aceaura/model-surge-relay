@@ -472,6 +472,11 @@ class DownstreamsPageState extends State<DownstreamsPage> {
                     [
                       '分组 ${downstream.policyName}',
                       '${downstream.upstreamCount} 个上游模型',
+                      if (downstream.rpm > 0 ||
+                          downstream.maxConcurrency > 0) ...[
+                        'RPM ${downstream.rpm > 0 ? downstream.rpm : '不限'}',
+                        '并发 ${downstream.maxConcurrency > 0 ? downstream.maxConcurrency : '不限'}',
+                      ],
                       if (downstream.note.trim().isNotEmpty)
                         downstream.note.trim(),
                     ].join(' · '),

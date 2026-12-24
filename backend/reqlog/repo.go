@@ -391,7 +391,7 @@ func (r *Repo) Breakdown(ctx context.Context, f Filter, by Dimension) ([]Breakdo
 			args = append(args, f.UpstreamID)
 		}
 		query = `SELECT a.upstream_id, a.upstream_name, COUNT(*),
-			COUNT(*) FILTER (WHERE a.status BETWEEN 200 AND 299), COALESCE(SUM(a.input_tokens), 0),
+			COUNT(*) FILTER (WHERE a.status BETWEEN 200 AND 299 AND COALESCE(a.error_kind, '') = ''), COALESCE(SUM(a.input_tokens), 0),
 			COALESCE(SUM(a.output_tokens), 0), COALESCE(SUM(a.cache_read_tokens), 0), AVG(a.duration_ms)
 			FROM request_attempts a JOIN request_logs l ON l.id = a.request_id` + where +
 			` GROUP BY a.upstream_id, a.upstream_name ORDER BY SUM(a.output_tokens) DESC, a.upstream_id`
