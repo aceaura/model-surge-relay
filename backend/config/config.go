@@ -50,9 +50,6 @@ func Load() (Config, error) {
 	if cfg.PGDSN == "" {
 		errs = append(errs, "MSR_PG_DSN is required")
 	}
-	if strings.TrimSpace(cfg.GatewayKey) == "" {
-		errs = append(errs, "MSR_GATEWAY_KEY is required")
-	}
 	if strings.TrimSpace(cfg.AdminKey) == "" {
 		errs = append(errs, "MSR_ADMIN_KEY is required")
 	}

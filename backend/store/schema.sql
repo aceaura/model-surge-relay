@@ -40,10 +40,12 @@ CREATE TABLE IF NOT EXISTS upstreams (
     effort_off     TEXT NOT NULL DEFAULT '',
     effort_budgets JSONB NOT NULL DEFAULT '{}'::jsonb,
     effort_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    capabilities   JSONB NOT NULL DEFAULT '{}'::jsonb,
     strip          JSONB NOT NULL DEFAULT '[]'::jsonb,
     enabled      BOOLEAN NOT NULL,
     created_at   TIMESTAMPTZ NOT NULL,
-    updated_at   TIMESTAMPTZ NOT NULL
+    updated_at   TIMESTAMPTZ NOT NULL,
+    CONSTRAINT upstreams_capabilities_check CHECK (jsonb_typeof(capabilities) = 'object')
 );
 
 ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS logo JSONB NOT NULL DEFAULT '{"kind":"default"}'::jsonb;
@@ -54,6 +56,7 @@ ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS effort_in TEXT NOT NULL DEFAULT '
 ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS effort_off TEXT NOT NULL DEFAULT '';
 ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS effort_budgets JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS effort_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS capabilities JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 CREATE TABLE IF NOT EXISTS upstream_runtime (
     upstream_id          TEXT PRIMARY KEY REFERENCES upstreams(id) ON DELETE CASCADE,
@@ -293,3 +296,230 @@ CREATE INDEX IF NOT EXISTS policy_upstreams_upstream_idx
     ON policy_upstreams(upstream_id, policy_id);
 CREATE INDEX IF NOT EXISTS downstreams_policy_idx
     ON downstreams(policy_id, id);
+
+-- chat_messages is created near the end of this file on fresh databases. Add
+-- attachments ahead of the preflight when an older database already has it.
+ALTER TABLE IF EXISTS chat_messages ADD COLUMN IF NOT EXISTS attachments JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+-- Reject partially created or incompatible system-console tables before any
+-- CREATE TABLE IF NOT EXISTS can silently accept them. Missing tables are fine.
+DO $$
+DECLARE
+    mismatch RECORD;
+BEGIN
+    WITH required(table_name, column_name, column_type) AS (
+        VALUES
+            ('system_settings', 'id', 'smallint'),
+            ('system_settings', 'gateway_key', 'text'),
+            ('system_settings', 'cooldown_threshold', 'integer'),
+            ('system_settings', 'cooldown_duration_seconds', 'integer'),
+            ('system_settings', 'response_header_timeout_seconds', 'integer'),
+            ('system_settings', 'log_retention_days', 'integer'),
+            ('system_settings', 'capture_bodies', 'boolean'),
+            ('system_settings', 'updated_at', 'timestamp with time zone'),
+            ('request_logs', 'id', 'text'),
+            ('request_logs', 'created_at', 'timestamp with time zone'),
+            ('request_logs', 'source', 'text'),
+            ('request_logs', 'protocol', 'text'),
+            ('request_logs', 'downstream_id', 'text'),
+            ('request_logs', 'downstream_name', 'text'),
+            ('request_logs', 'policy_id', 'text'),
+            ('request_logs', 'policy_name', 'text'),
+            ('request_logs', 'mode', 'text'),
+            ('request_logs', 'upstream_id', 'text'),
+            ('request_logs', 'upstream_name', 'text'),
+            ('request_logs', 'attempts', 'integer'),
+            ('request_logs', 'status', 'integer'),
+            ('request_logs', 'status_class', 'text'),
+            ('request_logs', 'error_code', 'text'),
+            ('request_logs', 'error_message', 'text'),
+            ('request_logs', 'stream', 'boolean'),
+            ('request_logs', 'ttfb_ms', 'integer'),
+            ('request_logs', 'duration_ms', 'integer'),
+            ('request_logs', 'input_tokens', 'bigint'),
+            ('request_logs', 'output_tokens', 'bigint'),
+            ('request_logs', 'cache_read_tokens', 'bigint'),
+            ('request_logs', 'trace', 'jsonb'),
+            ('request_logs', 'request_body', 'jsonb'),
+            ('request_logs', 'response_body', 'text'),
+            ('request_attempts', 'request_id', 'text'),
+            ('request_attempts', 'seq', 'integer'),
+            ('request_attempts', 'upstream_id', 'text'),
+            ('request_attempts', 'upstream_name', 'text'),
+            ('request_attempts', 'started_at', 'timestamp with time zone'),
+            ('request_attempts', 'ttfb_ms', 'integer'),
+            ('request_attempts', 'duration_ms', 'integer'),
+            ('request_attempts', 'status', 'integer'),
+            ('request_attempts', 'error_kind', 'text'),
+            ('request_attempts', 'committed', 'boolean'),
+            ('request_attempts', 'cooled', 'boolean'),
+            ('request_attempts', 'retried', 'boolean'),
+            ('request_attempts', 'retry_reason', 'text'),
+            ('request_attempts', 'input_tokens', 'bigint'),
+            ('request_attempts', 'output_tokens', 'bigint'),
+            ('request_attempts', 'cache_read_tokens', 'bigint'),
+            ('chat_sessions', 'id', 'text'),
+            ('chat_sessions', 'title', 'text'),
+            ('chat_sessions', 'downstream_id', 'text'),
+            ('chat_sessions', 'protocol', 'text'),
+            ('chat_sessions', 'created_at', 'timestamp with time zone'),
+            ('chat_sessions', 'updated_at', 'timestamp with time zone'),
+            ('chat_messages', 'id', 'bigint'),
+            ('chat_messages', 'session_id', 'text'),
+            ('chat_messages', 'role', 'text'),
+            ('chat_messages', 'content', 'text'),
+            ('chat_messages', 'request_id', 'text'),
+            ('chat_messages', 'meta', 'jsonb'),
+            ('chat_messages', 'attachments', 'jsonb'),
+            ('chat_messages', 'created_at', 'timestamp with time zone'),
+            ('upstreams', 'capabilities', 'jsonb')
+    ), target_tables AS (
+        SELECT DISTINCT table_name FROM required
+    ), comparison AS (
+        SELECT t.table_name,
+               r.column_name AS expected_column,
+               r.column_type AS expected_type,
+               c.column_name AS actual_column,
+               c.data_type AS actual_type
+        FROM target_tables t
+        LEFT JOIN required r ON r.table_name = t.table_name
+        FULL JOIN information_schema.columns c
+            ON c.table_schema = current_schema()
+           AND c.table_name = t.table_name
+           AND c.column_name = r.column_name
+        WHERE t.table_name IS NOT NULL
+          AND to_regclass(format('%I.%I', current_schema(), t.table_name)) IS NOT NULL
+    )
+    SELECT table_name, COALESCE(expected_column, actual_column) AS column_name,
+           expected_type, actual_type
+    INTO mismatch
+    FROM comparison
+    WHERE expected_column IS NULL
+       OR actual_column IS NULL
+       OR actual_type <> expected_type
+    ORDER BY table_name, column_name
+    LIMIT 1;
+
+    IF FOUND THEN
+        RAISE EXCEPTION 'system console migration precheck failed: %.% has type %, expected %',
+            mismatch.table_name, mismatch.column_name,
+            COALESCE(mismatch.actual_type, '<missing>'),
+            COALESCE(mismatch.expected_type, '<no column>');
+    END IF;
+END
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'upstreams'::regclass AND conname = 'upstreams_capabilities_check'
+    ) THEN
+        ALTER TABLE upstreams ADD CONSTRAINT upstreams_capabilities_check
+            CHECK (jsonb_typeof(capabilities) = 'object');
+    END IF;
+END
+$$;
+
+CREATE TABLE IF NOT EXISTS system_settings (
+    id                            SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    gateway_key                   TEXT NOT NULL,
+    cooldown_threshold            INT NOT NULL CHECK (cooldown_threshold BETWEEN 1 AND 100),
+    cooldown_duration_seconds     INT NOT NULL CHECK (cooldown_duration_seconds BETWEEN 1 AND 3600),
+    response_header_timeout_seconds INT NOT NULL CHECK (response_header_timeout_seconds BETWEEN 1 AND 600),
+    log_retention_days            INT NOT NULL DEFAULT 7 CHECK (log_retention_days BETWEEN 1 AND 90),
+    capture_bodies                BOOLEAN NOT NULL DEFAULT false,
+    updated_at                    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS request_logs (
+    id                TEXT PRIMARY KEY,
+    created_at        TIMESTAMPTZ NOT NULL,
+    source            TEXT NOT NULL CHECK (source IN ('gateway', 'chat')),
+    protocol          TEXT NOT NULL,
+    downstream_id     TEXT,
+    downstream_name   TEXT,
+    policy_id         TEXT,
+    policy_name       TEXT,
+    mode              TEXT,
+    upstream_id       TEXT,
+    upstream_name     TEXT,
+    attempts          INT NOT NULL DEFAULT 0,
+    status            INT NOT NULL,
+    status_class      TEXT NOT NULL CHECK (status_class IN ('success', 'client_error', 'upstream_error', 'rejected', 'canceled')),
+    error_code        TEXT,
+    error_message     TEXT,
+    stream            BOOLEAN NOT NULL DEFAULT false,
+    ttfb_ms           INT,
+    duration_ms       INT NOT NULL,
+    input_tokens      BIGINT NOT NULL DEFAULT 0,
+    output_tokens     BIGINT NOT NULL DEFAULT 0,
+    cache_read_tokens BIGINT NOT NULL DEFAULT 0,
+    trace             JSONB NOT NULL,
+    request_body      JSONB,
+    response_body     TEXT
+);
+CREATE INDEX IF NOT EXISTS request_logs_created_idx
+    ON request_logs (created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS request_logs_downstream_idx
+    ON request_logs (downstream_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS request_logs_policy_idx
+    ON request_logs (policy_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS request_logs_status_idx
+    ON request_logs (status_class, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS request_attempts (
+    request_id        TEXT NOT NULL REFERENCES request_logs(id) ON DELETE CASCADE,
+    seq               INT NOT NULL,
+    upstream_id       TEXT NOT NULL,
+    upstream_name     TEXT NOT NULL,
+    started_at        TIMESTAMPTZ NOT NULL,
+    ttfb_ms           INT,
+    duration_ms       INT NOT NULL,
+    status            INT NOT NULL,
+    error_kind        TEXT,
+    committed         BOOLEAN NOT NULL,
+    cooled            BOOLEAN NOT NULL,
+    retried           BOOLEAN NOT NULL,
+    retry_reason      TEXT,
+    input_tokens      BIGINT NOT NULL DEFAULT 0,
+    output_tokens     BIGINT NOT NULL DEFAULT 0,
+    cache_read_tokens BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (request_id, seq)
+);
+CREATE INDEX IF NOT EXISTS request_attempts_upstream_idx
+    ON request_attempts (upstream_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS chat_sessions (
+    id            TEXT PRIMARY KEY,
+    title         TEXT NOT NULL DEFAULT '新对话',
+    downstream_id TEXT,
+    protocol      TEXT NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    session_id  TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+    role        TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'error')),
+    content     TEXT NOT NULL,
+    request_id  TEXT,
+    meta        JSONB,
+    attachments JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT chat_messages_attachments_check CHECK (jsonb_typeof(attachments) = 'array')
+);
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'chat_messages'::regclass AND conname = 'chat_messages_attachments_check'
+    ) THEN
+        ALTER TABLE chat_messages ADD CONSTRAINT chat_messages_attachments_check
+            CHECK (jsonb_typeof(attachments) = 'array');
+    END IF;
+END
+$$;
+CREATE INDEX IF NOT EXISTS chat_messages_session_idx
+    ON chat_messages (session_id, id);

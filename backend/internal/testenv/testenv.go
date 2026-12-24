@@ -27,7 +27,7 @@ const redisDBCount = 16
 func Store(t *testing.T, caches ...*cache.Cache) *store.Store {
 	t.Helper()
 	s := open(t, caches...)
-	if _, err := s.Pool().Exec(context.Background(), `TRUNCATE upstream_runtime, policy_cursors, policy_upstreams, downstreams, policies, upstreams CASCADE`); err != nil {
+	if _, err := s.Pool().Exec(context.Background(), `TRUNCATE request_attempts, request_logs, chat_messages, chat_sessions, system_settings, upstream_runtime, policy_cursors, policy_upstreams, downstreams, policies, upstreams CASCADE`); err != nil {
 		t.Fatalf("truncate test tables: %v", err)
 	}
 	return s
@@ -101,7 +101,7 @@ func clearRedis(t *testing.T, addr string, db int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	// Only Relay versioned test prefixes are removed, never an entire Redis DB.
-	for _, pattern := range []string{"msr:v2:*", "msr:v3:*", "msr:v4:*", "msr:v5:*"} {
+	for _, pattern := range []string{"msr:v2:*", "msr:v3:*", "msr:v4:*", "msr:v5:*", "msr:v6:*"} {
 		iter := client.Scan(ctx, 0, pattern, 100).Iterator()
 		for iter.Next(ctx) {
 			if err := client.Del(ctx, iter.Val()).Err(); err != nil {

@@ -211,6 +211,7 @@ func selectRuleBased(candidates []Candidate, request RequestFacts, config *RuleC
 		Candidates:  available,
 		Excluded:    excluded,
 		MatchedRule: rule.Name,
+		RuleIndex:   &matched,
 	}, nil
 }
 

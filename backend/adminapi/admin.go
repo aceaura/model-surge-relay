@@ -8,8 +8,17 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
+
+	"github.com/aceaura/model-surge-relay/backend/chat"
+	"github.com/aceaura/model-surge-relay/backend/config"
+	"github.com/aceaura/model-surge-relay/backend/reqlog"
+	"github.com/aceaura/model-surge-relay/backend/settings"
+	"github.com/aceaura/model-surge-relay/backend/svclog"
+	"github.com/aceaura/model-surge-relay/backend/trace"
 
 	"github.com/aceaura/model-surge-relay/backend/apperr"
+	"github.com/aceaura/model-surge-relay/backend/capability"
 	"github.com/aceaura/model-surge-relay/backend/domain"
 	"github.com/aceaura/model-surge-relay/backend/gateway"
 	"github.com/aceaura/model-surge-relay/backend/protocol"
@@ -20,9 +29,14 @@ import (
 )
 
 type Server struct {
-	Store    *store.Store
-	Runtime  *runtime.Manager
-	AdminKey string
+	Store       *store.Store
+	Runtime     *runtime.Manager
+	AdminKey    string
+	Settings    *settings.Service
+	Config      *config.Config
+	Logs        *reqlog.Repo
+	ServiceLogs *svclog.Ring
+	Chat        *chat.Service
 }
 
 func (s *Server) Handler() http.Handler {
@@ -49,6 +63,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /admin/runtime", s.listRuntime)
 	mux.HandleFunc("DELETE /admin/runtime/{upstream_id}", s.resetRuntime)
+	s.registerSystemRoutes(mux)
 	return requireBearer(s.AdminKey, mux)
 }
 
@@ -369,11 +384,20 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 	}
 	raw := input.Body
 	if len(raw) == 0 {
-		raw, err = json.Marshal(map[string]string{"model": route.Downstream.Name})
-		if err != nil {
-			writeError(w, apperr.New(apperr.Internal, "build dry-run request"))
-			return
-		}
+		raw = json.RawMessage(`{}`)
+	}
+	var bodyMap map[string]any
+	if err := json.Unmarshal(raw, &bodyMap); err != nil || bodyMap == nil {
+		writeError(w, apperr.Field(apperr.InvalidRequest, "body", "invalid native request body"))
+		return
+	}
+	if model, ok := bodyMap["model"].(string); !ok || model == "" {
+		bodyMap["model"] = route.Downstream.Name
+	}
+	raw, err = json.Marshal(bodyMap)
+	if err != nil {
+		writeError(w, apperr.New(apperr.Internal, "build dry-run request"))
+		return
 	}
 	_, stream, err := protocol.For(input.Protocol).ParseRequest(raw)
 	if err != nil {
@@ -389,7 +413,11 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 	if policy.Config != nil {
 		affinity = policy.Config.Affinity
 	}
-	facts := gateway.BuildRequestFacts(raw, input.Protocol, stream, headers, affinity)
+	facts, err := gateway.BuildRequestFactsChecked(raw, input.Protocol, stream, headers, affinity)
+	if err != nil {
+		writeError(w, apperr.Field(apperr.InvalidRequest, "body", "invalid request capability fields"))
+		return
+	}
 	states, err := s.Runtime.States(r.Context())
 	if err != nil {
 		writeError(w, err)
@@ -403,7 +431,7 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 	effective := policy.EffectiveStrategy()
 	options := router.SelectionOptions{
 		Seed: input.Seed, Request: facts, Inflight: s.Runtime.InflightSnapshot(),
-		Usage: dryRunUsageSnapshot(windows),
+		Usage: dryRunUsageSnapshot(windows), Explain: true,
 	}
 	if policy.Mode == domain.OrderStickyFailover {
 		options.ActiveUpstreamID, err = s.Store.ActiveUpstream(r.Context(), policy.ID, input.Protocol)
@@ -424,6 +452,28 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 	tried := make(map[string]bool, len(input.TriedIDs))
 	for _, id := range input.TriedIDs {
 		tried[id] = true
+	}
+	_, plans, capableIDs := gateway.StaticCapabilityPlan(route, input.Protocol, facts.Requirements, facts.Body)
+	capabilityRejected := gateway.ProtocolEligibleCount(route, input.Protocol) > 0 && len(capableIDs) == 0
+	type planPreview struct {
+		ID         string `json:"id"`
+		Name       string `json:"name"`
+		PlanStatus string `json:"plan_status"`
+		Mode       string `json:"mode,omitempty"`
+		Effective  string `json:"effective,omitempty"`
+		Adjusted   bool   `json:"adjusted"`
+	}
+	previews := make([]planPreview, 0, len(route.Policy.Upstreams))
+	for _, edge := range route.Policy.Upstreams {
+		plan, ok := plans[edge.Upstream.ID]
+		status := capability.StatusUnsupported
+		if ok {
+			status = plan.Status
+		}
+		previews = append(previews, planPreview{
+			ID: edge.Upstream.ID, Name: edge.Upstream.Name, PlanStatus: string(status),
+			Mode: plan.Mode, Effective: plan.EffectiveInfo, Adjusted: plan.Adjusted,
+		})
 	}
 	selected := router.Select(route, states, input.Protocol, tried, options)
 	if selected.Err != nil {
@@ -457,12 +507,20 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 		maxAttempts = len(candidates)
 	}
 	excluded := append([]router.Excluded{}, selected.Excluded...)
+	traceRecord := trace.RecordDryRun(route, input.Protocol, facts, trace.RetrySummaryFromStrategy(effective.Config),
+		effective.Config.MaxAttempts, options.Offset, input.Seed, options.ActiveUpstreamID, router.NeedsOffset(policy, facts), selected, time.Now(), capabilityRejected)
+	requirementsSummary := map[string]any{
+		"has_images": facts.Requirements.HasImages, "image_count": facts.Requirements.ImageCount,
+		"effort_kind": facts.Requirements.EffortKind, "effort_name": facts.Requirements.EffortName,
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"requirements": requirementsSummary, "requirements_satisfied": !capabilityRejected, "plan_preview": previews,
 		"policy_id": policy.ID, "policy_name": policy.Name, "mode": policy.Mode,
 		"effective_order": effective.Mode, "max_attempts": maxAttempts,
 		"offset": options.Offset, "seed": input.Seed, "active_upstream_id": options.ActiveUpstreamID,
 		"matched_rule": selected.MatchedRule, "session_key_found": selected.SessionKeyFound,
-		"candidates": candidates, "excluded": excluded,
+		"candidates": candidates, "excluded": excluded, "scores": selected.Scores,
+		"fallback": selected.Fallback, "trace": traceRecord,
 	})
 }
 

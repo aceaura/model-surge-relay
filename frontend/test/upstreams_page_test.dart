@@ -10,6 +10,7 @@ import 'package:msr_admin/pages/upstreams_page.dart';
 import 'package:msr_admin/ui/collapsible_section.dart';
 import 'package:msr_admin/ui/draft_guard.dart';
 import 'package:msr_admin/ui/logo_picker.dart';
+import 'package:msr_admin/ui/page_header.dart';
 import 'package:msr_admin/ui/styled_dropdown.dart';
 import 'package:msr_admin/ui/upstream_avatar.dart';
 
@@ -32,6 +33,7 @@ Map<String, dynamic> _upstreamJson({
   List<String> strip = const [],
   Map<String, dynamic>? logo,
   Map<String, dynamic>? routing,
+  Map<String, dynamic>? capabilities,
   List<Map<String, dynamic>>? efforts,
   String? effortFormat,
   String? effortIn,
@@ -52,6 +54,7 @@ Map<String, dynamic> _upstreamJson({
   'enabled': enabled,
   'logo': ?logo,
   'routing': ?routing,
+  'capabilities': ?capabilities,
   'efforts': ?efforts,
   'effort_format': ?effortFormat,
   'effort_in': ?effortIn,
@@ -90,6 +93,9 @@ class _Server {
       strip: List<String>.from(write['strip'] as List),
       logo: Map<String, dynamic>.from(write['logo'] as Map),
       routing: Map<String, dynamic>.from(write['routing'] as Map),
+      capabilities: write['capabilities'] == null
+          ? null
+          : Map<String, dynamic>.from(write['capabilities'] as Map),
       efforts: [
         for (final effort in write['efforts'] as List)
           Map<String, dynamic>.from(effort as Map),
@@ -278,6 +284,7 @@ void main() {
     final server = _Server(upstreams: const []);
     await _pump(tester, server);
     expect(find.text('还没有上游，点击右上角新建完整端点。'), findsOneWidget);
+    expect(tester.widget<PageHeader>(find.byType(PageHeader)).crumb, isNull);
     expect(
       server.requests.where((request) => request.url.path.contains('/groups')),
       isEmpty,
@@ -367,6 +374,7 @@ void main() {
     expect(created['effort_off'], isEmpty);
     expect(created['effort_budgets'], isEmpty);
     expect(created['effort_enabled'], isTrue);
+    expect(created['capabilities'], const UpstreamCapabilities().toJson());
     expect(created['strip'], ['metadata.user_id']);
     expect(find.text('New endpoint'), findsOneWidget);
   });
@@ -436,9 +444,10 @@ void main() {
 
     expect(find.byKey(const Key('upstream-form-avatar')), findsOneWidget);
     expect(find.byType(LogoPicker), findsOneWidget);
-    expect(find.byType(CollapsibleSection), findsNWidgets(6));
+    expect(find.byType(CollapsibleSection), findsNWidgets(7));
     expect(find.text('基本信息'), findsOneWidget);
-    expect(find.text('推理档'), findsOneWidget);
+    expect(find.text('原生能力声明'), findsOneWidget);
+    expect(find.text('推理参数转换'), findsOneWidget);
     expect(find.text('自定义 headers'), findsOneWidget);
     expect(find.text('附加参数'), findsOneWidget);
     expect(find.text('路由元数据'), findsOneWidget);
@@ -1094,6 +1103,296 @@ void main() {
     expect(find.byKey(const Key('upstream-effort-section')), findsNothing);
   });
 
+  testWidgets('编辑上游原生能力声明回显并在脏检查后 PUT 完整 capabilities', (tester) async {
+    final server = _Server(
+      upstreams: [
+        _upstreamJson(
+          id: 'm1',
+          name: 'Capable',
+          routing: const {
+            'capabilities': ['routing-tag'],
+          },
+          capabilities: const {
+            'vision': 'supported',
+            'reasoning': {
+              'support': 'supported',
+              'levels_known': true,
+              'levels': ['low', 'high'],
+              'supports_off': 'supported',
+              'supports_budget': 'unsupported',
+            },
+          },
+          efforts: const [
+            {'name': 'low', 'value': 'medium'},
+          ],
+          effortEnabled: false,
+        ),
+      ],
+    );
+    await _pump(tester, server);
+    await tester.tap(find.byTooltip('编辑上游'));
+    await tester.pumpAndSettle();
+
+    bool dirty() => tester
+        .state<UpstreamsPageState>(find.byType(UpstreamsPage))
+        .hasDirtyDraft;
+
+    expect(
+      _dropdownValue(tester, const Key('upstream-cap-vision')),
+      'supported',
+    );
+    expect(
+      _dropdownValue(tester, const Key('upstream-cap-reasoning-support')),
+      'supported',
+    );
+    expect(
+      _dropdownValue(tester, const Key('upstream-cap-supports-off')),
+      'supported',
+    );
+    expect(
+      _dropdownValue(tester, const Key('upstream-cap-supports-budget')),
+      'unsupported',
+    );
+    expect(
+      tester
+          .widget<Switch>(find.byKey(const Key('upstream-cap-levels-known')))
+          .value,
+      isTrue,
+    );
+    final levelsFinder = find.byKey(const Key('upstream-cap-levels'));
+    expect(tester.widget<TextFormField>(levelsFinder).enabled, isTrue);
+    expect(
+      tester.widget<TextFormField>(levelsFinder).controller!.text,
+      'low, high',
+    );
+    expect(dirty(), isFalse);
+    expect(
+      tester
+          .getRect(
+            find.byKey(const Key('upstream-native-capabilities-section')),
+          )
+          .top,
+      lessThan(
+        tester.getRect(find.byKey(const Key('upstream-effort-section'))).top,
+      ),
+    );
+
+    await _select(
+      tester,
+      const Key('upstream-cap-vision'),
+      'unsupported',
+      label: '不支持',
+    );
+    expect(dirty(), isTrue);
+    await _select(
+      tester,
+      const Key('upstream-cap-vision'),
+      'supported',
+      label: '支持',
+    );
+    expect(dirty(), isFalse);
+
+    await _tapKey(tester, const Key('upstream-cap-levels-known'));
+    expect(dirty(), isTrue);
+    expect(tester.widget<TextFormField>(levelsFinder).enabled, isFalse);
+    await _tapKey(tester, const Key('upstream-cap-levels-known'));
+    expect(dirty(), isFalse);
+    expect(tester.widget<TextFormField>(levelsFinder).enabled, isTrue);
+    expect(
+      tester.widget<TextFormField>(levelsFinder).controller!.text,
+      'low, high',
+    );
+
+    await _enter(tester, levelsFinder, 'medium, low, medium, ');
+    expect(dirty(), isTrue);
+    expect(find.textContaining('空项与重复档位'), findsOneWidget);
+    await _select(
+      tester,
+      const Key('upstream-cap-reasoning-support'),
+      'unsupported',
+      label: '不支持',
+    );
+    await _select(
+      tester,
+      const Key('upstream-cap-supports-off'),
+      'unknown',
+      label: '未知',
+    );
+    await _select(
+      tester,
+      const Key('upstream-cap-supports-budget'),
+      'supported',
+      label: '支持',
+    );
+    await _select(
+      tester,
+      const Key('upstream-cap-vision'),
+      'unsupported',
+      label: '不支持',
+    );
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-api-key-field')),
+      'replacement-secret',
+    );
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+
+    expect(server.writes, hasLength(1));
+    expect(server.writes.single.method, 'PUT');
+    final body = server.writeBody();
+    expect(body['capabilities'], {
+      'vision': 'unsupported',
+      'reasoning': {
+        'support': 'unsupported',
+        'levels_known': true,
+        'levels': ['medium', 'low'],
+        'supports_off': 'unknown',
+        'supports_budget': 'supported',
+      },
+    });
+    expect(body['routing']['capabilities'], ['routing-tag']);
+    expect(body['efforts'], [
+      {'name': 'low', 'value': 'medium'},
+    ]);
+    expect(body['effort_enabled'], isFalse);
+    expect(server.upstreams.single['capabilities'], body['capabilities']);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('旧上游缺少 capabilities 默认全 unknown 且保存 PUT 携带安全默认值', (tester) async {
+    final server = _Server(upstreams: [_upstreamJson(id: 'legacy')]);
+    await _pump(tester, server);
+    await tester.tap(find.byTooltip('编辑上游'));
+    await tester.pumpAndSettle();
+
+    expect(_dropdownValue(tester, const Key('upstream-cap-vision')), 'unknown');
+    expect(
+      _dropdownValue(tester, const Key('upstream-cap-reasoning-support')),
+      'unknown',
+    );
+    expect(
+      _dropdownValue(tester, const Key('upstream-cap-supports-off')),
+      'unknown',
+    );
+    expect(
+      _dropdownValue(tester, const Key('upstream-cap-supports-budget')),
+      'unknown',
+    );
+    expect(
+      tester
+          .widget<Switch>(find.byKey(const Key('upstream-cap-levels-known')))
+          .value,
+      isFalse,
+    );
+    final levels = tester.widget<TextFormField>(
+      find.byKey(const Key('upstream-cap-levels')),
+    );
+    expect(levels.enabled, isFalse);
+
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-api-key-field')),
+      'secret',
+    );
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+
+    expect(server.writes, hasLength(1));
+    expect(server.writeBody()['capabilities'], {
+      'vision': 'unknown',
+      'reasoning': {
+        'support': 'unknown',
+        'levels_known': false,
+        'levels': null,
+        'supports_off': 'unknown',
+        'supports_budget': 'unknown',
+      },
+    });
+  });
+
+  testWidgets('新建原生能力表单三态无括号标签且 levels_known 关闭提交 null', (tester) async {
+    final server = _Server(upstreams: const []);
+    await _pump(tester, server);
+    await _openCreate(tester);
+
+    for (final label in [
+      '原生能力声明',
+      '识图能力',
+      '推理能力',
+      '档位列表已明确',
+      '档位列表',
+      '可关闭思考',
+      '支持预算推理',
+      '推理参数转换',
+      '转换外部原生推理参数',
+    ]) {
+      expect(find.text(label), findsOneWidget, reason: label);
+    }
+    expect(find.textContaining('不代表模型是否支持推理'), findsOneWidget);
+    expect(find.text('识图能力（vision）'), findsNothing);
+    expect(find.text('支持（supported）'), findsNothing);
+    expect(find.text('未知（unknown）'), findsNothing);
+
+    await _tapKey(tester, const Key('upstream-cap-levels-known'));
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-cap-levels')),
+      'low, high',
+    );
+    await _select(
+      tester,
+      const Key('upstream-cap-vision'),
+      'supported',
+      label: '支持',
+    );
+    await _select(
+      tester,
+      const Key('upstream-cap-reasoning-support'),
+      'supported',
+      label: '支持',
+    );
+    await _select(
+      tester,
+      const Key('upstream-cap-supports-off'),
+      'supported',
+      label: '支持',
+    );
+    await _select(
+      tester,
+      const Key('upstream-cap-supports-budget'),
+      'supported',
+      label: '支持',
+    );
+    // 再关闭档位列表明确开关：输入保留但提交 levels=null。
+    await _tapKey(tester, const Key('upstream-cap-levels-known'));
+
+    await _fillRequired(tester, 'Native caps');
+    await _expandSection(tester, '路由元数据');
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-routing-capabilities-field')),
+      'tools, vision',
+    );
+    await tester.tap(find.text('创建'));
+    await tester.pumpAndSettle();
+
+    expect(server.writes, hasLength(1));
+    final body = server.writeBody();
+    expect(body['capabilities'], {
+      'vision': 'supported',
+      'reasoning': {
+        'support': 'supported',
+        'levels_known': false,
+        'levels': null,
+        'supports_off': 'supported',
+        'supports_budget': 'supported',
+      },
+    });
+    expect(body['routing']['capabilities'], ['tools', 'vision']);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('推理档与参数区在 900×600 窗口可滚动访问且无溢出', (tester) async {
     final server = _Server(upstreams: const []);
     await _pump(tester, server);
@@ -1101,6 +1400,18 @@ void main() {
     await tester.pumpAndSettle();
     await _openCreate(tester);
 
+    await _tapKey(tester, const Key('upstream-cap-levels-known'));
+    await _enter(
+      tester,
+      find.byKey(const Key('upstream-cap-levels')),
+      'low, high',
+    );
+    await _select(
+      tester,
+      const Key('upstream-cap-vision'),
+      'supported',
+      label: '支持',
+    );
     await _tapKey(tester, const Key('upstream-effort-add'));
     await _select(
       tester,

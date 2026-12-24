@@ -206,14 +206,15 @@ type UsageWindows struct {
 
 // RequestFacts is the complete, already-decoded input needed by every strategy.
 type RequestFacts struct {
-	Protocol     string            `json:"protocol"`
-	Stream       bool              `json:"stream"`
-	Headers      map[string]string `json:"headers"`
-	Body         map[string]any    `json:"body"`
-	Text         string            `json:"text"`
-	RawBytes     int64             `json:"raw_bytes"`
-	OutputTokens int64             `json:"output_tokens"`
-	SessionKey   string            `json:"session_key"`
+	Protocol     string              `json:"protocol"`
+	Stream       bool                `json:"stream"`
+	Headers      map[string]string   `json:"headers"`
+	Body         map[string]any      `json:"body"`
+	Text         string              `json:"text"`
+	RawBytes     int64               `json:"raw_bytes"`
+	OutputTokens int64               `json:"output_tokens"`
+	SessionKey   string              `json:"session_key"`
+	Requirements RequestRequirements `json:"requirements"`
 }
 
 // Options contains independent strategy configuration. Nil pointers use defaults.
@@ -222,6 +223,33 @@ type Options struct {
 	Affinity *AffinityConfig `json:"affinity,omitempty"`
 	Cost     *CostConfig     `json:"cost,omitempty"`
 	Rule     *RuleConfig     `json:"rule,omitempty"`
+
+	// Explain enables observation-only scoring metadata. It never participates
+	// in candidate ordering and false does not allocate a Scores map.
+	Explain bool `json:"-"`
+}
+
+// Explanation describes the inputs and ordering key for one candidate. Numeric
+// pointers preserve meaningful zero values while omitting inapplicable fields.
+type Explanation struct {
+	Score               *float64 `json:"score,omitempty"`
+	EstimatedCost       *float64 `json:"estimated_cost,omitempty"`
+	QuotaUtilization    *float64 `json:"quota_utilization,omitempty"`
+	EstimatedTTFT       *float64 `json:"estimated_ttft,omitempty"`
+	EstimatedThroughput *float64 `json:"estimated_throughput,omitempty"`
+	ColdStart           *bool    `json:"cold_start,omitempty"`
+	Explore             *bool    `json:"explore,omitempty"`
+	AffinityHit         *bool    `json:"affinity_hit,omitempty"`
+	WeightShare         *float64 `json:"weight_share,omitempty"`
+	Note                string   `json:"note,omitempty"`
+}
+
+// FallbackInfo identifies a fallback strategy and why it was entered. Order
+// and Reason deliberately serialize as null when no fallback was used.
+type FallbackInfo struct {
+	Used   bool    `json:"used"`
+	Order  *string `json:"order"`
+	Reason *string `json:"reason"`
 }
 
 // Exclusion records why an upstream is absent from Candidates.
@@ -232,8 +260,11 @@ type Exclusion struct {
 
 // Result always contains non-nil Candidates and Excluded slices.
 type Result struct {
-	Candidates      []Candidate `json:"candidates"`
-	Excluded        []Exclusion `json:"excluded"`
-	MatchedRule     string      `json:"matched_rule,omitempty"`
-	SessionKeyFound bool        `json:"session_key_found"`
+	Candidates      []Candidate            `json:"candidates"`
+	Excluded        []Exclusion            `json:"excluded"`
+	MatchedRule     string                 `json:"matched_rule,omitempty"`
+	RuleIndex       *int                   `json:"rule_index,omitempty"`
+	SessionKeyFound bool                   `json:"session_key_found"`
+	Scores          map[string]Explanation `json:"scores,omitempty"`
+	Fallback        *FallbackInfo          `json:"fallback,omitempty"`
 }

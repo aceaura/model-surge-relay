@@ -41,7 +41,7 @@ services:
     container_name: model-surge-relay-backend
     build: ./backend
     environment:
-      MSR_GATEWAY_KEY: ${MSR_GATEWAY_KEY:?MSR_GATEWAY_KEY is required}
+      MSR_GATEWAY_KEY: ${MSR_GATEWAY_KEY:-}
       MSR_ADMIN_KEY: ${MSR_ADMIN_KEY:?MSR_ADMIN_KEY is required}
       MSR_PG_DSN: postgres://msr:${MSR_PG_PASSWORD:-msr}@postgres:5432/msr?sslmode=disable
       MSR_REDIS_ADDR: redis:6379

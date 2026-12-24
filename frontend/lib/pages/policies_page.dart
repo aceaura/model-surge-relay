@@ -6,6 +6,7 @@ import '../theme.dart';
 import '../ui/draft_guard.dart';
 import '../ui/feedback.dart';
 import '../ui/hover_card.dart';
+import '../ui/icon_tag.dart';
 import '../ui/page_header.dart';
 import '../ui/summary_band.dart';
 import 'policy_form.dart';
@@ -321,7 +322,6 @@ class PoliciesPageState extends State<PoliciesPage> {
       children: [
         PageHeader(
           title: '分组',
-          crumb: '管理',
           count: policies.length,
           trailing: [
             FilledButton.icon(
@@ -335,7 +335,7 @@ class PoliciesPageState extends State<PoliciesPage> {
         SummaryBand(
           summary: '已配置 ${policies.length} 个分组',
           stats: [
-            BandStat('启用', enabled, tone: BandTone.success),
+            BandStat('启用', enabled),
             BandStat('禁用', policies.length - enabled),
             for (var index = 0; index < selectionOrders.length; index++)
               if (policies.any(
@@ -346,11 +346,6 @@ class PoliciesPageState extends State<PoliciesPage> {
                   policies
                       .where((policy) => policy.mode == selectionOrders[index])
                       .length,
-                  tone: switch (index) {
-                    0 => BandTone.primary,
-                    1 => BandTone.violet,
-                    _ => BandTone.warn,
-                  },
                 ),
           ],
           searchHint: '搜索名称、备注或调度模式，空格分隔多关键字取交集',
@@ -443,11 +438,7 @@ class PoliciesPageState extends State<PoliciesPage> {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      StatusPill(
-                        label: policyModeLabel(policy.mode),
-                        color: t.primaryInk,
-                        background: t.primarySoft,
-                      ),
+                      IconTag(label: policyModeLabel(policy.mode)),
                     ],
                   ),
                   const SizedBox(height: 4),
@@ -508,7 +499,6 @@ class PoliciesPageState extends State<PoliciesPage> {
               '删除分组',
               busy ? null : () => _delete(policy),
               t,
-              danger: true,
             ),
           ],
         ),
@@ -520,11 +510,10 @@ class PoliciesPageState extends State<PoliciesPage> {
     IconData icon,
     String tooltip,
     VoidCallback? onPressed,
-    AppTokens t, {
-    bool danger = false,
-  }) => IconButton(
+    AppTokens t,
+  ) => IconButton(
     tooltip: tooltip,
-    icon: Icon(icon, size: 18, color: danger ? t.danger : t.faint),
+    icon: Icon(icon, size: 18, color: t.faint),
     splashRadius: 18,
     visualDensity: VisualDensity.compact,
     onPressed: onPressed,

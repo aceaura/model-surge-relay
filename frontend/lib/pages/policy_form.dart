@@ -581,6 +581,8 @@ class _PolicyFormState extends State<PolicyForm> {
                 _upstreamsSection(),
                 const SizedBox(height: 26),
                 _strategySection(),
+                const SizedBox(height: 26),
+                _capabilitiesSection(),
               ],
             ),
           ),
@@ -1046,6 +1048,18 @@ class _PolicyFormState extends State<PolicyForm> {
         '微单位/百万 Token\n单次请求 ${pricing.requestMicros} 微单位';
   }
 
+  Widget _capabilitiesSection() {
+    final members = [for (final binding in _bindings) binding.upstream];
+    return CollapsibleSection(
+      key: const Key('policy-capabilities-section'),
+      icon: Icons.hub_outlined,
+      title: '成员原生能力概览',
+      subtitle: '${members.length} 个已选成员 · 按协议汇总识图与推理档',
+      initiallyExpanded: false,
+      child: _CapabilitiesContent(members: members),
+    );
+  }
+
   Widget _upstreamsSection() => CollapsibleSection(
     key: const Key('policy-upstreams-section'),
     icon: Icons.dns_outlined,
@@ -1388,4 +1402,359 @@ class _PolicyFormState extends State<PolicyForm> {
       child: MouseRegion(cursor: SystemMouseCursors.grab, child: row),
     );
   }
+}
+
+class _CapabilitiesContent extends StatelessWidget {
+  const _CapabilitiesContent({required this.members});
+
+  static const explanation =
+      '混合组可保存；带显式图片或档位的请求只调度到满足条件的成员，未指定需求仍按分组策略选择。';
+
+  final List<Upstream> members;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final grouped = <String, List<Upstream>>{};
+    for (final member in members) {
+      grouped.putIfAbsent(member.protocol, () => []).add(member);
+    }
+    final orderedProtocols = [
+      for (final protocol in protocols)
+        if (grouped.containsKey(protocol)) protocol,
+      ...grouped.keys
+          .where((protocol) => !protocols.contains(protocol))
+          .toList()
+        ..sort(),
+    ];
+
+    return Column(
+      key: const Key('policy-capabilities-overview'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (members.isEmpty)
+          Text(
+            '尚未选择成员；勾选上游后按协议汇总识图与推理档。',
+            style: TextStyle(fontSize: 12, color: t.faint),
+          )
+        else
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 180),
+            child: SingleChildScrollView(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final twoColumns =
+                      constraints.maxWidth.isFinite &&
+                      constraints.maxWidth >= 680;
+                  final width = twoColumns
+                      ? (constraints.maxWidth - 8) / 2
+                      : constraints.maxWidth;
+                  return Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final protocol in orderedProtocols)
+                        SizedBox(
+                          width: width.isFinite && width > 0 ? width : null,
+                          child: _protocolBox(
+                            context,
+                            protocol,
+                            grouped[protocol]!,
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        const SizedBox(height: 8),
+        Text(
+          explanation,
+          key: const Key('policy-capabilities-note'),
+          style: TextStyle(fontSize: 11.5, height: 1.4, color: t.dim),
+        ),
+      ],
+    );
+  }
+
+  Widget _protocolBox(
+    BuildContext context,
+    String protocol,
+    List<Upstream> protocolMembers,
+  ) {
+    final t = context.tokens;
+    final summary = _ProtocolCapabilitySummary.of(protocol, protocolMembers);
+    return Container(
+      key: Key('policy-cap-protocol-$protocol'),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: t.bg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: t.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  protocolLabel(protocol),
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: t.ink,
+                  ),
+                ),
+              ),
+              if (summary.mixed) ...[
+                const SizedBox(width: 4),
+                _tag('mixed', t.warn, t.warn.withValues(alpha: .12)),
+              ],
+              if (summary.unknown) ...[
+                const SizedBox(width: 4),
+                _tag('unknown', t.faint, t.surface),
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'common 识图：${summary.visionLabel}（${summary.visionCommon}）· 支持 '
+            '${summary.visionSupported}/${summary.count}',
+            key: Key('policy-cap-vision-$protocol'),
+            style: TextStyle(fontSize: 11.5, color: t.ink),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            '原生档位：${summary.levelsText}',
+            style: TextStyle(fontSize: 11.5, color: t.dim),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            '映射档名：${summary.effortNamesText}',
+            style: TextStyle(fontSize: 11.5, color: t.dim),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            '关闭思考：${_shortTri(summary.offCommon)} · '
+            '预算推理：${_shortTri(summary.budgetCommon)}',
+            style: TextStyle(fontSize: 11.5, color: t.dim),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'profiles：${summary.profiles.length} 种成员能力组合（去重，不取并集）',
+            key: Key('policy-cap-profiles-$protocol'),
+            style: TextStyle(fontSize: 11, color: t.faint),
+          ),
+          if (summary.profiles.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              summary.profilePreview,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 10.5, color: t.faint),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _tag(String label, Color foreground, Color background) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+    decoration: BoxDecoration(
+      color: background,
+      borderRadius: BorderRadius.circular(4),
+    ),
+    child: Text(
+      label,
+      style: TextStyle(
+        fontSize: 10,
+        fontWeight: FontWeight.w600,
+        color: foreground,
+      ),
+    ),
+  );
+}
+
+String _shortTri(String value) => switch (value) {
+  triSupported => '支持',
+  triUnsupported => '不支持',
+  'mixed' => 'mixed',
+  _ => 'unknown',
+};
+
+String _commonTri(Iterable<String> values) {
+  final set = values.toSet();
+  if (set.isEmpty) return triUnknown;
+  if (set.length == 1) return set.first;
+  if (set.contains(triUnknown)) return triUnknown;
+  return 'mixed';
+}
+
+List<String> _sortedUnique(Iterable<String> values) {
+  final result = {
+    for (final value in values)
+      if (value.trim().isNotEmpty) value.trim(),
+  }.toList();
+  result.sort();
+  return result;
+}
+
+List<String> _intersectSorted(Iterable<List<String>> sets) {
+  final list = sets.toList();
+  if (list.isEmpty) return const [];
+  var common = _sortedUnique(list.first).toSet();
+  for (final values in list.skip(1)) {
+    common = common.intersection(values.toSet());
+  }
+  return common.toList()..sort();
+}
+
+class _ProtocolCapabilitySummary {
+  _ProtocolCapabilitySummary({
+    required this.count,
+    required this.visionCommon,
+    required this.visionLabel,
+    required this.visionSupported,
+    required this.mixed,
+    required this.unknown,
+    required this.levelsText,
+    required this.effortNamesText,
+    required this.offCommon,
+    required this.budgetCommon,
+    required this.profiles,
+    required this.profilePreview,
+  });
+
+  factory _ProtocolCapabilitySummary.of(
+    String protocol,
+    List<Upstream> members,
+  ) {
+    final visions = [for (final member in members) member.capabilities.vision];
+    final visionCommon = _commonTri(visions);
+    final visionSet = visions.toSet();
+    final visionLabel = switch (visionCommon) {
+      triSupported => '全支持',
+      triUnsupported => '无支持',
+      'mixed' => '部分支持',
+      _ => '未知',
+    };
+
+    final allLevelsKnown = members.every(
+      (member) => member.capabilities.reasoning.levelsKnown,
+    );
+    final commonLevels = allLevelsKnown
+        ? _intersectSorted([
+            for (final member in members)
+              member.capabilities.reasoning.levels ?? const <String>[],
+          ])
+        : const <String>[];
+    final levelsText = !allLevelsKnown
+        ? '未全员明确（levels_known=false）'
+        : commonLevels.isEmpty
+        ? '[]（无共同原生档）'
+        : '[${commonLevels.join(', ')}]';
+
+    final allEffortsClosed = members.every(
+      (member) => member.efforts.isNotEmpty,
+    );
+    final commonEffortNames = allEffortsClosed
+        ? _intersectSorted([
+            for (final member in members)
+              [for (final entry in member.efforts) entry.name],
+          ])
+        : const <String>[];
+    final effortNamesText = !allEffortsClosed
+        ? '非全员映射闭集'
+        : commonEffortNames.isEmpty
+        ? '[]（无共同映射档名）'
+        : '[${commonEffortNames.join(', ')}]';
+
+    final offCommon = _commonTri([
+      for (final member in members) member.capabilities.reasoning.supportsOff,
+    ]);
+    final budgetCommon = _commonTri([
+      for (final member in members)
+        member.capabilities.reasoning.supportsBudget,
+    ]);
+
+    // profiles 由真实成员元组去重排序得到，绝不做 vision × effort 笛卡尔积，
+    // 也不写入上游 ID、名称、native_model、URL 或密钥。
+    final profileLabels = <String, String>{};
+    for (final member in members) {
+      final cap = member.capabilities;
+      final reasoning = cap.reasoning;
+      final levels = reasoning.levelsKnown
+          ? _sortedUnique(reasoning.levels ?? const <String>[])
+          : <String>[];
+      final effortNames = member.efforts.isNotEmpty
+          ? _sortedUnique([for (final entry in member.efforts) entry.name])
+          : <String>[];
+      final tuple = <String, dynamic>{
+        'effort_names': effortNames,
+        'effort_names_known': member.efforts.isNotEmpty,
+        'levels': levels,
+        'levels_known': reasoning.levelsKnown,
+        'supports_budget': reasoning.supportsBudget,
+        'supports_off': reasoning.supportsOff,
+        'vision': cap.vision,
+      };
+      final key = jsonEncode(tuple);
+      final levelsLabel = reasoning.levelsKnown
+          ? (levels.isEmpty ? '[]' : '[${levels.join('/')}]')
+          : '未知档位';
+      profileLabels.putIfAbsent(
+        key,
+        () =>
+            'vision=${cap.vision}, levels=$levelsLabel, '
+            'off=${reasoning.supportsOff}, budget=${reasoning.supportsBudget}',
+      );
+    }
+    final sortedKeys = profileLabels.keys.toList()..sort();
+    final profiles = [for (final key in sortedKeys) profileLabels[key]!];
+
+    final hasUnknown =
+        visionSet.contains(triUnknown) ||
+        offCommon == triUnknown ||
+        budgetCommon == triUnknown ||
+        !allLevelsKnown;
+    final hasMixed =
+        visionSet.length > 1 ||
+        offCommon == 'mixed' ||
+        budgetCommon == 'mixed' ||
+        profiles.length > 1;
+
+    return _ProtocolCapabilitySummary(
+      count: members.length,
+      visionCommon: visionCommon,
+      visionLabel: visionLabel,
+      visionSupported: visions.where((value) => value == triSupported).length,
+      mixed: hasMixed,
+      unknown: hasUnknown,
+      levelsText: levelsText,
+      effortNamesText: effortNamesText,
+      offCommon: offCommon,
+      budgetCommon: budgetCommon,
+      profiles: profiles,
+      profilePreview: profiles.length <= 2
+          ? profiles.join('；')
+          : '${profiles.take(2).join('；')}；… 另 ${profiles.length - 2} 种组合',
+    );
+  }
+
+  final int count;
+  final String visionCommon;
+  final String visionLabel;
+  final int visionSupported;
+  final bool mixed;
+  final bool unknown;
+  final String levelsText;
+  final String effortNamesText;
+  final String offCommon;
+  final String budgetCommon;
+  final List<String> profiles;
+  final String profilePreview;
 }

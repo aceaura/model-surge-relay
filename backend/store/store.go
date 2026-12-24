@@ -119,7 +119,7 @@ func validateDownstreamName(name string) error {
 // Upstream CRUD. Upstreams remain independent of every Policy.
 const upstreamColumns = `id, name, protocol, base_url, api_key, native_model, logo, routing,
 	headers_json, defaults, overrides, efforts, effort_format, effort_in, effort_off,
-	effort_budgets, effort_enabled, strip, enabled, created_at, updated_at`
+	effort_budgets, effort_enabled, capabilities, strip, enabled, created_at, updated_at`
 
 func (s *Store) CreateUpstream(ctx context.Context, input domain.UpstreamInput) (domain.Upstream, error) {
 	input, err := domain.NormalizeUpstreamEffort(input)
@@ -129,6 +129,10 @@ func (s *Store) CreateUpstream(ctx context.Context, input domain.UpstreamInput) 
 	input.Routing, err = domain.NormalizeUpstreamRouting(input.Routing)
 	if err != nil {
 		return domain.Upstream{}, err
+	}
+	input.Capabilities, err = domain.NormalizeCapabilities(input.Capabilities)
+	if err != nil {
+		return domain.Upstream{}, apperr.Field(apperr.InvalidRequest, "capabilities", err.Error())
 	}
 	if err := validateUpstream(input); err != nil {
 		return domain.Upstream{}, err
@@ -145,16 +149,17 @@ func (s *Store) CreateUpstream(ctx context.Context, input domain.UpstreamInput) 
 	overrides, _ := json.Marshal(nonNilObject(input.Overrides))
 	efforts, _ := json.Marshal(input.Efforts)
 	effortBudgets, _ := json.Marshal(input.EffortBudgets)
+	capabilities, _ := json.Marshal(input.Capabilities)
 	strip, _ := json.Marshal(nonNilStrip(input.Strip))
 	upstream, err := scanUpstream(s.pool.QueryRow(ctx, `INSERT INTO upstreams
 		(id, name, protocol, base_url, api_key, native_model, logo, routing, headers_json, defaults, overrides,
-		 efforts, effort_format, effort_in, effort_off, effort_budgets, effort_enabled, strip, enabled, created_at, updated_at)
+		 efforts, effort_format, effort_in, effort_off, effort_budgets, effort_enabled, capabilities, strip, enabled, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb,
-			$12::jsonb, $13, $14, $15, $16::jsonb, $17, $18::jsonb, $19, $20, $21)
+			$12::jsonb, $13, $14, $15, $16::jsonb, $17, $18::jsonb, $19::jsonb, $20, $21, $22)
 		RETURNING `+upstreamColumns, id, strings.TrimSpace(input.Name), input.Protocol, cleanBaseURL(input.BaseURL), *input.APIKey,
 		strings.TrimSpace(input.NativeModel), string(logo), string(routing), string(headers), string(defaults), string(overrides),
 		string(efforts), input.EffortFormat, input.EffortIn, input.EffortOff, string(effortBudgets), input.EffortEnabled,
-		string(strip), input.Enabled, now, now))
+		string(capabilities), string(strip), input.Enabled, now, now))
 	if err != nil {
 		return domain.Upstream{}, err
 	}
@@ -189,6 +194,10 @@ func (s *Store) UpdateUpstream(ctx context.Context, id string, input domain.Upst
 	if err != nil {
 		return domain.Upstream{}, err
 	}
+	input.Capabilities, err = domain.NormalizeCapabilities(input.Capabilities)
+	if err != nil {
+		return domain.Upstream{}, apperr.Field(apperr.InvalidRequest, "capabilities", err.Error())
+	}
 	if err := validateUpstream(input); err != nil {
 		return domain.Upstream{}, err
 	}
@@ -200,15 +209,16 @@ func (s *Store) UpdateUpstream(ctx context.Context, id string, input domain.Upst
 	overrides, _ := json.Marshal(nonNilObject(input.Overrides))
 	efforts, _ := json.Marshal(input.Efforts)
 	effortBudgets, _ := json.Marshal(input.EffortBudgets)
+	capabilities, _ := json.Marshal(input.Capabilities)
 	strip, _ := json.Marshal(nonNilStrip(input.Strip))
 	upstream, err := scanUpstream(s.pool.QueryRow(ctx, `UPDATE upstreams SET name = $1, protocol = $2, base_url = $3,
 		api_key = $4, native_model = $5, logo = $6::jsonb, routing = $7::jsonb, headers_json = $8::jsonb, defaults = $9::jsonb,
 		overrides = $10::jsonb, efforts = $11::jsonb, effort_format = $12, effort_in = $13, effort_off = $14,
-		effort_budgets = $15::jsonb, effort_enabled = $16, strip = $17::jsonb, enabled = $18, updated_at = $19 WHERE id = $20
+		effort_budgets = $15::jsonb, effort_enabled = $16, capabilities = $17::jsonb, strip = $18::jsonb, enabled = $19, updated_at = $20 WHERE id = $21
 		RETURNING `+upstreamColumns, strings.TrimSpace(input.Name), input.Protocol, cleanBaseURL(input.BaseURL), *input.APIKey,
 		strings.TrimSpace(input.NativeModel), string(logo), string(routing), string(headers), string(defaults), string(overrides),
 		string(efforts), input.EffortFormat, input.EffortIn, input.EffortOff, string(effortBudgets), input.EffortEnabled,
-		string(strip), input.Enabled, now, id))
+		string(capabilities), string(strip), input.Enabled, now, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Upstream{}, apperr.New(apperr.NotFound, "upstream not found")
 	}
@@ -261,15 +271,15 @@ func scanUpstreams(rows pgx.Rows) ([]domain.Upstream, error) {
 func scanUpstream(row scanner) (domain.Upstream, error) {
 	var upstream domain.Upstream
 	var protocol string
-	var headers, defaults, overrides, efforts, effortBudgets, strip, logo, routing []byte
+	var headers, defaults, overrides, efforts, effortBudgets, capabilities, strip, logo, routing []byte
 	if err := row.Scan(&upstream.ID, &upstream.Name, &protocol, &upstream.BaseURL, &upstream.APIKey,
 		&upstream.NativeModel, &logo, &routing, &headers, &defaults, &overrides, &efforts,
 		&upstream.EffortFormat, &upstream.EffortIn, &upstream.EffortOff, &effortBudgets, &upstream.EffortEnabled,
-		&strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
+		&capabilities, &strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
 		return domain.Upstream{}, err
 	}
 	upstream.Protocol = domain.Protocol(protocol)
-	if err := decodeUpstreamJSON(&upstream, logo, routing, headers, defaults, overrides, efforts, effortBudgets, strip); err != nil {
+	if err := decodeUpstreamJSON(&upstream, logo, routing, headers, defaults, overrides, efforts, effortBudgets, capabilities, strip); err != nil {
 		return domain.Upstream{}, err
 	}
 	upstream.CreatedAt = upstream.CreatedAt.UTC()
@@ -277,7 +287,7 @@ func scanUpstream(row scanner) (domain.Upstream, error) {
 	return upstream, nil
 }
 
-func decodeUpstreamJSON(upstream *domain.Upstream, logo, routing, headers, defaults, overrides, efforts, effortBudgets, strip []byte) error {
+func decodeUpstreamJSON(upstream *domain.Upstream, logo, routing, headers, defaults, overrides, efforts, effortBudgets, capabilities, strip []byte) error {
 	if err := json.Unmarshal(logo, &upstream.Logo); err != nil {
 		return errors.New("decode upstream logo")
 	}
@@ -314,6 +324,14 @@ func decodeUpstreamJSON(upstream *domain.Upstream, logo, routing, headers, defau
 	if upstream.EffortBudgets == nil {
 		upstream.EffortBudgets = make(map[string]int)
 	}
+	if err := json.Unmarshal(capabilities, &upstream.Capabilities); err != nil {
+		return errors.New("decode upstream capabilities")
+	}
+	normalizedCapabilities, err := domain.NormalizeCapabilities(upstream.Capabilities)
+	if err != nil {
+		return errors.New("decode upstream capabilities")
+	}
+	upstream.Capabilities = normalizedCapabilities
 	upstream.Strip = make([]string, 0)
 	if err := json.Unmarshal(strip, &upstream.Strip); err != nil {
 		return errors.New("decode upstream strip")

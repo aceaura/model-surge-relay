@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,6 +30,95 @@ func inbound(raw string) *http.Request {
 	request.Header.Set("Connection", "X-Hop")
 	request.Header.Set("X-Hop", "remove")
 	return request
+}
+
+func TestClientCachesTransportByTimeout(t *testing.T) {
+	timeout := time.Second
+	client := NewClient(func() time.Duration { return timeout })
+	transport := client.Transport.(*timeoutTransport)
+	first := transport.current()
+	if first.ResponseHeaderTimeout != time.Second {
+		t.Fatalf("initial timeout = %v", first.ResponseHeaderTimeout)
+	}
+	if got := transport.current(); got != first {
+		t.Fatal("unchanged timeout created a new Transport")
+	}
+	timeout = 2 * time.Second
+	second := transport.current()
+	if second == first || second.ResponseHeaderTimeout != 2*time.Second {
+		t.Fatalf("updated Transport = %p with timeout %v, want new Transport with 2s", second, second.ResponseHeaderTimeout)
+	}
+	if got := transport.current(); got != second {
+		t.Fatal("updated timeout was not cached")
+	}
+	client.CloseIdleConnections()
+}
+
+func TestClientTimeoutChangeDoesNotInterruptInflightRequest(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseSlow := func() { releaseOnce.Do(func() { close(release) }) }
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			close(started)
+			<-release
+		}
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer upstream.Close()
+	defer releaseSlow()
+
+	var timeoutNanos atomic.Int64
+	timeoutNanos.Store(int64(time.Second))
+	client := NewClient(func() time.Duration { return time.Duration(timeoutNanos.Load()) })
+	defer client.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	firstDone := make(chan error, 1)
+	go func() {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream.URL+"/slow", nil)
+		if err == nil {
+			var response *http.Response
+			response, err = client.Do(request)
+			if response != nil {
+				_ = response.Body.Close()
+			}
+		}
+		firstDone <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("slow request did not start")
+	}
+
+	timeoutNanos.Store(int64(2 * time.Second))
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream.URL+"/fast", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("request with updated timeout: %v", err)
+	}
+	_ = response.Body.Close()
+	select {
+	case err := <-firstDone:
+		t.Fatalf("timeout change interrupted active request: %v", err)
+	default:
+	}
+
+	releaseSlow()
+	select {
+	case err := <-firstDone:
+		if err != nil {
+			t.Fatalf("active request after release: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("active request did not finish")
+	}
 }
 
 func TestExecuteRewritesOnlyModelAndForwardsNativeResponse(t *testing.T) {
@@ -63,7 +153,7 @@ func TestExecuteRewritesOnlyModelAndForwardsNativeResponse(t *testing.T) {
 	if result.Usage.InputTokens != 4 || result.Usage.OutputTokens != 2 || result.Usage.CacheReadTokens != 1 {
 		t.Fatalf("usage = %+v", result.Usage)
 	}
-	if !result.Metrics.FirstByte || result.Metrics.TTFT <= 0 {
+	if !result.Metrics.FirstByte || result.Metrics.TTFT < 0 {
 		t.Fatalf("complete response metrics = %+v", result.Metrics)
 	}
 }

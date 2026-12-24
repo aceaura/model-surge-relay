@@ -9,6 +9,7 @@ import 'package:msr_admin/pages/downstreams_page.dart';
 import 'package:msr_admin/pages/dry_run_panel.dart';
 import 'package:msr_admin/ui/collapsible_section.dart';
 import 'package:msr_admin/ui/draft_guard.dart';
+import 'package:msr_admin/ui/page_header.dart';
 
 import 'test_support.dart';
 
@@ -236,8 +237,13 @@ void main() {
     );
     await _pump(tester, server);
 
+    expect(tester.widget<PageHeader>(find.byType(PageHeader)).crumb, isNull);
     expect(find.textContaining('Primary pool'), findsWidgets);
-    expect(find.text('分组 Primary pool · 2 个上游模型'), findsOneWidget);
+    expect(find.textContaining('分组 Primary pool · 2 个上游模型'), findsOneWidget);
+    expect(
+      tester.getSize(find.byKey(const Key('downstream-d1'))).height,
+      lessThan(80),
+    );
     expect(find.text('组绑定'), findsNothing);
     await tester.tap(find.byKey(const Key('downstreams-create')));
     await tester.pumpAndSettle();

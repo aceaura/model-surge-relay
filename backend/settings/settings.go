@@ -1,0 +1,92 @@
+// Package settings owns validated, hot-reloadable server system settings.
+package settings
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/aceaura/model-surge-relay/backend/apperr"
+)
+
+// Settings is an immutable service snapshot. Durations are represented as
+// seconds in PostgreSQL and JSON, and as time.Duration inside the backend.
+type Settings struct {
+	GatewayKey            string        `json:"gateway_key"`
+	CooldownThreshold     int           `json:"cooldown_threshold"`
+	CooldownDuration      time.Duration `json:"-"`
+	ResponseHeaderTimeout time.Duration `json:"-"`
+	LogRetentionDays      int           `json:"log_retention_days"`
+	CaptureBodies         bool          `json:"capture_bodies"`
+	UpdatedAt             time.Time     `json:"updated_at"`
+}
+
+// Input is the administrative settings update payload.
+type Input struct {
+	GatewayKey                   string `json:"gateway_key"`
+	CooldownThreshold            int    `json:"cooldown_threshold"`
+	CooldownDurationSeconds      int    `json:"cooldown_duration_seconds"`
+	ResponseHeaderTimeoutSeconds int    `json:"response_header_timeout_seconds"`
+	LogRetentionDays             int    `json:"log_retention_days"`
+	CaptureBodies                bool   `json:"capture_bodies"`
+}
+
+// Input converts a snapshot to its administrative representation.
+func (s Settings) Input() Input {
+	return Input{
+		GatewayKey:                   s.GatewayKey,
+		CooldownThreshold:            s.CooldownThreshold,
+		CooldownDurationSeconds:      int(s.CooldownDuration / time.Second),
+		ResponseHeaderTimeoutSeconds: int(s.ResponseHeaderTimeout / time.Second),
+		LogRetentionDays:             s.LogRetentionDays,
+		CaptureBodies:                s.CaptureBodies,
+	}
+}
+
+// MarshalJSON exposes durations using the public seconds-based API shape.
+func (s Settings) MarshalJSON() ([]byte, error) {
+	in := s.Input()
+	return json.Marshal(struct {
+		Input
+		UpdatedAt time.Time `json:"updated_at"`
+	}{Input: in, UpdatedAt: s.UpdatedAt})
+}
+
+// Validate rejects invalid fields without changing any runtime or stored state.
+func Validate(in Input, managementKey string) error {
+	if in.GatewayKey == "" {
+		return apperr.Field(apperr.InvalidRequest, "gateway_key", "gateway_key is required")
+	}
+	if strings.IndexFunc(in.GatewayKey, unicode.IsSpace) >= 0 {
+		return apperr.Field(apperr.InvalidRequest, "gateway_key", "gateway_key must not contain whitespace")
+	}
+	if in.GatewayKey == managementKey {
+		return apperr.Field(apperr.InvalidRequest, "gateway_key", "gateway_key must differ from the management key")
+	}
+	if in.CooldownThreshold < 1 || in.CooldownThreshold > 100 {
+		return apperr.Field(apperr.InvalidRequest, "cooldown_threshold", "cooldown_threshold must be between 1 and 100")
+	}
+	if in.CooldownDurationSeconds < 1 || in.CooldownDurationSeconds > 3600 {
+		return apperr.Field(apperr.InvalidRequest, "cooldown_duration_seconds", "cooldown_duration_seconds must be between 1 and 3600")
+	}
+	if in.ResponseHeaderTimeoutSeconds < 1 || in.ResponseHeaderTimeoutSeconds > 600 {
+		return apperr.Field(apperr.InvalidRequest, "response_header_timeout_seconds", "response_header_timeout_seconds must be between 1 and 600")
+	}
+	if in.LogRetentionDays < 1 || in.LogRetentionDays > 90 {
+		return apperr.Field(apperr.InvalidRequest, "log_retention_days", "log_retention_days must be between 1 and 90")
+	}
+	return nil
+}
+
+func settingsFromInput(in Input, updatedAt time.Time) Settings {
+	return Settings{
+		GatewayKey:            in.GatewayKey,
+		CooldownThreshold:     in.CooldownThreshold,
+		CooldownDuration:      time.Duration(in.CooldownDurationSeconds) * time.Second,
+		ResponseHeaderTimeout: time.Duration(in.ResponseHeaderTimeoutSeconds) * time.Second,
+		LogRetentionDays:      in.LogRetentionDays,
+		CaptureBodies:         in.CaptureBodies,
+		UpdatedAt:             updatedAt,
+	}
+}

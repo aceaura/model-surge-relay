@@ -21,7 +21,7 @@ type Adapter interface {
 	RewriteModel(raw []byte, nativeModel string) ([]byte, error)
 	Endpoint(baseURL string) (string, error)
 	ApplyAuth(header http.Header, upstream domain.Upstream) error
-	WriteError(w http.ResponseWriter, status int, code, message string)
+	WriteError(w http.ResponseWriter, status int, code, message string, param ...string)
 	UsageFromJSON(raw []byte) domain.Usage
 	NewStreamObserver() StreamObserver
 	RetryAfter(header http.Header, now time.Time) *time.Time
@@ -143,12 +143,14 @@ func openAIErrorType(status int) string {
 	}
 }
 
-func writeOpenAIError(w http.ResponseWriter, status int, code, message string) {
+func writeOpenAIError(w http.ResponseWriter, status int, code, message string, param ...string) {
+	body := map[string]any{"code": code, "message": message, "type": openAIErrorType(status)}
+	if len(param) > 0 && param[0] != "" {
+		body["param"] = param[0]
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
-		"code": code, "message": message, "type": openAIErrorType(status),
-	}})
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": body})
 }
 
 func retryAfter(header http.Header, now time.Time) *time.Time {

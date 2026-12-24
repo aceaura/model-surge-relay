@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/aceaura/model-surge-relay/backend/domain"
+	"github.com/aceaura/model-surge-relay/backend/protocol"
 	"github.com/aceaura/model-surge-relay/backend/selection"
 )
 
@@ -29,8 +30,13 @@ var defaultAffinityBodyPaths = []string{
 // BuildRequestFacts decodes the request once for every strategy. Text is only
 // deterministic protocol content, never an AI evaluation of request quality.
 func BuildRequestFacts(raw []byte, protocol domain.Protocol, stream bool, headers http.Header, affinity *selection.AffinityConfig) selection.RequestFacts {
+	facts, _ := BuildRequestFactsChecked(raw, protocol, stream, headers, affinity)
+	return facts
+}
+
+func BuildRequestFactsChecked(raw []byte, proto domain.Protocol, stream bool, headers http.Header, affinity *selection.AffinityConfig) (selection.RequestFacts, error) {
 	facts := selection.RequestFacts{
-		Protocol: string(protocol), Stream: stream, RawBytes: int64(len(raw)),
+		Protocol: string(proto), Stream: stream, RawBytes: int64(len(raw)),
 		Headers: make(map[string]string, len(headers)),
 	}
 	for name, values := range headers {
@@ -39,9 +45,14 @@ func BuildRequestFacts(raw []byte, protocol domain.Protocol, stream bool, header
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	if err := decoder.Decode(&facts.Body); err != nil {
-		facts.Body = nil
+		return facts, err
 	}
-	facts.OutputTokens = requestOutputTokens(facts.Body, protocol)
+	req, err := protocol.ExtractRequirements(proto, facts.Body)
+	if err != nil {
+		return facts, err
+	}
+	facts.Requirements = req
+	facts.OutputTokens = requestOutputTokens(facts.Body, proto)
 	if facts.Body != nil {
 		var text strings.Builder
 		for _, key := range []string{"messages", "input", "system"} {
@@ -50,7 +61,7 @@ func BuildRequestFacts(raw []byte, protocol domain.Protocol, stream bool, header
 		facts.Text = text.String()
 	}
 	facts.SessionKey = affinitySessionKey(facts, affinity)
-	return facts
+	return facts, nil
 }
 
 func affinitySessionKey(facts selection.RequestFacts, affinity *selection.AffinityConfig) string {

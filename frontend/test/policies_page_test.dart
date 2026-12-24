@@ -343,6 +343,35 @@ Future<void> _save(WidgetTester tester, [String label = '创建']) async {
   await tester.pumpAndSettle();
 }
 
+Map<String, dynamic> _capUpstream(
+  String id, {
+  String protocol = 'openai_chat',
+  String vision = 'unknown',
+  bool levelsKnown = false,
+  List<String> levels = const [],
+  String support = 'unknown',
+  String off = 'unknown',
+  String budget = 'unknown',
+  List<Map<String, String>> efforts = const [],
+}) => {
+  ...upstreamJson(
+    id: id,
+    name: 'Upstream $id',
+    protocol: protocol,
+    efforts: efforts,
+  ),
+  'capabilities': {
+    'vision': vision,
+    'reasoning': {
+      'support': support,
+      'levels_known': levelsKnown,
+      'levels': levelsKnown ? levels : null,
+      'supports_off': off,
+      'supports_budget': budget,
+    },
+  },
+};
+
 void main() {
   testWidgets('列表采用 Upstream 页头摘要带与纵向 HoverCard，并显示完整分组摘要', (tester) async {
     final upstreams = [
@@ -380,6 +409,7 @@ void main() {
     await _pump(tester, server);
 
     expect(find.byType(PageHeader), findsOneWidget);
+    expect(tester.widget<PageHeader>(find.byType(PageHeader)).crumb, isNull);
     expect(find.byType(SummaryBand), findsOneWidget);
     expect(find.byType(HoverCard), findsNWidgets(3));
     expect(find.text('分组'), findsOneWidget);
@@ -417,7 +447,7 @@ void main() {
     await _openCreate(tester);
 
     expect(find.byType(FormPage), findsOneWidget);
-    expect(find.byType(CollapsibleSection), findsNWidgets(3));
+    expect(find.byType(CollapsibleSection), findsNWidgets(4));
     expect(find.text('拖拽顺序'), findsOneWidget);
     expect(find.text('启用分组'), findsNothing);
     await _enter(
@@ -1705,6 +1735,250 @@ void main() {
     expect(find.byKey(const Key('policy-member-toggle-u1')), findsOneWidget);
     await _save(tester);
     expect(server.writeBody()['mode'], 'sticky_failover');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('成员原生能力概览为末尾默认折叠子栏目，展开后按协议汇总并跟随勾选移除', (tester) async {
+    final upstreams = [
+      _capUpstream(
+        'u1',
+        vision: 'supported',
+        levelsKnown: true,
+        levels: const ['low', 'high'],
+        support: 'supported',
+        off: 'supported',
+        budget: 'unsupported',
+        efforts: const [
+          {'name': 'low', 'value': 'low'},
+          {'name': 'high', 'value': 'high'},
+        ],
+      ),
+      _capUpstream(
+        'u2',
+        vision: 'unsupported',
+        levelsKnown: true,
+        levels: const ['low'],
+        support: 'supported',
+        off: 'unsupported',
+        budget: 'supported',
+        efforts: const [
+          {'name': 'low', 'value': 'medium'},
+        ],
+      ),
+      _capUpstream('u3'),
+      _capUpstream(
+        'u4',
+        protocol: 'anthropic',
+        vision: 'supported',
+        levelsKnown: true,
+        levels: const ['low'],
+      ),
+    ];
+    final server = _Server(policies: const [], upstreams: upstreams);
+    await _pump(tester, server);
+    await _openCreate(tester);
+
+    const note = '混合组可保存；带显式图片或档位的请求只调度到满足条件的成员，未指定需求仍按分组策略选择。';
+    final section = find.byKey(const Key('policy-capabilities-section'));
+    final sectionBody = find.descendant(
+      of: section,
+      matching: find.byType(Align),
+    );
+    expect(find.byType(FormPage), findsOneWidget);
+    expect(find.byType(CollapsibleSection), findsNWidgets(4));
+    expect(find.text('成员原生能力概览'), findsOneWidget);
+    expect(section, findsOneWidget);
+
+    // 位于所有原有子栏目之后，不放在表单顶部。
+    final sectionTop = tester.getTopLeft(section).dy;
+    for (final key in [
+      'policy-basic-section',
+      'policy-upstreams-section',
+      'policy-strategy-section',
+    ]) {
+      expect(
+        sectionTop,
+        greaterThan(
+          tester.getTopLeft(find.byKey(Key(key))).dy,
+        ),
+      );
+    }
+
+    // 默认折叠，内容区裁剪高度为 0。
+    final sectionWidget = tester.widget<CollapsibleSection>(section);
+    expect(sectionWidget.initiallyExpanded, isFalse);
+    expect(tester.getSize(sectionBody).height, 0);
+
+    await _tap(
+      tester,
+      find.descendant(of: section, matching: find.text('成员原生能力概览')),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getSize(sectionBody).height, greaterThan(0));
+    expect(find.text(note), findsOneWidget);
+    expect(
+      find.text('0 个已选成员 · 按协议汇总识图与推理档'),
+      findsOneWidget,
+    );
+
+    await _selectOption(tester, 'u1');
+    await tester.pumpAndSettle();
+    expect(
+      find.text('1 个已选成员 · 按协议汇总识图与推理档'),
+      findsOneWidget,
+    );
+    expect(find.text('mixed'), findsNothing);
+    expect(find.text('unknown'), findsNothing);
+    expect(find.textContaining('全支持（supported）'), findsOneWidget);
+
+    await _selectOption(tester, 'u2');
+    await tester.pumpAndSettle();
+    expect(find.text('mixed'), findsOneWidget);
+    expect(find.text('unknown'), findsNothing);
+    expect(find.textContaining('部分支持（mixed）'), findsOneWidget);
+    expect(find.textContaining('支持 1/2'), findsOneWidget);
+    expect(find.textContaining('[low]'), findsWidgets);
+    expect(find.text('profiles：2 种成员能力组合（去重，不取并集）'), findsOneWidget);
+
+    await _selectOption(tester, 'u3');
+    await tester.pumpAndSettle();
+    expect(find.text('mixed'), findsOneWidget);
+    expect(find.text('unknown'), findsOneWidget);
+    expect(find.textContaining('未知（unknown）'), findsOneWidget);
+    expect(find.textContaining('levels_known=false'), findsWidgets);
+
+    await _selectOption(tester, 'u4');
+    await tester.pumpAndSettle();
+    expect(
+      find.text('4 个已选成员 · 按协议汇总识图与推理档'),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('policy-cap-protocol-anthropic')),
+      findsOneWidget,
+    );
+
+    await _tap(tester, find.byKey(const Key('policy-member-remove-u2')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('3 个已选成员 · 按协议汇总识图与推理档'),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<Text>(find.byKey(const Key('policy-cap-vision-openai_chat')))
+          .data,
+      contains('支持 1/2'),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Policy 混合能力与 unknown 概览不阻断保存且不改变既有空成员校验', (tester) async {
+    final upstreams = [
+      _capUpstream(
+        'u1',
+        vision: 'supported',
+        levelsKnown: true,
+        levels: const ['low', 'high'],
+      ),
+      _capUpstream(
+        'u2',
+        vision: 'unsupported',
+        levelsKnown: true,
+        levels: const ['low'],
+      ),
+      _capUpstream('u3'),
+    ];
+    final server = _Server(policies: const [], upstreams: upstreams);
+    await _pump(tester, server);
+    await _openCreate(tester);
+
+    await _enter(
+      tester,
+      find.byKey(const Key('policy-name-field')),
+      'Mixed pool',
+    );
+    // 概览只读展示，不影响原有启用空成员拦截。
+    await _save(tester);
+    expect(find.text('启用分组至少需要一个上游模型'), findsOneWidget);
+    expect(server.writes, isEmpty);
+
+    await _selectOption(tester, 'u1');
+    await _selectOption(tester, 'u2');
+    await tester.pumpAndSettle();
+    expect(find.text('mixed'), findsOneWidget);
+    expect(
+      find.text('混合组可保存；带显式图片或档位的请求只调度到满足条件的成员，未指定需求仍按分组策略选择。'),
+      findsOneWidget,
+    );
+
+    await _save(tester);
+    expect(server.writes, hasLength(1));
+    expect(server.writes.single.method, 'POST');
+    final written = server.writeBody();
+    expect(written['name'], 'Mixed pool');
+    expect(written['upstreams'], [
+      {'upstream_id': 'u1', 'enabled': true, 'weight': 1},
+      {'upstream_id': 'u2', 'enabled': true, 'weight': 1},
+    ]);
+    expect(find.byType(FormPage), findsNothing);
+    expect(find.text('Mixed pool'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('编辑既有分组末尾子栏目汇总预选成员能力，展开后含 unknown 组合提示', (tester) async {
+    final upstreams = [
+      _capUpstream(
+        'u1',
+        vision: 'supported',
+        levelsKnown: true,
+        levels: const ['low'],
+      ),
+      _capUpstream('u2'),
+    ];
+    final policies = [
+      _policyJson(
+        id: 'p1',
+        name: 'Existing mix',
+        upstreams: upstreams,
+        upstreamIds: const ['u1', 'u2'],
+      ),
+    ];
+    final server = _Server(policies: policies, upstreams: upstreams);
+    await _pump(tester, server);
+    await tester.tap(find.byTooltip('编辑分组').first);
+    await tester.pumpAndSettle();
+
+    final section = find.byKey(const Key('policy-capabilities-section'));
+    expect(
+      find.text('2 个已选成员 · 按协议汇总识图与推理档'),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .getSize(
+            find.descendant(of: section, matching: find.byType(Align)),
+          )
+          .height,
+      0,
+    );
+
+    await _tap(
+      tester,
+      find.descendant(of: section, matching: find.text('成员原生能力概览')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('mixed'), findsOneWidget);
+    expect(find.text('unknown'), findsOneWidget);
+    expect(find.textContaining('未知（unknown）'), findsOneWidget);
+    expect(find.text('有未保存改动'), findsNothing);
+
+    await _save(tester, '保存');
+    expect(server.writes, hasLength(1));
+    expect(server.writeBody()['upstreams'], [
+      {'upstream_id': 'u1', 'enabled': true, 'weight': 1},
+      {'upstream_id': 'u2', 'enabled': true, 'weight': 1},
+    ]);
     expect(tester.takeException(), isNull);
   });
 }

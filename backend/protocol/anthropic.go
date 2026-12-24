@@ -21,13 +21,16 @@ func (a *anthropicAdapter) ApplyAuth(header http.Header, upstream domain.Upstrea
 	return nil
 }
 
-func (a *anthropicAdapter) WriteError(w http.ResponseWriter, status int, code, message string) {
+func (a *anthropicAdapter) WriteError(w http.ResponseWriter, status int, code, message string, param ...string) {
+	body := map[string]any{"type": code, "message": message}
+	if len(param) > 0 && param[0] != "" {
+		body["type"] = openAIErrorType(status)
+		body["code"] = code
+		body["param"] = param[0]
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"type":  "error",
-		"error": map[string]any{"type": code, "message": message},
-	})
+	_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": body})
 }
 
 type anthropicUsage struct {

@@ -151,6 +151,16 @@ func ContainsName(list []Entry, name string) bool {
 	return false
 }
 
+// ValueOfName resolves a public effort name independently of row order.
+func ValueOfName(list []Entry, name string) (string, bool) {
+	for _, entry := range list {
+		if entry.Name == name {
+			return entry.Value, true
+		}
+	}
+	return "", false
+}
+
 // LevelOf 按数字档(reasoning_level)查映射出的上行值:档号按行序解释,
 // "1"=第 1 行、"2"=第 2 行……"0"=none 行(声明了 none 才命中);越界由
 // 调用方钳末行。命中返回该行 Value 与 true。

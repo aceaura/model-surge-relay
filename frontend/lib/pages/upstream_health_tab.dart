@@ -6,12 +6,11 @@ import '../api_client.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../ui/feedback.dart';
-import '../ui/page_header.dart';
 import '../ui/styled_dropdown.dart';
 import '../ui/summary_band.dart';
 
-class RuntimePage extends StatefulWidget {
-  const RuntimePage({
+class UpstreamHealthTab extends StatefulWidget {
+  const UpstreamHealthTab({
     super.key,
     required this.client,
     required this.onOpenSettings,
@@ -25,11 +24,12 @@ class RuntimePage extends StatefulWidget {
   final ValueNotifier<RuntimeSeed?>? seed;
 
   @override
-  State<RuntimePage> createState() => _RuntimePageState();
+  State<UpstreamHealthTab> createState() => _UpstreamHealthTabState();
 }
 
-class _RuntimePageState extends State<RuntimePage> {
+class _UpstreamHealthTabState extends State<UpstreamHealthTab> {
   List<RuntimeState>? _states;
+  AppSettings? _settings;
   Object? _error;
   bool _refreshing = false;
   final _resetting = <String>{};
@@ -42,11 +42,11 @@ class _RuntimePageState extends State<RuntimePage> {
     super.initState();
     _adoptSeed(notify: false);
     widget.seed?.addListener(_adoptSeed);
-    _load();
+    if (widget.active) _load();
   }
 
   @override
-  void didUpdateWidget(RuntimePage oldWidget) {
+  void didUpdateWidget(UpstreamHealthTab oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.seed != widget.seed) {
       oldWidget.seed?.removeListener(_adoptSeed);
@@ -84,10 +84,18 @@ class _RuntimePageState extends State<RuntimePage> {
       _error = null;
     });
     try {
-      final states = await widget.client.listRuntime();
+      final results = await Future.wait([
+        widget.client.listRuntime(),
+        widget.client.getSettings(),
+      ]);
       if (!mounted) return;
+      final states = results[0] as List<RuntimeState>;
+      final settings = (results[1] as SettingsResponse).settings;
       // 只替换数据，三个本地过滤器和滚动位置均不动。
-      setState(() => _states = states);
+      setState(() {
+        _states = states;
+        _settings = settings;
+      });
     } catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {
@@ -137,7 +145,9 @@ class _RuntimePageState extends State<RuntimePage> {
   Widget build(BuildContext context) {
     final states = _states;
     if (states == null && _error == null) {
-      return const Center(child: CircularProgressIndicator());
+      return widget.active
+          ? const Center(child: CircularProgressIndicator())
+          : const SizedBox.shrink();
     }
     if (states == null) {
       return ErrorPanel(
@@ -157,77 +167,113 @@ class _RuntimePageState extends State<RuntimePage> {
       (sum, state) => sum + state.usage.requestCount,
     );
     final visible = _visible;
-    return Column(
-      children: [
-        PageHeader(
-          title: '运行态',
-          count: states.length,
-          trailing: [
-            if (_refreshing)
-              const Padding(
-                padding: EdgeInsets.only(right: 10),
-                child: SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              ),
-            OutlinedButton.icon(
-              onPressed: _refreshing ? null : _load,
-              icon: const Icon(Icons.refresh, size: 17),
-              label: const Text('刷新'),
-            ),
-          ],
-        ),
-        SummaryBand(
-          summary: '累计 $requests 次上游请求',
-          stats: [
-            BandStat('冷却', cooling, tone: BandTone.warn),
-            BandStat('禁用', disabled),
-            BandStat('无记录', noRecord, tone: BandTone.primary),
-          ],
-          description: '统计基于全量数据；重置仅恢复健康，不清除用量',
-        ),
-        _filters(states),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    describeError(_error!),
-                    style: TextStyle(color: context.tokens.danger),
+    return SingleChildScrollView(
+      key: const Key('upstream-health-scroll'),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _cooldownSettings(states.length),
+          SummaryBand(
+            summary: '累计 $requests 次上游请求',
+            stats: [
+              BandStat('冷却', cooling),
+              BandStat('禁用', disabled),
+              BandStat('无记录', noRecord),
+            ],
+            description: '统计基于全量数据；重置仅恢复健康，不清除用量',
+          ),
+          _filters(states),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      describeError(_error!),
+                      style: TextStyle(color: context.tokens.danger),
+                    ),
                   ),
+                  TextButton(onPressed: _load, child: const Text('重试')),
+                ],
+              ),
+            ),
+          SizedBox(
+            height: 360,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+              child: states.isEmpty
+                  ? _empty('暂无可展示的 Upstream。请先在上游页配置端点。')
+                  : visible.isEmpty
+                  ? _empty('没有符合当前过滤条件的 Upstream；全量统计不受影响。')
+                  : Container(
+                      decoration: BoxDecoration(
+                        color: context.tokens.surface,
+                        border: Border.all(color: context.tokens.border),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: SingleChildScrollView(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: _table(visible),
+                        ),
+                      ),
+                    ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _cooldownSettings(int count) {
+    final t = context.tokens;
+    final threshold = _settings?.cooldownThreshold;
+    final duration = _settings?.cooldownDurationSeconds;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 4, 24, 12),
+      child: Row(
+        children: [
+          Expanded(
+            child: Wrap(
+              spacing: 18,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '冷却阈值：${threshold?.toString() ?? '—'} 次连续失败',
+                  key: const Key('upstream-health-cooldown-threshold'),
+                  style: TextStyle(fontSize: 12.5, color: t.dim),
                 ),
-                TextButton(onPressed: _load, child: const Text('重试')),
+                Text(
+                  '冷却时长：${duration?.toString() ?? '—'} 秒',
+                  key: const Key('upstream-health-cooldown-duration'),
+                  style: TextStyle(fontSize: 12.5, color: t.dim),
+                ),
+                Text(
+                  '$count 个 Upstream',
+                  style: TextStyle(fontSize: 12, color: t.faint),
+                ),
               ],
             ),
           ),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-            child: states.isEmpty
-                ? _empty('暂无可展示的 Upstream。请先在上游页配置端点。')
-                : visible.isEmpty
-                ? _empty('没有符合当前过滤条件的 Upstream；全量统计不受影响。')
-                : Container(
-                    decoration: BoxDecoration(
-                      color: context.tokens.surface,
-                      border: Border.all(color: context.tokens.border),
-                      borderRadius: BorderRadius.circular(AppConst.radiusCard),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: SingleChildScrollView(
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: _table(visible),
-                      ),
-                    ),
-                  ),
+          if (_refreshing)
+            const Padding(
+              padding: EdgeInsets.only(right: 10),
+              child: SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          OutlinedButton.icon(
+            onPressed: _refreshing ? null : _load,
+            icon: const Icon(Icons.refresh, size: 17),
+            label: const Text('刷新'),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -260,10 +306,15 @@ class _RuntimePageState extends State<RuntimePage> {
       return '已移除 Upstream ($id)';
     }
 
+    InputDecoration decoration() => InputDecoration(
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 0, 24, 14),
       child: Wrap(
-        spacing: 10,
+        spacing: 8,
         runSpacing: 8,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
@@ -273,10 +324,7 @@ class _RuntimePageState extends State<RuntimePage> {
             options: ['all', ...policies.keys],
             labelOf: policyLabel,
             fitContent: true,
-            decoration: const InputDecoration(
-              labelText: '分组',
-              border: OutlineInputBorder(),
-            ),
+            decoration: decoration(),
             onChanged: (value) => setState(() {
               _policyFilter = value ?? 'all';
               _upstreamFilter = 'all';
@@ -288,10 +336,7 @@ class _RuntimePageState extends State<RuntimePage> {
             options: ['all', ...upstreams.keys],
             labelOf: upstreamLabel,
             fitContent: true,
-            decoration: const InputDecoration(
-              labelText: 'Upstream',
-              border: OutlineInputBorder(),
-            ),
+            decoration: decoration(),
             onChanged: (value) =>
                 setState(() => _upstreamFilter = value ?? 'all'),
           ),
@@ -313,10 +358,7 @@ class _RuntimePageState extends State<RuntimePage> {
               _ => '全部状态',
             },
             fitContent: true,
-            decoration: const InputDecoration(
-              labelText: '状态',
-              border: OutlineInputBorder(),
-            ),
+            decoration: decoration(),
             onChanged: (value) =>
                 setState(() => _statusFilter = value ?? 'all'),
           ),
@@ -329,7 +371,7 @@ class _RuntimePageState extends State<RuntimePage> {
     decoration: BoxDecoration(
       color: context.tokens.surface,
       border: Border.all(color: context.tokens.border),
-      borderRadius: BorderRadius.circular(AppConst.radiusCard),
+      borderRadius: BorderRadius.circular(12),
     ),
     child: Center(
       child: Text(message, style: TextStyle(color: context.tokens.faint)),
@@ -340,6 +382,17 @@ class _RuntimePageState extends State<RuntimePage> {
     final t = context.tokens;
     return DataTable(
       headingRowColor: WidgetStatePropertyAll(t.bg),
+      headingTextStyle: TextStyle(
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+        color: t.faint,
+      ),
+      dataTextStyle: TextStyle(fontSize: 12, color: t.ink),
+      headingRowHeight: 40,
+      dataRowMinHeight: 46,
+      dataRowMaxHeight: 54,
+      dividerThickness: 1,
+      border: TableBorder(horizontalInside: BorderSide(color: t.border)),
       columnSpacing: 22,
       horizontalMargin: 16,
       columns: const [
@@ -455,11 +508,7 @@ class _RuntimePageState extends State<RuntimePage> {
       return StatusPill(label: '禁用', color: t.dim, background: t.bg);
     }
     if (state.cooling) {
-      return StatusPill(
-        label: '冷却中',
-        color: t.warn,
-        background: t.warn.withValues(alpha: .12),
-      );
+      return StatusPill(label: '冷却中', color: t.warnInk, background: t.warnSoft);
     }
     if (!state.hasRecord) {
       return StatusPill(

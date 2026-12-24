@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:msr_admin/models.dart';
-import 'package:msr_admin/pages/runtime_page.dart';
+import 'package:msr_admin/pages/upstream_health_tab.dart';
 
 import 'test_support.dart';
 
@@ -63,7 +63,10 @@ void main() {
         200,
       ),
     );
-    await pumpPage(tester, RuntimePage(client: client, onOpenSettings: () {}));
+    await pumpPage(
+      tester,
+      UpstreamHealthTab(client: client, onOpenSettings: () {}),
+    );
 
     expect(find.text('冷却中'), findsOneWidget);
     expect(find.text('禁用'), findsOneWidget);
@@ -94,7 +97,10 @@ void main() {
         200,
       ),
     );
-    await pumpPage(tester, RuntimePage(client: client, onOpenSettings: () {}));
+    await pumpPage(
+      tester,
+      UpstreamHealthTab(client: client, onOpenSettings: () {}),
+    );
     tester.view.physicalSize = const Size(900, 600);
     tester.view.devicePixelRatio = 1;
     await tester.pumpAndSettle();
@@ -142,7 +148,10 @@ void main() {
         200,
       ),
     );
-    await pumpPage(tester, RuntimePage(client: client, onOpenSettings: () {}));
+    await pumpPage(
+      tester,
+      UpstreamHealthTab(client: client, onOpenSettings: () {}),
+    );
 
     expect(find.text('Primary、Backup'), findsOneWidget);
     expect(find.text('Ungrouped upstream'), findsOneWidget);
@@ -188,12 +197,41 @@ void main() {
     );
     await pumpPage(
       tester,
-      RuntimePage(client: client, onOpenSettings: () {}, seed: seed),
+      UpstreamHealthTab(client: client, onOpenSettings: () {}, seed: seed),
     );
 
     expect(find.text('First upstream'), findsNothing);
     expect(find.text('Seeded upstream'), findsWidgets);
     expect(find.byKey(const Key('runtime-upstream-filter')), findsOneWidget);
+  });
+
+  testWidgets('受限高度下健康控制区与表格可滚动且不溢出', (tester) async {
+    final client = fakeClient(
+      (_) async => http.Response(
+        jsonEncode({
+          'runtime': [_runtime(id: 'u1', name: 'Primary')],
+        }),
+        200,
+      ),
+    );
+    await pumpPage(
+      tester,
+      Align(
+        alignment: Alignment.topLeft,
+        child: SizedBox(
+          width: 900,
+          height: 160,
+          child: UpstreamHealthTab(client: client, onOpenSettings: () {}),
+        ),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('重置'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('冷却阈值：3 次连续失败'), findsOneWidget);
+    expect(find.text('Primary'), findsOneWidget);
   });
 
   testWidgets('按 Upstream 重置只调用对应 DELETE，确认后刷新且保留用量说明', (tester) async {
@@ -214,7 +252,10 @@ void main() {
         200,
       );
     });
-    await pumpPage(tester, RuntimePage(client: client, onOpenSettings: () {}));
+    await pumpPage(
+      tester,
+      UpstreamHealthTab(client: client, onOpenSettings: () {}),
+    );
 
     await tester.ensureVisible(find.text('重置'));
     await tester.tap(find.text('重置'));
@@ -227,7 +268,13 @@ void main() {
       requests.where((request) => request.method == 'DELETE').single.url.path,
       '/admin/runtime/u1',
     );
-    expect(requests.where((request) => request.method == 'GET'), hasLength(2));
+    expect(
+      requests.where(
+        (request) =>
+            request.method == 'GET' && request.url.path == '/admin/runtime',
+      ),
+      hasLength(2),
+    );
     expect(find.text('正常'), findsOneWidget);
   });
 }

@@ -5,12 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
-	"strconv"
 	"strings"
 
+	"github.com/aceaura/model-surge-relay/backend/capability"
 	"github.com/aceaura/model-surge-relay/backend/domain"
-	"github.com/aceaura/model-surge-relay/backend/effort"
+	"github.com/aceaura/model-surge-relay/backend/protocol"
 )
 
 // ApplyParams applies recursive defaults and overrides, then removes dot paths.
@@ -24,7 +23,7 @@ func ApplyParams(raw []byte, defaults, overrides map[string]any, strip []string)
 
 // ApplyUpstreamBody applies the complete forwarding pipeline after model rewrite:
 // recursive defaults, effort conversion, recursive overrides, then final strip.
-// reasoning_level is Relay-only and is consumed whether conversion is on or off.
+// reasoning_level and reasoning_name are Relay-only and consumed whether conversion is on or off.
 func ApplyUpstreamBody(raw []byte, upstream domain.Upstream) ([]byte, error) {
 	if len(upstream.Defaults) == 0 && len(upstream.Overrides) == 0 && len(upstream.Strip) == 0 && !upstream.EffortEnabled {
 		var fields map[string]json.RawMessage
@@ -33,8 +32,10 @@ func ApplyUpstreamBody(raw []byte, upstream domain.Upstream) ([]byte, error) {
 			// ownership by the protocol adapter.
 			return raw, nil
 		}
-		if _, exists := fields["reasoning_level"]; !exists {
-			return raw, nil
+		if _, hasLevel := fields["reasoning_level"]; !hasLevel {
+			if _, hasName := fields["reasoning_name"]; !hasName {
+				return raw, nil
+			}
 		}
 	}
 	return applyBody(raw, upstream.Defaults, upstream.Overrides, upstream.Strip, &upstream)
@@ -49,16 +50,18 @@ func applyBody(raw []byte, defaults, overrides map[string]any, strip []string, u
 	if err != nil {
 		return nil, err
 	}
-	mergeDefaults(body, defaults)
+	body = capability.MergeDefaults(body, defaults)
 	if upstream != nil {
-		applyReasoningLevel(*upstream, body)
+		req, err := protocol.ExtractRequirements(upstream.Protocol, body)
+		if err != nil {
+			return nil, err
+		}
+		plan := capability.Plan(*upstream, req, body)
+		body = capability.ApplyPlan(*upstream, body, plan)
 	}
 	mergeOverrides(body, overrides)
-	if upstream != nil {
-		// The extension field is never a valid upstream override, even when an
-		// administrator accidentally includes it in the override object.
-		delete(body, "reasoning_level")
-	}
+	delete(body, "reasoning_level")
+	delete(body, "reasoning_name")
 	for _, path := range paths {
 		deletePath(body, path)
 	}
@@ -143,71 +146,6 @@ func cloneJSONValue(value any) any {
 	default:
 		return value
 	}
-}
-
-// applyReasoningLevel mirrors the reference conversion pipeline. Explicit
-// effort_in is read first, then reasoning_level is the fallback. Conversion is
-// followed by StripAll and Write; overrides and strip still run afterwards.
-func applyReasoningLevel(upstream domain.Upstream, body map[string]any) {
-	if !upstream.EffortEnabled {
-		delete(body, "reasoning_level")
-		return
-	}
-	value, hit := "", false
-	if upstream.EffortIn != "" {
-		value, hit = effort.Read(upstream.EffortIn, body, upstream.Efforts, upstream.EffortBudgets)
-	}
-	level, hasLevel := reasoningLevel(body["reasoning_level"])
-	delete(body, "reasoning_level")
-	if !hit && hasLevel {
-		value, hit = effort.LevelOf(upstream.Efforts, level)
-		if !hit && len(upstream.Efforts) > 0 {
-			if number, err := strconv.Atoi(level); err == nil && number >= len(upstream.Efforts) {
-				value = upstream.Efforts[len(upstream.Efforts)-1].Value
-				hit = true
-			}
-		}
-	}
-	if !hit {
-		return
-	}
-	value, _ = effort.Coerce(value, upstream.Efforts)
-	effort.StripAll(body)
-	effort.Write(upstream.EffortFormat, string(upstream.Protocol), body, value,
-		upstream.EffortOff, upstream.EffortBudgets, effort.BodyMaxTokens(string(upstream.Protocol), body))
-}
-
-// reasoningLevel accepts string and non-negative integer JSON forms. Invalid,
-// fractional and negative values are still consumed but do not select a row.
-func reasoningLevel(value any) (string, bool) {
-	switch value := value.(type) {
-	case string:
-		text := strings.TrimSpace(value)
-		return text, text != ""
-	case json.Number:
-		if integer, err := value.Int64(); err == nil {
-			if integer >= 0 {
-				return strconv.FormatInt(integer, 10), true
-			}
-			return "", false
-		}
-		if number, err := value.Float64(); err == nil {
-			return reasoningLevel(number)
-		}
-	case float64:
-		if value >= 0 && value <= math.MaxInt64 && value == math.Trunc(value) {
-			return strconv.FormatInt(int64(value), 10), true
-		}
-	case int:
-		if value >= 0 {
-			return strconv.Itoa(value), true
-		}
-	case int64:
-		if value >= 0 {
-			return strconv.FormatInt(value, 10), true
-		}
-	}
-	return "", false
 }
 
 func deletePath(body map[string]any, path []string) bool {

@@ -275,7 +275,6 @@ class UpstreamsPageState extends State<UpstreamsPage> {
       children: [
         PageHeader(
           title: '上游',
-          crumb: '管理',
           count: upstreams.length,
           trailing: [
             FilledButton.icon(
@@ -289,7 +288,7 @@ class UpstreamsPageState extends State<UpstreamsPage> {
         SummaryBand(
           summary: '已配置 ${upstreams.length} 个上游',
           stats: [
-            BandStat('启用', enabled, tone: BandTone.success),
+            BandStat('启用', enabled),
             BandStat('禁用', upstreams.length - enabled),
             for (var index = 0; index < protocols.length; index++)
               BandStat(
@@ -297,11 +296,6 @@ class UpstreamsPageState extends State<UpstreamsPage> {
                 upstreams
                     .where((upstream) => upstream.protocol == protocols[index])
                     .length,
-                tone: switch (index) {
-                  0 => BandTone.primary,
-                  1 => BandTone.violet,
-                  _ => BandTone.warn,
-                },
               ),
           ],
           searchHint: '搜索名称、真实模型或地址，空格分隔多关键字取交集',
@@ -458,7 +452,6 @@ class UpstreamsPageState extends State<UpstreamsPage> {
               '删除上游',
               busy ? null : () => _delete(upstream),
               t,
-              danger: true,
             ),
           ],
         ),
@@ -470,11 +463,10 @@ class UpstreamsPageState extends State<UpstreamsPage> {
     IconData icon,
     String tooltip,
     VoidCallback? onPressed,
-    AppTokens t, {
-    bool danger = false,
-  }) => IconButton(
+    AppTokens t,
+  ) => IconButton(
     tooltip: tooltip,
-    icon: Icon(icon, size: 18, color: danger ? t.danger : t.faint),
+    icon: Icon(icon, size: 18, color: t.faint),
     splashRadius: 18,
     visualDensity: VisualDensity.compact,
     onPressed: onPressed,
@@ -621,6 +613,25 @@ class _UpstreamFormState extends State<UpstreamForm> {
     _source?.effortBudgets ?? const {},
   );
 
+  // 原生能力声明与推理参数转换分属两套状态，分别编辑、合并提交。
+  late final TextEditingController _nativeLevels = TextEditingController(
+    text: (_source?.capabilities.reasoning.levels ?? const <String>[]).join(
+      ', ',
+    ),
+  );
+  late String _capVision = _triValue(_source?.capabilities.vision);
+  late String _capReasoningSupport = _triValue(
+    _source?.capabilities.reasoning.support,
+  );
+  late bool _capLevelsKnown =
+      _source?.capabilities.reasoning.levelsKnown ?? false;
+  late String _capSupportsOff = _triValue(
+    _source?.capabilities.reasoning.supportsOff,
+  );
+  late String _capSupportsBudget = _triValue(
+    _source?.capabilities.reasoning.supportsBudget,
+  );
+
   late final List<_StripRow> _stripRows = [
     for (final path in _source?.strip ?? const <String>[]) _StripRow(path),
   ];
@@ -667,6 +678,44 @@ class _UpstreamFormState extends State<UpstreamForm> {
     for (final value in _capabilities.text.split(','))
       if (value.trim().isNotEmpty) value.trim(),
   ];
+
+  static List<String> _normalizeLevels(Iterable<String> raw) {
+    final seen = <String>{};
+    return [
+      for (final value in raw)
+        if (value.trim().isNotEmpty && seen.add(value.trim())) value.trim(),
+    ];
+  }
+
+  List<String> get _nativeLevelValues =>
+      _normalizeLevels(_nativeLevels.text.split(','));
+
+  UpstreamCapabilities get _currentCapabilities => UpstreamCapabilities(
+    vision: _capVision,
+    reasoning: ReasoningCapabilities(
+      support: _capReasoningSupport,
+      levelsKnown: _capLevelsKnown,
+      levels: _capLevelsKnown ? _nativeLevelValues : null,
+      supportsOff: _capSupportsOff,
+      supportsBudget: _capSupportsBudget,
+    ),
+  );
+
+  bool _sameNativeCapabilities() {
+    final initial = _source?.capabilities ?? const UpstreamCapabilities();
+    if (_capVision != _triValue(initial.vision) ||
+        _capReasoningSupport != _triValue(initial.reasoning.support) ||
+        _capLevelsKnown != initial.reasoning.levelsKnown ||
+        _capSupportsOff != _triValue(initial.reasoning.supportsOff) ||
+        _capSupportsBudget != _triValue(initial.reasoning.supportsBudget)) {
+      return false;
+    }
+    if (!_capLevelsKnown) return true;
+    return listEquals(
+      _nativeLevelValues,
+      _normalizeLevels(initial.reasoning.levels ?? const <String>[]),
+    );
+  }
 
   _EffortRow _makeEffortRow([String name = '', String value = '']) =>
       _EffortRow(_nextEffortRowId++, name, value);
@@ -715,6 +764,7 @@ class _UpstreamFormState extends State<UpstreamForm> {
       _region,
       _compliance,
       _capabilities,
+      _nativeLevels,
       _apiKey,
     ]) {
       controller.addListener(_changed);
@@ -748,6 +798,7 @@ class _UpstreamFormState extends State<UpstreamForm> {
       _region,
       _compliance,
       _capabilities,
+      _nativeLevels,
       _apiKey,
     ]) {
       controller
@@ -814,6 +865,7 @@ class _UpstreamFormState extends State<UpstreamForm> {
       _region.text.trim() != (_source?.routing.region ?? '') ||
       _compliance.text != (_source?.routing.compliance.join(', ') ?? '') ||
       _capabilities.text != (_source?.routing.capabilities.join(', ') ?? '') ||
+      !_sameNativeCapabilities() ||
       !_sameEfforts() ||
       _effortFormat != _upstreamInit(_source?.effortFormat ?? '') ||
       _effortIn != _entryInit(_source?.effortIn ?? '') ||
@@ -939,6 +991,7 @@ class _UpstreamFormState extends State<UpstreamForm> {
         capabilities: _capabilityValues,
         tags: _routingTagValues,
       ),
+      capabilities: _currentCapabilities,
       headers: headers,
       defaults: defaults!,
       overrides: overrides!,
@@ -1017,6 +1070,8 @@ class _UpstreamFormState extends State<UpstreamForm> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _basicSection(),
+                const SizedBox(height: 26),
+                _nativeCapabilitiesSection(),
                 const SizedBox(height: 26),
                 _effortSection(),
                 const SizedBox(height: 26),
@@ -1153,12 +1208,141 @@ class _UpstreamFormState extends State<UpstreamForm> {
 
   String get _effortSubtitle {
     if (_offCategory) {
-      return '无档位（思考恒关） · 下游 $_effortIn → 上游 $_effortFormat';
+      return '参数转换 · 无档位（思考恒关） · 下游 $_effortIn → 上游 $_effortFormat';
     }
     final count = _efforts.length;
-    final base = count == 0 ? '不支持' : '$count 行映射';
+    final base = count == 0 ? '未配置映射（非能力声明）' : '$count 行映射';
     return '$base · 下游 $_effortIn → 上游 $_effortFormat';
   }
+
+  String get _nativeLevelsHint {
+    if (!_capLevelsKnown) {
+      return '关闭时提交 levels=null；已输入内容保留在表单中，重新开启即可恢复';
+    }
+    final nonEmpty = _nativeLevels.text
+        .split(',')
+        .where((item) => item.trim().isNotEmpty)
+        .length;
+    if (nonEmpty != _nativeLevelValues.length) {
+      return '空项与重复档位会在写入时忽略，本次提交 ${_nativeLevelValues.length} 个档位';
+    }
+    return '逗号分隔，自动去除首尾空白与重复；留空表示已知没有命名档（levels=[]）';
+  }
+
+  Widget _triField({
+    required Key key,
+    required String label,
+    required String value,
+    required ValueChanged<String> onSelected,
+  }) => LabeledField(
+    label: label,
+    child: StyledDropdownFormField(
+      key: key,
+      value: _triValue(value),
+      options: triStates,
+      labelOf: capabilityTriLabel,
+      decoration: const InputDecoration(border: OutlineInputBorder()),
+      onChanged: (selected) {
+        onSelected(_triValue(selected));
+        _changed();
+      },
+    ),
+  );
+
+  Widget _nativeCapabilitiesSection() => CollapsibleSection(
+    key: const Key('upstream-native-capabilities-section'),
+    icon: Icons.verified_outlined,
+    title: '原生能力声明',
+    subtitle:
+        '识图${capabilityTriLabel(_capVision)} · 推理${capabilityTriLabel(_capReasoningSupport)}',
+    initiallyExpanded: true,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          '声明模型原生具备的识图与推理能力，用于带显式图片或档位请求的成员过滤；与下方推理参数转换独立配置。',
+          style: TextStyle(fontSize: 12, color: context.tokens.faint),
+        ),
+        const SizedBox(height: 18),
+        FormRow2(
+          _triField(
+            key: const Key('upstream-cap-vision'),
+            label: '识图能力',
+            value: _capVision,
+            onSelected: (value) => setState(() => _capVision = value),
+          ),
+          _triField(
+            key: const Key('upstream-cap-reasoning-support'),
+            label: '推理能力',
+            value: _capReasoningSupport,
+            onSelected: (value) => setState(() => _capReasoningSupport = value),
+          ),
+        ),
+        const SizedBox(height: 18),
+        LabeledField(
+          key: const Key('upstream-cap-levels-known-field'),
+          label: '档位列表已明确',
+          hint: '明确档位闭集后，下方列表才参与原生档位能力判断',
+          child: SizedBox(
+            height: 40,
+            child: Row(
+              children: [
+                Transform.translate(
+                  offset: const Offset(-4, 0),
+                  child: Switch(
+                    key: const Key('upstream-cap-levels-known'),
+                    value: _capLevelsKnown,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    onChanged: (value) {
+                      setState(() => _capLevelsKnown = value);
+                      _changed();
+                    },
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  _capLevelsKnown ? '档位已明确' : '档位未明确',
+                  style: const TextStyle(fontSize: 12.5),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 18),
+        LabeledField(
+          label: '档位列表',
+          hint: _nativeLevelsHint,
+          child: TextFormField(
+            key: const Key('upstream-cap-levels'),
+            controller: _nativeLevels,
+            enabled: _capLevelsKnown,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              hintText: '例如 low, medium, high',
+              border: const OutlineInputBorder(),
+              filled: !_capLevelsKnown,
+              fillColor: !_capLevelsKnown ? context.tokens.bg : null,
+            ),
+          ),
+        ),
+        const SizedBox(height: 18),
+        FormRow2(
+          _triField(
+            key: const Key('upstream-cap-supports-off'),
+            label: '可关闭思考',
+            value: _capSupportsOff,
+            onSelected: (value) => setState(() => _capSupportsOff = value),
+          ),
+          _triField(
+            key: const Key('upstream-cap-supports-budget'),
+            label: '支持预算推理',
+            value: _capSupportsBudget,
+            onSelected: (value) => setState(() => _capSupportsBudget = value),
+          ),
+        ),
+      ],
+    ),
+  );
 
   static const _entryFormats = [
     'openai_chat',
@@ -1322,7 +1506,7 @@ class _UpstreamFormState extends State<UpstreamForm> {
     return CollapsibleSection(
       key: const Key('upstream-effort-section'),
       icon: Icons.psychology_outlined,
-      title: '推理档',
+      title: '推理参数转换',
       subtitle: _effortSubtitle,
       initiallyExpanded: true,
       child: Column(
@@ -1330,8 +1514,8 @@ class _UpstreamFormState extends State<UpstreamForm> {
         children: [
           LabeledField(
             key: const ValueKey('upstream-effort-enabled-field'),
-            label: '推理档转换',
-            hint: '关闭后转发面不读不写不剥离,对话页选档不落笔',
+            label: '转换外部原生推理参数',
+            hint: '是否转换外部原生推理字段（不代表模型是否支持推理）；关闭时外部原生推理字段透传，显式选档仍按映射处理',
             child: SizedBox(
               height: 40,
               child: Row(
@@ -1923,6 +2107,9 @@ class _UpstreamFormState extends State<UpstreamForm> {
     ),
   );
 }
+
+String _triValue(Object? raw) =>
+    raw is String && triStates.contains(raw) ? raw : triUnknown;
 
 /// 纯字符串映射行；稳定行 Key 避免增删或格式切换时复用其他行的编辑态。
 class _EffortRow {

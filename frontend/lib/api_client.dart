@@ -56,19 +56,24 @@ class ApiClient {
     'Content-Type': 'application/json',
   };
 
-  Uri _uri(String path) {
+  Uri _uri(String path, [Map<String, String>? query]) {
     final root = baseUrl.endsWith('/')
         ? baseUrl.substring(0, baseUrl.length - 1)
         : baseUrl;
-    return Uri.parse('$root$path');
+    final uri = Uri.parse('$root$path');
+    return query == null || query.isEmpty
+        ? uri
+        : uri.replace(queryParameters: query);
   }
 
   Future<Map<String, dynamic>> _send(
     String method,
     String path, {
     Map<String, dynamic>? body,
+    Map<String, String>? query,
   }) async {
-    final request = http.Request(method, _uri(path))..headers.addAll(_headers);
+    final request = http.Request(method, _uri(path, query))
+      ..headers.addAll(_headers);
     if (body != null) request.body = jsonEncode(body);
 
     http.Response response;
@@ -251,5 +256,170 @@ class ApiClient {
   Future<void> resetRuntime(String upstreamId) =>
       _send('DELETE', '/admin/runtime/${_segment(upstreamId)}');
 
+  Future<SettingsResponse> getSettings() async {
+    final body = await _send('GET', '/admin/settings');
+    return SettingsResponse.fromJson(body);
+  }
+
+  Future<AppSettings> updateSettings(AppSettings settings) async {
+    final body = await _send(
+      'PUT',
+      '/admin/settings',
+      body: settings.toWriteJson(),
+    );
+    final value = body['settings'];
+    return AppSettings.fromJson(value is Map<String, dynamic> ? value : body);
+  }
+
+  Future<RequestLogPage> listRequestLogs(
+    LogFilter filter, {
+    String? cursor,
+    int limit = 50,
+  }) async {
+    final body = await _send(
+      'GET',
+      '/admin/logs/requests',
+      query: {
+        ...filter.toQuery(),
+        if (cursor?.isNotEmpty ?? false) 'cursor': cursor!,
+        'limit': '$limit',
+      },
+    );
+    return RequestLogPage.fromJson(body);
+  }
+
+  Future<RequestLogDetail> getRequestLog(String requestId) async {
+    final body = await _send(
+      'GET',
+      '/admin/logs/requests/${_segment(requestId)}',
+    );
+    return RequestLogDetail.fromJson(body);
+  }
+
+  Future<void> clearRequestLogs() => _send('DELETE', '/admin/logs/requests');
+
+  Future<ServiceLogBatch> listServiceLogs({
+    int since = 0,
+    int limit = 500,
+    String? level,
+    String? source,
+  }) async {
+    final body = await _send(
+      'GET',
+      '/admin/logs/service',
+      query: {
+        'since': '$since',
+        'limit': '$limit',
+        if (level?.isNotEmpty ?? false) 'level': level!,
+        if (source?.isNotEmpty ?? false) 'source': source!,
+      },
+    );
+    return ServiceLogBatch.fromJson(body);
+  }
+
+  Future<void> clearServiceLogs() => _send('DELETE', '/admin/logs/service');
+
+  Future<UsageSummary> usageSummary(LogFilter filter) async {
+    final body = await _send(
+      'GET',
+      '/admin/usage/summary',
+      query: filter.toQuery(),
+    );
+    return UsageSummary.fromJson(body);
+  }
+
+  Future<UsageTrend> usageTrend(
+    LogFilter filter, {
+    String bucket = 'auto',
+    String? tz,
+  }) async {
+    final body = await _send(
+      'GET',
+      '/admin/usage/trend',
+      query: {
+        ...filter.toQuery(),
+        'bucket': bucket,
+        if (tz?.isNotEmpty ?? false) 'tz': tz!,
+      },
+    );
+    return UsageTrend.fromJson(body);
+  }
+
+  Future<UsageBreakdown> usageBreakdown(
+    LogFilter filter, {
+    String by = 'downstream',
+  }) async {
+    final body = await _send(
+      'GET',
+      '/admin/usage/breakdown',
+      query: {...filter.toQuery(), 'by': by},
+    );
+    return UsageBreakdown.fromJson(body);
+  }
+
+  Future<List<ChatSession>> listChatSessions() async {
+    final body = await _send('GET', '/admin/chat/sessions');
+    return _jsonObjects(body['sessions']).map(ChatSession.fromJson).toList();
+  }
+
+  Future<ChatSession> createChatSession() async {
+    final body = await _send('POST', '/admin/chat/sessions');
+    final value = body['session'];
+    return ChatSession.fromJson(value is Map<String, dynamic> ? value : body);
+  }
+
+  Future<void> renameChatSession(String sessionId, String title) => _send(
+    'PATCH',
+    '/admin/chat/sessions/${_segment(sessionId)}',
+    body: {'title': title},
+  );
+
+  Future<void> deleteChatSession(String sessionId) =>
+      _send('DELETE', '/admin/chat/sessions/${_segment(sessionId)}');
+
+  Future<List<ChatMessage>> listChatMessages(String sessionId) async {
+    final body = await _send(
+      'GET',
+      '/admin/chat/sessions/${_segment(sessionId)}/messages',
+    );
+    return _jsonObjects(body['messages']).map(ChatMessage.fromJson).toList();
+  }
+
+  Future<List<ChatMessage>> sendChatMessage(
+    String sessionId,
+    String content, {
+    required String downstreamId,
+    required String protocol,
+    String effort = '',
+    List<ChatAttachment> attachments = const [],
+  }) async {
+    final body = await _send(
+      'POST',
+      '/admin/chat/sessions/${_segment(sessionId)}/messages',
+      body: {
+        'content': content,
+        'downstream_id': downstreamId,
+        'protocol': protocol,
+        if (effort.isNotEmpty) 'effort': effort,
+        if (attachments.isNotEmpty)
+          'attachments': [
+            for (final attachment in attachments) attachment.toJson(),
+          ],
+      },
+    );
+    return _jsonObjects(body['messages']).map(ChatMessage.fromJson).toList();
+  }
+
+  Future<void> clearChatMessages(String sessionId) =>
+      _send('DELETE', '/admin/chat/sessions/${_segment(sessionId)}/messages');
+
   void close() => _http.close();
+}
+
+List<Map<String, dynamic>> _jsonObjects(Object? value) {
+  if (value is! List) return const [];
+  return [
+    for (final item in value)
+      if (item is Map<String, dynamic>) item,
+  ];
 }

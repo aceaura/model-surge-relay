@@ -20,6 +20,7 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/internal/testenv"
 	"github.com/aceaura/model-surge-relay/backend/proxy"
 	runtimepkg "github.com/aceaura/model-surge-relay/backend/runtime"
+	"github.com/aceaura/model-surge-relay/backend/settings"
 	"github.com/aceaura/model-surge-relay/backend/store"
 )
 
@@ -32,14 +33,22 @@ const (
 func newTestStore(t *testing.T) *store.Store {
 	t.Helper()
 	st := testenv.Open(t)
-	if _, err := st.Pool().Exec(context.Background(), `TRUNCATE upstream_runtime, policy_cursors, policy_upstreams, downstreams, upstreams, policies CASCADE`); err != nil {
+	if _, err := st.Pool().Exec(context.Background(), `TRUNCATE system_settings, upstream_runtime, policy_cursors, policy_upstreams, downstreams, upstreams, policies CASCADE`); err != nil {
 		t.Fatalf("truncate policy test tables: %v", err)
 	}
 	return st
 }
 
-func assemble(st *store.Store, states *runtimepkg.Manager, log *slog.Logger) http.Handler {
-	data := &gateway.Server{Store: st, Runtime: states, Client: proxy.NewClient(2 * time.Second), GatewayKey: gatewayKey, Logger: httpapi.SlogLogger{Log: log}}
+func assemble(t *testing.T, st *store.Store, states *runtimepkg.Manager, log *slog.Logger) http.Handler {
+	t.Helper()
+	settingsService, err := settings.Load(context.Background(), settings.NewRepo(st.Pool()), settings.Settings{
+		GatewayKey: gatewayKey, CooldownThreshold: 3, CooldownDuration: time.Minute,
+		ResponseHeaderTimeout: 2 * time.Second, LogRetentionDays: 7,
+	}, adminKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := &gateway.Server{Store: st, Runtime: states, Client: proxy.NewClient(2 * time.Second), Settings: settingsService, Logger: httpapi.SlogLogger{Log: log}}
 	admin := &adminapi.Server{Store: st, Runtime: states, AdminKey: adminKey}
 	return (&httpapi.Server{Gateway: data.Handler(), Admin: admin.Handler(), Store: st, ConfigurationReady: true}).Handler()
 }
@@ -87,7 +96,7 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 	st := newTestStore(t)
 	states := runtimepkg.New(st, 3, time.Minute)
 	var logs bytes.Buffer
-	server := httptest.NewServer(assemble(st, states, slog.New(slog.NewJSONHandler(&logs, nil))))
+	server := httptest.NewServer(assemble(t, st, states, slog.New(slog.NewJSONHandler(&logs, nil))))
 
 	adminRequest := func(method, path string, body any) *http.Response {
 		raw, _ := json.Marshal(body)
@@ -302,7 +311,7 @@ func TestRoundRobinCursorSurvivesServiceRestart(t *testing.T) {
 	defer second.Close()
 	st := newTestStore(t)
 	states := runtimepkg.New(st, 10, time.Minute)
-	server := httptest.NewServer(assemble(st, states, nil))
+	server := httptest.NewServer(assemble(t, st, states, nil))
 	policyID := configurePolicyRoute(t, server.Client(), server.URL, domain.OrderRoundRobin, nil, first.URL, second.URL)
 
 	for index, want := range []string{`{"id":"first"}`, `{"id":"second"}`, `{"id":"first"}`} {
@@ -323,7 +332,7 @@ func TestRoundRobinCursorSurvivesServiceRestart(t *testing.T) {
 	st = testenv.Open(t)
 	defer st.Close()
 	states = runtimepkg.New(st, 10, time.Minute)
-	server = httptest.NewServer(assemble(st, states, nil))
+	server = httptest.NewServer(assemble(t, st, states, nil))
 	defer server.Close()
 	status, body := gatewayJSON(t, server.Client(), server.URL, "public")
 	if status != http.StatusOK || string(body) != `{"id":"second"}` {
@@ -359,7 +368,7 @@ func TestStickyFailoverPersistsLastSuccessfulUpstreamWithoutAutomaticFallback(t 
 	defer third.Close()
 
 	st := newTestStore(t)
-	server := httptest.NewServer(assemble(st, runtimepkg.New(st, 10, time.Minute), nil))
+	server := httptest.NewServer(assemble(t, st, runtimepkg.New(st, 10, time.Minute), nil))
 	policyID := configurePolicyRoute(t, server.Client(), server.URL, domain.OrderStickyFailover, nil, first.URL, second.URL, third.URL)
 	route, err := st.Route(context.Background(), "public")
 	if err != nil || len(route.Policy.Upstreams) != 3 {
@@ -408,7 +417,7 @@ func TestStickyFailoverPersistsLastSuccessfulUpstreamWithoutAutomaticFallback(t 
 	}
 	st = testenv.Open(t)
 	defer st.Close()
-	server = httptest.NewServer(assemble(st, runtimepkg.New(st, 10, time.Minute), nil))
+	server = httptest.NewServer(assemble(t, st, runtimepkg.New(st, 10, time.Minute), nil))
 	defer server.Close()
 	requireActive(st, thirdID)
 	request(http.StatusOK, `{"id":"third"}`)
@@ -471,7 +480,7 @@ func TestStickyFailoverConcurrentLastCompleteSuccessWins(t *testing.T) {
 
 	st := newTestStore(t)
 	defer st.Close()
-	server := httptest.NewServer(assemble(st, runtimepkg.New(st, 10, time.Minute), nil))
+	server := httptest.NewServer(assemble(t, st, runtimepkg.New(st, 10, time.Minute), nil))
 	defer server.Close()
 	policyID := configurePolicyRoute(t, server.Client(), server.URL, domain.OrderStickyFailover, nil, first.URL, second.URL, third.URL)
 	route, err := st.Route(context.Background(), "public")
@@ -537,7 +546,7 @@ func TestFixedFailoverAndConfiguredAttemptLimitsEndToEnd(t *testing.T) {
 		}))
 		defer second.Close()
 		st := newTestStore(t)
-		server := httptest.NewServer(assemble(st, runtimepkg.New(st, 10, time.Minute), nil))
+		server := httptest.NewServer(assemble(t, st, runtimepkg.New(st, 10, time.Minute), nil))
 		defer server.Close()
 		configurePolicyRoute(t, server.Client(), server.URL, domain.OrderFailover, nil, first.URL, second.URL)
 		status, body := gatewayJSON(t, server.Client(), server.URL, "public")
@@ -568,7 +577,7 @@ func TestFixedFailoverAndConfiguredAttemptLimitsEndToEnd(t *testing.T) {
 				servers = append(servers, server)
 			}
 			st := newTestStore(t)
-			server := httptest.NewServer(assemble(st, runtimepkg.New(st, 10, time.Minute), nil))
+			server := httptest.NewServer(assemble(t, st, runtimepkg.New(st, 10, time.Minute), nil))
 			defer server.Close()
 			config := &domain.StrategyConfig{MaxAttempts: test.maxAttempts,
 				RetryOn: []domain.RetryCondition{domain.RetryStatus5xx}}

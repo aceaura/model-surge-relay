@@ -276,7 +276,7 @@ func listPolicyUpstreams(ctx context.Context, db policyDB, policyID string) ([]d
 	rows, err := db.Query(ctx, `SELECT pu.enabled, pu.weight, pu.position, u.id, u.name, u.protocol,
 		u.base_url, u.api_key, u.native_model, u.logo, u.routing, u.headers_json, u.defaults, u.overrides,
 		u.efforts, u.effort_format, u.effort_in, u.effort_off, u.effort_budgets, u.effort_enabled,
-		u.strip, u.enabled, u.created_at, u.updated_at
+		u.capabilities, u.strip, u.enabled, u.created_at, u.updated_at
 		FROM policy_upstreams pu JOIN upstreams u ON u.id = pu.upstream_id
 		WHERE pu.policy_id = $1 ORDER BY pu.position, lower(u.name), u.id`, policyID)
 	if err != nil {
@@ -287,17 +287,17 @@ func listPolicyUpstreams(ctx context.Context, db policyDB, policyID string) ([]d
 	for rows.Next() {
 		var binding domain.PolicyUpstreamBinding
 		var protocol string
-		var headers, defaults, overrides, efforts, effortBudgets, strip, logo, routing []byte
+		var headers, defaults, overrides, efforts, effortBudgets, capabilities, strip, logo, routing []byte
 		upstream := &binding.Upstream
 		if err := rows.Scan(&binding.Enabled, &binding.Weight, &binding.Position, &upstream.ID, &upstream.Name,
 			&protocol, &upstream.BaseURL, &upstream.APIKey, &upstream.NativeModel, &logo, &routing, &headers,
 			&defaults, &overrides, &efforts, &upstream.EffortFormat, &upstream.EffortIn, &upstream.EffortOff,
-			&effortBudgets, &upstream.EffortEnabled, &strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
+			&effortBudgets, &upstream.EffortEnabled, &capabilities, &strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
 			return nil, err
 		}
 		binding.UpstreamID = upstream.ID
 		upstream.Protocol = domain.Protocol(protocol)
-		if err := decodeUpstreamJSON(upstream, logo, routing, headers, defaults, overrides, efforts, effortBudgets, strip); err != nil {
+		if err := decodeUpstreamJSON(upstream, logo, routing, headers, defaults, overrides, efforts, effortBudgets, capabilities, strip); err != nil {
 			return nil, err
 		}
 		upstream.CreatedAt = upstream.CreatedAt.UTC()

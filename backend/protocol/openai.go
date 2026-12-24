@@ -18,8 +18,8 @@ func (a *openAIAdapter) ApplyAuth(header http.Header, upstream domain.Upstream) 
 	return nil
 }
 
-func (a *openAIAdapter) WriteError(w http.ResponseWriter, status int, code, message string) {
-	writeOpenAIError(w, status, code, message)
+func (a *openAIAdapter) WriteError(w http.ResponseWriter, status int, code, message string, param ...string) {
+	writeOpenAIError(w, status, code, message, param...)
 }
 
 type openAIUsage struct {

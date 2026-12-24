@@ -1,0 +1,62 @@
+package settings
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Repo persists the single system_settings row.
+type Repo struct {
+	pool *pgxpool.Pool
+}
+
+func NewRepo(pool *pgxpool.Pool) *Repo { return &Repo{pool: pool} }
+
+const settingsColumns = `gateway_key, cooldown_threshold, cooldown_duration_seconds,
+	response_header_timeout_seconds, log_retention_days, capture_bodies, updated_at`
+
+// Get returns pgx.ErrNoRows when first-start initialization is required.
+func (r *Repo) Get(ctx context.Context) (Settings, error) {
+	var s Settings
+	var cooldownSeconds, timeoutSeconds int
+	err := r.pool.QueryRow(ctx, `SELECT `+settingsColumns+` FROM system_settings WHERE id = 1`).Scan(
+		&s.GatewayKey, &s.CooldownThreshold, &cooldownSeconds, &timeoutSeconds,
+		&s.LogRetentionDays, &s.CaptureBodies, &s.UpdatedAt,
+	)
+	if err != nil {
+		return Settings{}, err
+	}
+	s.CooldownDuration = time.Duration(cooldownSeconds) * time.Second
+	s.ResponseHeaderTimeout = time.Duration(timeoutSeconds) * time.Second
+	s.UpdatedAt = s.UpdatedAt.UTC()
+	return s, nil
+}
+
+// InsertSeed initializes only an absent row. A concurrent first starter wins.
+func (r *Repo) InsertSeed(ctx context.Context, seed Settings) error {
+	in := seed.Input()
+	_, err := r.pool.Exec(ctx, `INSERT INTO system_settings
+		(id, gateway_key, cooldown_threshold, cooldown_duration_seconds,
+		 response_header_timeout_seconds, log_retention_days, capture_bodies)
+		VALUES (1, $1, $2, $3, $4, $5, $6)
+		ON CONFLICT (id) DO NOTHING`, in.GatewayKey, in.CooldownThreshold,
+		in.CooldownDurationSeconds, in.ResponseHeaderTimeoutSeconds,
+		in.LogRetentionDays, in.CaptureBodies)
+	return err
+}
+
+// Update replaces all mutable fields and returns the database timestamp.
+func (r *Repo) Update(ctx context.Context, s Settings) (time.Time, error) {
+	in := s.Input()
+	var updatedAt time.Time
+	err := r.pool.QueryRow(ctx, `UPDATE system_settings SET
+		gateway_key = $1, cooldown_threshold = $2, cooldown_duration_seconds = $3,
+		response_header_timeout_seconds = $4, log_retention_days = $5,
+		capture_bodies = $6, updated_at = now()
+		WHERE id = 1 RETURNING updated_at`, in.GatewayKey, in.CooldownThreshold,
+		in.CooldownDurationSeconds, in.ResponseHeaderTimeoutSeconds,
+		in.LogRetentionDays, in.CaptureBodies).Scan(&updatedAt)
+	return updatedAt.UTC(), err
+}

@@ -21,18 +21,49 @@ type UsageWindows struct {
 	Day    *domain.Usage
 }
 
+// CooldownFunc returns the cooldown policy for the next recorded failure.
+type CooldownFunc func() (int, time.Duration)
+
 type Manager struct {
 	Store            *store.Store
 	FailureThreshold int
 	CooldownDuration time.Duration
 	Now              func() time.Time
+	cooldown         CooldownFunc
 
 	inflightMu sync.RWMutex
 	inflight   map[string]int64
 }
 
-func New(st *store.Store, threshold int, cooldown time.Duration) *Manager {
-	return &Manager{Store: st, FailureThreshold: threshold, CooldownDuration: cooldown, Now: func() time.Time { return time.Now().UTC() }, inflight: make(map[string]int64)}
+// New accepts either the current CooldownFunc or the legacy threshold and
+// duration pair. Keeping both forms allows older embedders to migrate without
+// changing their construction path.
+func New(st *store.Store, thresholdOrCooldown any, legacyCooldown ...time.Duration) *Manager {
+	m := &Manager{Store: st, Now: func() time.Time { return time.Now().UTC() }, inflight: make(map[string]int64)}
+	switch value := thresholdOrCooldown.(type) {
+	case CooldownFunc:
+		m.cooldown = value
+	case func() (int, time.Duration):
+		m.cooldown = CooldownFunc(value)
+	case int:
+		m.FailureThreshold = value
+		if len(legacyCooldown) > 0 {
+			m.CooldownDuration = legacyCooldown[0]
+		}
+		m.cooldown = func() (int, time.Duration) {
+			return m.FailureThreshold, m.CooldownDuration
+		}
+	default:
+		panic("runtime.New expects a cooldown function or threshold and duration")
+	}
+	return m
+}
+
+func (m *Manager) cooldownConfig() (int, time.Duration) {
+	if m.cooldown != nil {
+		return m.cooldown()
+	}
+	return m.FailureThreshold, m.CooldownDuration
 }
 
 // BeginAttempt accounts for exactly one upstream attempt. The returned release
@@ -221,23 +252,46 @@ func (m *Manager) recordResponse(ctx context.Context, upstreamID string, usage d
 	return tx.Commit(ctx)
 }
 
-// RecordFailure ensures the row exists and then holds SELECT FOR UPDATE for the
-// complete read/calculate/write transaction. Concurrent runtime writers serialize
-// on the same PG row, so failure writes cannot restore stale token totals.
+// RecordFailure preserves the original error-only API for gateway callers.
 func (m *Manager) RecordFailure(ctx context.Context, upstreamID string, retryAfter *time.Time, responded bool) error {
+	_, err := m.RecordFailureWithCooldown(ctx, upstreamID, retryAfter, responded)
+	return err
+}
+
+// RecordFailureWithCooldown also returns the committed cooling deadline. The
+// cooldown getter is evaluated once per failure so a settings update affects the
+// next failure without changing an already running transaction.
+func (m *Manager) RecordFailureWithCooldown(ctx context.Context, upstreamID string, retryAfter *time.Time, responded bool) (*time.Time, error) {
 	tx, err := m.Store.Pool().BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
 	now := m.now()
 	if err := ensureState(ctx, tx, upstreamID, now); err != nil {
-		return err
+		return nil, err
 	}
 	state, err := stateForUpdate(ctx, tx, upstreamID)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	m.applyFailure(&state, now, retryAfter, responded)
+	if err := saveState(ctx, tx, state); err != nil {
+		return nil, err
+	}
+	if responded {
+		if err := addUsageWindows(ctx, tx, upstreamID, now, domain.Usage{}, 1); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return state.CoolingUntil, nil
+}
+
+func (m *Manager) applyFailure(state *domain.Runtime, now time.Time, retryAfter *time.Time, responded bool) {
+	threshold, cooldown := m.cooldownConfig()
 	state.ConsecutiveFailures++
 	state.UpdatedAt = now
 	if state.CoolingUntil != nil && !now.Before(*state.CoolingUntil) {
@@ -248,19 +302,10 @@ func (m *Manager) RecordFailure(ctx context.Context, upstreamID string, retryAft
 	}
 	if trustedRetryAfter(now, retryAfter) {
 		state.CoolingUntil = later(state.CoolingUntil, retryAfter)
-	} else if m.FailureThreshold > 0 && state.ConsecutiveFailures >= m.FailureThreshold {
-		until := now.Add(m.CooldownDuration)
+	} else if threshold > 0 && state.ConsecutiveFailures >= threshold {
+		until := now.Add(cooldown)
 		state.CoolingUntil = later(state.CoolingUntil, &until)
 	}
-	if err := saveState(ctx, tx, state); err != nil {
-		return err
-	}
-	if responded {
-		if err := addUsageWindows(ctx, tx, upstreamID, now, domain.Usage{}, 1); err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
 }
 
 func trustedRetryAfter(now time.Time, retryAfter *time.Time) bool {

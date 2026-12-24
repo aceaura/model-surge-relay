@@ -3,10 +3,12 @@ import 'package:window_manager/window_manager.dart';
 
 import 'api_client.dart';
 import 'models.dart';
+import 'pages/chat_page.dart';
 import 'pages/downstreams_page.dart';
+import 'pages/logs_page.dart';
 import 'pages/policies_page.dart';
-import 'pages/runtime_page.dart';
 import 'pages/settings_page.dart';
+import 'pages/usage_page.dart';
 import 'pages/upstreams_page.dart';
 import 'settings_store.dart';
 import 'theme.dart';
@@ -22,7 +24,7 @@ Future<void> main() async {
     const WindowOptions(
       size: Size(1180, 760),
       minimumSize: Size(900, 600),
-      title: 'ModelSurge Relay 管理端',
+      title: 'ModelSurge Relay 配置中心',
       titleBarStyle: TitleBarStyle.normal,
     ),
     () async {
@@ -38,7 +40,7 @@ class AdminApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'ModelSurge Relay 管理端',
+    title: 'ModelSurge Relay 配置中心',
     debugShowCheckedModeBanner: false,
     theme: buildAppTheme(),
     darkTheme: buildAppDarkTheme(),
@@ -64,6 +66,7 @@ class _AdminShellState extends State<AdminShell> {
   String _page = 'upstreams';
   final DraftGuardRegistry _draftGuards = DraftGuardRegistry();
   final ValueNotifier<RuntimeSeed?> _runtimeSeed = ValueNotifier(null);
+  final ValueNotifier<LogFilter?> _logSeed = ValueNotifier(null);
 
   @override
   void initState() {
@@ -110,7 +113,14 @@ class _AdminShellState extends State<AdminShell> {
     if (!await _draftGuards.confirmLeave(_page, '查看上游运行态')) return;
     if (!mounted) return;
     _runtimeSeed.value = seed;
-    setState(() => _page = 'runtime');
+    setState(() => _page = 'usage');
+  }
+
+  Future<void> _openLogs(LogFilter filter) async {
+    if (!await _draftGuards.confirmLeave(_page, '查看请求日志')) return;
+    if (!mounted) return;
+    _logSeed.value = filter;
+    setState(() => _page = 'logs');
   }
 
   Future<bool> _confirmConnectionChange() async {
@@ -122,6 +132,7 @@ class _AdminShellState extends State<AdminShell> {
   @override
   void dispose() {
     _runtimeSeed.dispose();
+    _logSeed.dispose();
     _client?.close();
     super.dispose();
   }
@@ -136,7 +147,6 @@ class _AdminShellState extends State<AdminShell> {
       return SettingsPage(
         initial: settings,
         onSaved: _apply,
-        dismissible: false,
         clientFactory: widget.clientFactory,
       );
     }
@@ -149,8 +159,10 @@ class _AdminShellState extends State<AdminShell> {
       _NavItem('upstreams', Icons.dns_outlined, '上游'),
       _NavItem('policies', Icons.alt_route, '分组'),
       _NavItem('downstreams', Icons.public_outlined, '下游'),
-      _NavItem('runtime', Icons.monitor_heart_outlined, '运行态'),
-      _NavItem('settings', Icons.settings_outlined, '连接设置'),
+      _NavItem('chat', Icons.chat_bubble_outline, '对话'),
+      _NavItem('usage', Icons.insights_outlined, '用量'),
+      _NavItem('logs', Icons.receipt_long_outlined, '日志'),
+      _NavItem('settings', Icons.settings_outlined, '设置'),
     ];
     final current = items.firstWhere(
       (item) => item.id == _page,
@@ -200,18 +212,37 @@ class _AdminShellState extends State<AdminShell> {
                         ),
                       ),
                       KeyedSubtree(
-                        key: ValueKey('runtime-${identityHashCode(client)}'),
-                        child: RuntimePage(
+                        key: ValueKey('chat-${identityHashCode(client)}'),
+                        child: ChatPage(
+                          client: client,
+                          active: current.id == 'chat',
+                          onOpenLog: _openLogs,
+                        ),
+                      ),
+                      KeyedSubtree(
+                        key: ValueKey('usage-${identityHashCode(client)}'),
+                        child: UsagePage(
                           client: client,
                           onOpenSettings: _openSettings,
-                          active: current.id == 'runtime',
+                          onOpenLogs: _openLogs,
+                          active: current.id == 'usage',
                           seed: _runtimeSeed,
+                        ),
+                      ),
+                      KeyedSubtree(
+                        key: ValueKey('logs-${identityHashCode(client)}'),
+                        child: LogsPage(
+                          client: client,
+                          onOpenSettings: _openSettings,
+                          active: current.id == 'logs',
+                          seed: _logSeed,
                         ),
                       ),
                       KeyedSubtree(
                         key: const ValueKey('settings'),
                         child: SettingsPage(
                           initial: settings,
+                          client: client,
                           onSaved: _apply,
                           embedded: true,
                           clientFactory: widget.clientFactory,

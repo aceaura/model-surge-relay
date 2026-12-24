@@ -83,8 +83,38 @@ String exclusionReasonLabel(String reason) => switch (reason) {
   'protocol_mismatch' => '协议不匹配',
   'cooling' => '上游冷却中',
   'already_tried' => '本次已尝试',
+  'vision_unsupported' => '识图能力不符',
+  'effort_unsupported' => '推理档不符',
+  'capability_unknown' => '能力未声明',
   _ => reason,
 };
+
+const triUnknown = 'unknown';
+const triSupported = 'supported';
+const triUnsupported = 'unsupported';
+const triStates = <String>[triUnknown, triSupported, triUnsupported];
+
+String capabilityTriLabel(String value) => switch (value) {
+  triSupported => '支持',
+  triUnsupported => '不支持',
+  _ => '未知',
+};
+
+String _tri(Object? raw) {
+  final value = _str(raw);
+  return triStates.contains(value) ? value : triUnknown;
+}
+
+bool _sameStrings(List<String>? left, List<String>? right) {
+  if (identical(left, right)) return true;
+  if (left == null || right == null || left.length != right.length) {
+    return false;
+  }
+  for (var index = 0; index < left.length; index++) {
+    if (left[index] != right[index]) return false;
+  }
+  return true;
+}
 
 DateTime? _time(Object? raw) {
   if (raw is! String || raw.isEmpty) return null;
@@ -722,6 +752,126 @@ class UpstreamRouting {
   };
 }
 
+/// 上游原生推理能力声明；与 efforts/effort_enabled 参数转换配置相互独立。
+class ReasoningCapabilities {
+  const ReasoningCapabilities({
+    this.support = triUnknown,
+    this.levelsKnown = false,
+    this.levels,
+    this.supportsOff = triUnknown,
+    this.supportsBudget = triUnknown,
+  });
+
+  final String support;
+  final bool levelsKnown;
+  final List<String>? levels;
+  final String supportsOff;
+  final String supportsBudget;
+
+  factory ReasoningCapabilities.fromJson(Map<String, dynamic> json) {
+    final levelsKnown = _bool(json['levels_known']);
+    return ReasoningCapabilities(
+      support: _tri(json['support']),
+      levelsKnown: levelsKnown,
+      levels: levelsKnown
+          ? List<String>.unmodifiable(_strings(json['levels']))
+          : null,
+      supportsOff: _tri(json['supports_off']),
+      supportsBudget: _tri(json['supports_budget']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'support': _tri(support),
+    'levels_known': levelsKnown,
+    'levels': levels == null ? null : List<String>.unmodifiable(levels!),
+    'supports_off': _tri(supportsOff),
+    'supports_budget': _tri(supportsBudget),
+  };
+
+  ReasoningCapabilities copyWith({
+    String? support,
+    bool? levelsKnown,
+    List<String>? levels,
+    String? supportsOff,
+    String? supportsBudget,
+  }) {
+    final nextKnown = levelsKnown ?? this.levelsKnown;
+    final List<String>? nextLevels;
+    if (!nextKnown) {
+      nextLevels = null;
+    } else if (levels != null) {
+      nextLevels = List<String>.unmodifiable(levels);
+    } else {
+      nextLevels = List<String>.unmodifiable(this.levels ?? const <String>[]);
+    }
+    return ReasoningCapabilities(
+      support: _tri(support ?? this.support),
+      levelsKnown: nextKnown,
+      levels: nextLevels,
+      supportsOff: _tri(supportsOff ?? this.supportsOff),
+      supportsBudget: _tri(supportsBudget ?? this.supportsBudget),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is ReasoningCapabilities &&
+      other.support == support &&
+      other.levelsKnown == levelsKnown &&
+      _sameStrings(other.levels, levels) &&
+      other.supportsOff == supportsOff &&
+      other.supportsBudget == supportsBudget;
+
+  @override
+  int get hashCode => Object.hash(
+    support,
+    levelsKnown,
+    levels == null ? null : Object.hashAll(levels!),
+    supportsOff,
+    supportsBudget,
+  );
+}
+
+/// 上游原生能力声明；旧响应缺少 capabilities 时回落全 unknown 安全结构。
+class UpstreamCapabilities {
+  const UpstreamCapabilities({
+    this.vision = triUnknown,
+    this.reasoning = const ReasoningCapabilities(),
+  });
+
+  final String vision;
+  final ReasoningCapabilities reasoning;
+
+  factory UpstreamCapabilities.fromJson(Map<String, dynamic> json) =>
+      UpstreamCapabilities(
+        vision: _tri(json['vision']),
+        reasoning: ReasoningCapabilities.fromJson(_object(json['reasoning'])),
+      );
+
+  Map<String, dynamic> toJson() => {
+    'vision': _tri(vision),
+    'reasoning': reasoning.toJson(),
+  };
+
+  UpstreamCapabilities copyWith({
+    String? vision,
+    ReasoningCapabilities? reasoning,
+  }) => UpstreamCapabilities(
+    vision: _tri(vision ?? this.vision),
+    reasoning: reasoning ?? this.reasoning,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is UpstreamCapabilities &&
+      other.vision == vision &&
+      other.reasoning == reasoning;
+
+  @override
+  int get hashCode => Object.hash(vision, reasoning);
+}
+
 class Upstream {
   const Upstream({
     required this.id,
@@ -732,6 +882,7 @@ class Upstream {
     required this.nativeModel,
     this.logo = const Logo(),
     this.routing = const UpstreamRouting(),
+    this.capabilities = const UpstreamCapabilities(),
     this.headers = const {},
     this.defaults = const {},
     this.overrides = const {},
@@ -755,6 +906,7 @@ class Upstream {
   final String nativeModel;
   final Logo logo;
   final UpstreamRouting routing;
+  final UpstreamCapabilities capabilities;
   final Map<String, String> headers;
   final Map<String, dynamic> defaults;
   final Map<String, dynamic> overrides;
@@ -780,6 +932,7 @@ class Upstream {
         ? Logo.fromJson(json['logo'] as Map<String, dynamic>)
         : const Logo(),
     routing: UpstreamRouting.fromJson(_object(json['routing'])),
+    capabilities: UpstreamCapabilities.fromJson(_object(json['capabilities'])),
     headers: _headers(json['headers']),
     defaults: _object(json['defaults']),
     overrides: _object(json['overrides']),
@@ -803,6 +956,7 @@ class Upstream {
     String? nativeModel,
     Logo? logo,
     UpstreamRouting? routing,
+    UpstreamCapabilities? capabilities,
     Map<String, String>? headers,
     Map<String, dynamic>? defaults,
     Map<String, dynamic>? overrides,
@@ -823,6 +977,7 @@ class Upstream {
     nativeModel: nativeModel ?? this.nativeModel,
     logo: logo ?? this.logo,
     routing: routing ?? this.routing,
+    capabilities: capabilities ?? this.capabilities,
     headers: headers ?? this.headers,
     defaults: defaults ?? this.defaults,
     overrides: overrides ?? this.overrides,
@@ -851,6 +1006,7 @@ class UpstreamDraft {
     required this.apiKey,
     this.logo = const Logo(),
     this.routing = const UpstreamRouting(),
+    this.capabilities = const UpstreamCapabilities(),
     this.headers = const {},
     this.defaults = const {},
     this.overrides = const {},
@@ -872,6 +1028,7 @@ class UpstreamDraft {
   final String apiKey;
   final Logo logo;
   final UpstreamRouting routing;
+  final UpstreamCapabilities capabilities;
   final Map<String, String> headers;
   final Map<String, dynamic> defaults;
   final Map<String, dynamic> overrides;
@@ -893,6 +1050,7 @@ class UpstreamDraft {
     apiKey: '',
     logo: upstream.logo,
     routing: upstream.routing,
+    capabilities: upstream.capabilities,
     headers: upstream.headers,
     defaults: upstream.defaults,
     overrides: upstream.overrides,
@@ -914,6 +1072,7 @@ class UpstreamDraft {
     String? apiKey,
     Logo? logo,
     UpstreamRouting? routing,
+    UpstreamCapabilities? capabilities,
     Map<String, String>? headers,
     Map<String, dynamic>? defaults,
     Map<String, dynamic>? overrides,
@@ -934,6 +1093,7 @@ class UpstreamDraft {
     apiKey: apiKey ?? this.apiKey,
     logo: logo ?? this.logo,
     routing: routing ?? this.routing,
+    capabilities: capabilities ?? this.capabilities,
     headers: headers ?? this.headers,
     defaults: defaults ?? this.defaults,
     overrides: overrides ?? this.overrides,
@@ -961,6 +1121,7 @@ class UpstreamDraft {
       'native_model': nativeModel,
       'logo': logo.toWriteJson(),
       'routing': routing.toJson(),
+      'capabilities': capabilities.toJson(),
       'headers': headers,
       'defaults': defaults,
       'overrides': overrides,
@@ -1192,6 +1353,7 @@ class ExcludedUpstream {
     required this.reason,
     this.policyId = '',
     this.policyName = '',
+    this.detail = '',
   });
 
   final String upstreamId;
@@ -1199,6 +1361,7 @@ class ExcludedUpstream {
   final String reason;
   final String policyId;
   final String policyName;
+  final String detail;
 
   factory ExcludedUpstream.fromJson(Map<String, dynamic> json) =>
       ExcludedUpstream(
@@ -1207,7 +1370,115 @@ class ExcludedUpstream {
         reason: _str(json['reason']),
         policyId: _str(json['policy_id']),
         policyName: _str(json['policy_name']),
+        detail: _str(json['detail']),
       );
+
+  Map<String, dynamic> toJson() => {
+    'upstream_id': upstreamId,
+    'name': name,
+    'reason': reason,
+    'policy_id': policyId,
+    'policy_name': policyName,
+    if (detail.isNotEmpty) 'detail': detail,
+  };
+}
+
+/// dry-run 返回的请求需求摘要；旧响应缺字段时使用安全默认值。
+class RequestRequirements {
+  const RequestRequirements({
+    this.hasImages = false,
+    this.imageCount = 0,
+    this.imageMimes = const [],
+    this.effortKind = 'none',
+    this.effortName = '',
+    this.budgetTokens,
+    this.levelIndex,
+    this.extension = false,
+  });
+
+  final bool hasImages;
+  final int imageCount;
+  final List<String> imageMimes;
+  final String effortKind;
+  final String effortName;
+  final int? budgetTokens;
+  final int? levelIndex;
+  final bool extension;
+
+  factory RequestRequirements.fromJson(Map<String, dynamic> json) =>
+      RequestRequirements(
+        hasImages: _bool(json['has_images']),
+        imageCount: _int(json['image_count']),
+        imageMimes: List<String>.unmodifiable(_strings(json['image_mimes'])),
+        effortKind: _str(json['effort_kind']).isEmpty
+            ? 'none'
+            : _str(json['effort_kind']),
+        effortName: _str(json['effort_name']),
+        budgetTokens: _nullableInt(json['budget_tokens']),
+        levelIndex: _nullableInt(json['level_index']),
+        extension: _bool(json['extension']),
+      );
+
+  Map<String, dynamic> toJson() => {
+    'has_images': hasImages,
+    'image_count': imageCount,
+    'effort_kind': effortKind,
+    'effort_name': effortName,
+    if (imageMimes.isNotEmpty) 'image_mimes': imageMimes,
+    if (budgetTokens != null) 'budget_tokens': budgetTokens,
+    if (levelIndex != null) 'level_index': levelIndex,
+    if (extension) 'extension': extension,
+  };
+}
+
+/// dry-run 的单个成员能力 Plan 预览，不包含 URL、密钥或内部模型名。
+class PlanPreview {
+  const PlanPreview({
+    this.id = '',
+    this.name = '',
+    this.planStatus = '',
+    this.mode = '',
+    this.effective = '',
+    this.adjusted = false,
+  });
+
+  final String id;
+  final String name;
+  final String planStatus;
+  final String mode;
+  final String effective;
+  final bool adjusted;
+
+  String get upstreamId => id;
+  String get status => planStatus;
+  String get effectiveValue => effective;
+  bool get isOk => planStatus == 'ok';
+
+  factory PlanPreview.fromJson(Map<String, dynamic> json) {
+    final effective = _str(json['effective']);
+    final planStatus = _str(json['plan_status']);
+    return PlanPreview(
+      id: _str(json['id']).isNotEmpty
+          ? _str(json['id'])
+          : _str(json['upstream_id']),
+      name: _str(json['name']),
+      planStatus: planStatus.isNotEmpty ? planStatus : _str(json['status']),
+      mode: _str(json['mode']),
+      effective: effective.isNotEmpty
+          ? effective
+          : _str(json['effective_value']),
+      adjusted: _bool(json['adjusted']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'plan_status': planStatus,
+    if (mode.isNotEmpty) 'mode': mode,
+    if (effective.isNotEmpty) 'effective': effective,
+    'adjusted': adjusted,
+  };
 }
 
 class Selection {
@@ -1224,6 +1495,10 @@ class Selection {
     this.activeUpstreamId = '',
     this.candidates = const [],
     this.excluded = const [],
+    this.requirements = const RequestRequirements(),
+    this.requirementsSatisfied = true,
+    this.planPreview = const [],
+    this.trace,
   });
 
   final String policyId;
@@ -1238,6 +1513,12 @@ class Selection {
   final String activeUpstreamId;
   final List<Candidate> candidates;
   final List<ExcludedUpstream> excluded;
+  final RequestRequirements requirements;
+  final bool requirementsSatisfied;
+  final List<PlanPreview> planPreview;
+  final RouteTrace? trace;
+
+  List<PlanPreview> get planPreviews => planPreview;
 
   factory Selection.fromJson(Map<String, dynamic> json) => Selection(
     policyId: _str(json['policy_id']),
@@ -1254,6 +1535,16 @@ class Selection {
     activeUpstreamId: _str(json['active_upstream_id']),
     candidates: _maps(json['candidates']).map(Candidate.fromJson).toList(),
     excluded: _maps(json['excluded']).map(ExcludedUpstream.fromJson).toList(),
+    requirements: RequestRequirements.fromJson(_object(json['requirements'])),
+    requirementsSatisfied: json['requirements_satisfied'] is bool
+        ? json['requirements_satisfied'] as bool
+        : true,
+    planPreview: _objects(
+      json['plan_preview'],
+    ).map(PlanPreview.fromJson).toList(),
+    trace: json['trace'] is Map
+        ? RouteTrace.fromJson(_object(json['trace']))
+        : null,
   );
 }
 
@@ -1338,4 +1629,1397 @@ class RuntimeState {
     windowUsage: _nullableObject(json['window_usage']),
     updatedAt: _time(json['updated_at']),
   );
+}
+
+String? _nullableString(Object? raw) => raw is String ? raw : null;
+String? _dateText(DateTime? value) => value?.toUtc().toIso8601String();
+
+List<Map<String, dynamic>> _objects(Object? raw) {
+  if (raw is! List) return const [];
+  return [
+    for (final value in raw)
+      if (value is Map) _object(value),
+  ];
+}
+
+class AppSettings {
+  const AppSettings({
+    this.gatewayKey = '',
+    this.cooldownThreshold = 3,
+    this.cooldownDurationSeconds = 60,
+    this.responseHeaderTimeoutSeconds = 60,
+    this.logRetentionDays = 7,
+    this.captureBodies = false,
+    this.updatedAt,
+  });
+
+  final String gatewayKey;
+  final int cooldownThreshold;
+  final int cooldownDurationSeconds;
+  final int responseHeaderTimeoutSeconds;
+  final int logRetentionDays;
+  final bool captureBodies;
+  final DateTime? updatedAt;
+
+  factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
+    gatewayKey: _str(json['gateway_key']),
+    cooldownThreshold: _intOr(json['cooldown_threshold'], 3),
+    cooldownDurationSeconds: _intOr(json['cooldown_duration_seconds'], 60),
+    responseHeaderTimeoutSeconds: _intOr(
+      json['response_header_timeout_seconds'],
+      60,
+    ),
+    logRetentionDays: _intOr(json['log_retention_days'], 7),
+    captureBodies: _bool(json['capture_bodies']),
+    updatedAt: _time(json['updated_at']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'gateway_key': gatewayKey,
+    'cooldown_threshold': cooldownThreshold,
+    'cooldown_duration_seconds': cooldownDurationSeconds,
+    'response_header_timeout_seconds': responseHeaderTimeoutSeconds,
+    'log_retention_days': logRetentionDays,
+    'capture_bodies': captureBodies,
+    'updated_at': _dateText(updatedAt),
+  };
+
+  Map<String, dynamic> toWriteJson() => {
+    'gateway_key': gatewayKey,
+    'cooldown_threshold': cooldownThreshold,
+    'cooldown_duration_seconds': cooldownDurationSeconds,
+    'response_header_timeout_seconds': responseHeaderTimeoutSeconds,
+    'log_retention_days': logRetentionDays,
+    'capture_bodies': captureBodies,
+  };
+
+  AppSettings copyWith({
+    String? gatewayKey,
+    int? cooldownThreshold,
+    int? cooldownDurationSeconds,
+    int? responseHeaderTimeoutSeconds,
+    int? logRetentionDays,
+    bool? captureBodies,
+    DateTime? updatedAt,
+  }) => AppSettings(
+    gatewayKey: gatewayKey ?? this.gatewayKey,
+    cooldownThreshold: cooldownThreshold ?? this.cooldownThreshold,
+    cooldownDurationSeconds:
+        cooldownDurationSeconds ?? this.cooldownDurationSeconds,
+    responseHeaderTimeoutSeconds:
+        responseHeaderTimeoutSeconds ?? this.responseHeaderTimeoutSeconds,
+    logRetentionDays: logRetentionDays ?? this.logRetentionDays,
+    captureBodies: captureBodies ?? this.captureBodies,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
+}
+
+class EnvEntry {
+  const EnvEntry({
+    this.name = '',
+    this.value,
+    this.secret = false,
+    this.isSet = false,
+  });
+
+  final String name;
+  final String? value;
+  final bool secret;
+  final bool isSet;
+
+  factory EnvEntry.fromJson(Map<String, dynamic> json) => EnvEntry(
+    name: _str(json['name']),
+    value: _nullableString(json['value']),
+    secret: _bool(json['secret']),
+    isSet: _bool(json['set']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'value': value,
+    'secret': secret,
+    'set': isSet,
+  };
+}
+
+class SettingsDerived {
+  const SettingsDerived({
+    this.gatewayListen = '',
+    this.adminListen = '',
+    this.redisEnabled = false,
+    this.redisCacheTtlSeconds = 0,
+  });
+
+  final String gatewayListen;
+  final String adminListen;
+  final bool redisEnabled;
+  final int redisCacheTtlSeconds;
+
+  factory SettingsDerived.fromJson(Map<String, dynamic> json) {
+    final redis = _object(json['redis']);
+    return SettingsDerived(
+      gatewayListen: _str(json['gateway_listen']),
+      adminListen: _str(json['admin_listen']),
+      redisEnabled: _bool(redis['enabled']),
+      redisCacheTtlSeconds: _int(redis['cache_ttl_seconds']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'gateway_listen': gatewayListen,
+    'admin_listen': adminListen,
+    'redis': {
+      'enabled': redisEnabled,
+      'cache_ttl_seconds': redisCacheTtlSeconds,
+    },
+  };
+}
+
+class SettingsResponse {
+  const SettingsResponse({
+    this.settings = const AppSettings(),
+    this.env = const [],
+    this.derived = const SettingsDerived(),
+  });
+
+  final AppSettings settings;
+  final List<EnvEntry> env;
+  final SettingsDerived derived;
+
+  factory SettingsResponse.fromJson(Map<String, dynamic> json) =>
+      SettingsResponse(
+        settings: AppSettings.fromJson(_object(json['settings'])),
+        env: _objects(json['env']).map(EnvEntry.fromJson).toList(),
+        derived: SettingsDerived.fromJson(_object(json['derived'])),
+      );
+
+  Map<String, dynamic> toJson() => {
+    'settings': settings.toJson(),
+    'env': [for (final entry in env) entry.toJson()],
+    'derived': derived.toJson(),
+  };
+}
+
+const Object _filterUnset = Object();
+
+/// 请求日志与用量接口共用的筛选条件；空值不进入查询字符串。
+class LogFilter {
+  const LogFilter({
+    this.range = '7d',
+    this.from,
+    this.to,
+    this.source,
+    this.downstreamId,
+    this.policyId,
+    this.upstreamId,
+    this.statusClass,
+    this.retried,
+    this.requestId,
+  });
+
+  final String range;
+  final DateTime? from;
+  final DateTime? to;
+  final String? source;
+  final String? downstreamId;
+  final String? policyId;
+  final String? upstreamId;
+  final String? statusClass;
+  final bool? retried;
+  final String? requestId;
+
+  Map<String, String> toQuery() => {
+    if (range.isNotEmpty && range != 'custom') 'range': range,
+    if (from != null) 'from': _dateText(from)!,
+    if (to != null) 'to': _dateText(to)!,
+    if (source?.isNotEmpty ?? false) 'source': source!,
+    if (downstreamId?.isNotEmpty ?? false) 'downstream_id': downstreamId!,
+    if (policyId?.isNotEmpty ?? false) 'policy_id': policyId!,
+    if (upstreamId?.isNotEmpty ?? false) 'upstream_id': upstreamId!,
+    if (statusClass?.isNotEmpty ?? false) 'status_class': statusClass!,
+    if (retried != null) 'retried': retried! ? 'true' : 'false',
+    if (requestId?.trim().isNotEmpty ?? false) 'request_id': requestId!.trim(),
+  };
+
+  LogFilter copyWith({
+    String? range,
+    Object? from = _filterUnset,
+    Object? to = _filterUnset,
+    Object? source = _filterUnset,
+    Object? downstreamId = _filterUnset,
+    Object? policyId = _filterUnset,
+    Object? upstreamId = _filterUnset,
+    Object? statusClass = _filterUnset,
+    Object? retried = _filterUnset,
+    Object? requestId = _filterUnset,
+  }) => LogFilter(
+    range: range ?? this.range,
+    from: identical(from, _filterUnset) ? this.from : from as DateTime?,
+    to: identical(to, _filterUnset) ? this.to : to as DateTime?,
+    source: identical(source, _filterUnset) ? this.source : source as String?,
+    downstreamId: identical(downstreamId, _filterUnset)
+        ? this.downstreamId
+        : downstreamId as String?,
+    policyId: identical(policyId, _filterUnset)
+        ? this.policyId
+        : policyId as String?,
+    upstreamId: identical(upstreamId, _filterUnset)
+        ? this.upstreamId
+        : upstreamId as String?,
+    statusClass: identical(statusClass, _filterUnset)
+        ? this.statusClass
+        : statusClass as String?,
+    retried: identical(retried, _filterUnset) ? this.retried : retried as bool?,
+    requestId: identical(requestId, _filterUnset)
+        ? this.requestId
+        : requestId as String?,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is LogFilter &&
+      other.range == range &&
+      other.from == from &&
+      other.to == to &&
+      other.source == source &&
+      other.downstreamId == downstreamId &&
+      other.policyId == policyId &&
+      other.upstreamId == upstreamId &&
+      other.statusClass == statusClass &&
+      other.retried == retried &&
+      other.requestId == requestId;
+
+  @override
+  int get hashCode => Object.hash(
+    range,
+    from,
+    to,
+    source,
+    downstreamId,
+    policyId,
+    upstreamId,
+    statusClass,
+    retried,
+    requestId,
+  );
+}
+
+class RequestLogSummary {
+  const RequestLogSummary({
+    this.id = '',
+    this.createdAt,
+    this.source = '',
+    this.protocol = '',
+    this.downstreamId,
+    this.downstreamName,
+    this.policyId,
+    this.policyName,
+    this.mode = '',
+    this.upstreamId,
+    this.upstreamName,
+    this.attempts = 0,
+    this.status = 0,
+    this.statusClass = '',
+    this.errorCode,
+    this.errorMessage,
+    this.stream = false,
+    this.ttfbMs,
+    this.durationMs = 0,
+    this.inputTokens = 0,
+    this.outputTokens = 0,
+    this.cacheReadTokens = 0,
+  });
+
+  final String id;
+  final DateTime? createdAt;
+  final String source;
+  final String protocol;
+  final String? downstreamId;
+  final String? downstreamName;
+  final String? policyId;
+  final String? policyName;
+  final String mode;
+  final String? upstreamId;
+  final String? upstreamName;
+  final int attempts;
+  final int status;
+  final String statusClass;
+  final String? errorCode;
+  final String? errorMessage;
+  final bool stream;
+  final int? ttfbMs;
+  final int durationMs;
+  final int inputTokens;
+  final int outputTokens;
+  final int cacheReadTokens;
+
+  String get requestId => id;
+
+  factory RequestLogSummary.fromJson(Map<String, dynamic> json) =>
+      RequestLogSummary(
+        id: _str(json['id']).isNotEmpty
+            ? _str(json['id'])
+            : _str(json['request_id']),
+        createdAt: _time(json['created_at']),
+        source: _str(json['source']),
+        protocol: _str(json['protocol']),
+        downstreamId: _nullableString(json['downstream_id']),
+        downstreamName: _nullableString(json['downstream_name']),
+        policyId: _nullableString(json['policy_id']),
+        policyName: _nullableString(json['policy_name']),
+        mode: _str(json['mode']),
+        upstreamId: _nullableString(json['upstream_id']),
+        upstreamName: _nullableString(json['upstream_name']),
+        attempts: _int(json['attempts']),
+        status: _int(json['status']),
+        statusClass: _str(json['status_class']),
+        errorCode: _nullableString(json['error_code']),
+        errorMessage: _nullableString(json['error_message']),
+        stream: _bool(json['stream']),
+        ttfbMs: _nullableInt(json['ttfb_ms']),
+        durationMs: _int(json['duration_ms']),
+        inputTokens: _int(json['input_tokens']),
+        outputTokens: _int(json['output_tokens']),
+        cacheReadTokens: _int(json['cache_read_tokens']),
+      );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'created_at': _dateText(createdAt),
+    'source': source,
+    'protocol': protocol,
+    'downstream_id': downstreamId,
+    'downstream_name': downstreamName,
+    'policy_id': policyId,
+    'policy_name': policyName,
+    'mode': mode,
+    'upstream_id': upstreamId,
+    'upstream_name': upstreamName,
+    'attempts': attempts,
+    'status': status,
+    'status_class': statusClass,
+    'error_code': errorCode,
+    'error_message': errorMessage,
+    'stream': stream,
+    'ttfb_ms': ttfbMs,
+    'duration_ms': durationMs,
+    'input_tokens': inputTokens,
+    'output_tokens': outputTokens,
+    'cache_read_tokens': cacheReadTokens,
+  };
+}
+
+class AttemptRow {
+  const AttemptRow({
+    this.requestId = '',
+    this.seq = 0,
+    this.upstreamId = '',
+    this.upstreamName = '',
+    this.startedAt,
+    this.ttfbMs,
+    this.durationMs = 0,
+    this.status = 0,
+    this.errorKind,
+    this.committed = false,
+    this.cooled = false,
+    this.retried = false,
+    this.retryReason,
+    this.inputTokens = 0,
+    this.outputTokens = 0,
+    this.cacheReadTokens = 0,
+  });
+
+  final String requestId;
+  final int seq;
+  final String upstreamId;
+  final String upstreamName;
+  final DateTime? startedAt;
+  final int? ttfbMs;
+  final int durationMs;
+  final int status;
+  final String? errorKind;
+  final bool committed;
+  final bool cooled;
+  final bool retried;
+  final String? retryReason;
+  final int inputTokens;
+  final int outputTokens;
+  final int cacheReadTokens;
+
+  factory AttemptRow.fromJson(Map<String, dynamic> json) => AttemptRow(
+    requestId: _str(json['request_id']),
+    seq: _int(json['seq']),
+    upstreamId: _str(json['upstream_id']),
+    upstreamName: _str(json['upstream_name']),
+    startedAt: _time(json['started_at']),
+    ttfbMs: _nullableInt(json['ttfb_ms']),
+    durationMs: _int(json['duration_ms']),
+    status: _int(json['status']),
+    errorKind: _nullableString(json['error_kind']),
+    committed: _bool(json['committed']),
+    cooled: _bool(json['cooled']),
+    retried: _bool(json['retried']),
+    retryReason: _nullableString(json['retry_reason']),
+    inputTokens: _int(json['input_tokens']),
+    outputTokens: _int(json['output_tokens']),
+    cacheReadTokens: _int(json['cache_read_tokens']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'request_id': requestId,
+    'seq': seq,
+    'upstream_id': upstreamId,
+    'upstream_name': upstreamName,
+    'started_at': _dateText(startedAt),
+    'ttfb_ms': ttfbMs,
+    'duration_ms': durationMs,
+    'status': status,
+    'error_kind': errorKind,
+    'committed': committed,
+    'cooled': cooled,
+    'retried': retried,
+    'retry_reason': retryReason,
+    'input_tokens': inputTokens,
+    'output_tokens': outputTokens,
+    'cache_read_tokens': cacheReadTokens,
+  };
+}
+
+class TraceResource {
+  const TraceResource({this.id = '', this.name = ''});
+
+  final String id;
+  final String name;
+
+  factory TraceResource.fromJson(Map<String, dynamic> json) =>
+      TraceResource(id: _str(json['id']), name: _str(json['name']));
+
+  Map<String, dynamic> toJson() => {'id': id, 'name': name};
+}
+
+class TracePolicy {
+  const TracePolicy({this.id = '', this.name = '', this.mode = ''});
+
+  final String id;
+  final String name;
+  final String mode;
+
+  factory TracePolicy.fromJson(Map<String, dynamic> json) => TracePolicy(
+    id: _str(json['id']),
+    name: _str(json['name']),
+    mode: _str(json['mode']),
+  );
+
+  Map<String, dynamic> toJson() => {'id': id, 'name': name, 'mode': mode};
+}
+
+class TraceRetry {
+  const TraceRetry({
+    this.transport = false,
+    this.statuses = const [],
+    this.status5xx = false,
+  });
+
+  final bool transport;
+  final List<int> statuses;
+  final bool status5xx;
+
+  factory TraceRetry.fromJson(Map<String, dynamic> json) => TraceRetry(
+    transport: _bool(json['transport']),
+    statuses: json['statuses'] is List
+        ? [
+            for (final value in json['statuses'] as List)
+              if (value is num) value.toInt(),
+          ]
+        : const [],
+    status5xx: _bool(json['status_5xx']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'transport': transport,
+    'statuses': statuses,
+    'status_5xx': status5xx,
+  };
+}
+
+class TraceRoute {
+  const TraceRoute({
+    this.downstream = const TraceResource(),
+    this.policy = const TracePolicy(),
+    this.retry = const TraceRetry(),
+    this.maxAttempts = 0,
+  });
+
+  final TraceResource downstream;
+  final TracePolicy policy;
+  final TraceRetry retry;
+  final int maxAttempts;
+
+  factory TraceRoute.fromJson(Map<String, dynamic> json) => TraceRoute(
+    downstream: TraceResource.fromJson(_object(json['downstream'])),
+    policy: TracePolicy.fromJson(_object(json['policy'])),
+    retry: TraceRetry.fromJson(_object(json['retry'])),
+    maxAttempts: _int(json['max_attempts']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'downstream': downstream.toJson(),
+    'policy': policy.toJson(),
+    'retry': retry.toJson(),
+    'max_attempts': maxAttempts,
+  };
+}
+
+class TraceFacts {
+  const TraceFacts({
+    this.protocol = '',
+    this.stream = false,
+    this.rawBytes = 0,
+    this.estimatedInputTokens = 0,
+    this.declaredOutputTokens = 0,
+    this.sessionKeyFound = false,
+    this.sessionKeyHash,
+  });
+
+  final String protocol;
+  final bool stream;
+  final int rawBytes;
+  final int estimatedInputTokens;
+  final int declaredOutputTokens;
+  final bool sessionKeyFound;
+  final String? sessionKeyHash;
+
+  factory TraceFacts.fromJson(Map<String, dynamic> json) => TraceFacts(
+    protocol: _str(json['protocol']),
+    stream: _bool(json['stream']),
+    rawBytes: _int(json['raw_bytes']),
+    estimatedInputTokens: _int(json['estimated_input_tokens']),
+    declaredOutputTokens: _int(json['declared_output_tokens']),
+    sessionKeyFound: _bool(json['session_key_found']),
+    sessionKeyHash: _nullableString(json['session_key_hash']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'protocol': protocol,
+    'stream': stream,
+    'raw_bytes': rawBytes,
+    'estimated_input_tokens': estimatedInputTokens,
+    'declared_output_tokens': declaredOutputTokens,
+    'session_key_found': sessionKeyFound,
+    'session_key_hash': sessionKeyHash,
+  };
+}
+
+class TraceContext {
+  const TraceContext({
+    this.offset = 0,
+    this.offsetUsed = false,
+    this.seed = 0,
+    this.activeUpstreamId,
+  });
+
+  final int offset;
+  final bool offsetUsed;
+  final int seed;
+  final String? activeUpstreamId;
+
+  factory TraceContext.fromJson(Map<String, dynamic> json) => TraceContext(
+    offset: _int(json['offset']),
+    offsetUsed: _bool(json['offset_used']),
+    seed: _int(json['seed']),
+    activeUpstreamId: _nullableString(json['active_upstream_id']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'offset': offset,
+    'offset_used': offsetUsed,
+    'seed': seed,
+    'active_upstream_id': activeUpstreamId,
+  };
+}
+
+class CandidateExplanation {
+  const CandidateExplanation({
+    this.score,
+    this.estimatedCost,
+    this.quotaUtilization,
+    this.estimatedTtft,
+    this.estimatedThroughput,
+    this.coldStart,
+    this.explore,
+    this.affinityHit,
+    this.weightShare,
+    this.note,
+  });
+
+  final double? score;
+  final double? estimatedCost;
+  final double? quotaUtilization;
+  final double? estimatedTtft;
+  final double? estimatedThroughput;
+  final bool? coldStart;
+  final bool? explore;
+  final bool? affinityHit;
+  final double? weightShare;
+  final String? note;
+
+  factory CandidateExplanation.fromJson(Map<String, dynamic> json) =>
+      CandidateExplanation(
+        score: _nullableDouble(json['score']),
+        estimatedCost: _nullableDouble(json['estimated_cost']),
+        quotaUtilization: _nullableDouble(json['quota_utilization']),
+        estimatedTtft: _nullableDouble(json['estimated_ttft']),
+        estimatedThroughput: _nullableDouble(json['estimated_throughput']),
+        coldStart: _nullableBool(json['cold_start']),
+        explore: _nullableBool(json['explore']),
+        affinityHit: _nullableBool(json['affinity_hit']),
+        weightShare: _nullableDouble(json['weight_share']),
+        note: _nullableString(json['note']),
+      );
+
+  Map<String, dynamic> toJson() => {
+    if (score != null) 'score': score,
+    if (estimatedCost != null) 'estimated_cost': estimatedCost,
+    if (quotaUtilization != null) 'quota_utilization': quotaUtilization,
+    if (estimatedTtft != null) 'estimated_ttft': estimatedTtft,
+    if (estimatedThroughput != null)
+      'estimated_throughput': estimatedThroughput,
+    if (coldStart != null) 'cold_start': coldStart,
+    if (explore != null) 'explore': explore,
+    if (affinityHit != null) 'affinity_hit': affinityHit,
+    if (weightShare != null) 'weight_share': weightShare,
+    if (note != null) 'note': note,
+  };
+}
+
+class CandidateTrace {
+  const CandidateTrace({
+    this.rank = 0,
+    this.upstreamId = '',
+    this.name = '',
+    this.position = 0,
+    this.weight = 1,
+    this.inflight = 0,
+    this.explain = const CandidateExplanation(),
+  });
+
+  final int rank;
+  final String upstreamId;
+  final String name;
+  final int position;
+  final int weight;
+  final int inflight;
+  final CandidateExplanation explain;
+
+  factory CandidateTrace.fromJson(Map<String, dynamic> json) => CandidateTrace(
+    rank: _int(json['rank']),
+    upstreamId: _str(json['upstream_id']),
+    name: _str(json['name']),
+    position: _int(json['position']),
+    weight: _intOr(json['weight'], 1),
+    inflight: _int(json['inflight']),
+    explain: CandidateExplanation.fromJson(_object(json['explain'])),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'rank': rank,
+    'upstream_id': upstreamId,
+    'name': name,
+    'position': position,
+    'weight': weight,
+    'inflight': inflight,
+    'explain': explain.toJson(),
+  };
+}
+
+class ExcludedTrace {
+  const ExcludedTrace({
+    this.upstreamId = '',
+    this.name = '',
+    this.reason = '',
+    this.coolingUntil,
+    this.detail = '',
+  });
+
+  final String upstreamId;
+  final String name;
+  final String reason;
+  final DateTime? coolingUntil;
+  final String detail;
+
+  factory ExcludedTrace.fromJson(Map<String, dynamic> json) => ExcludedTrace(
+    upstreamId: _str(json['upstream_id']),
+    name: _str(json['name']),
+    reason: _str(json['reason']),
+    coolingUntil: _time(json['cooling_until']),
+    detail: _str(json['detail']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'upstream_id': upstreamId,
+    'name': name,
+    'reason': reason,
+    'cooling_until': _dateText(coolingUntil),
+    if (detail.isNotEmpty) 'detail': detail,
+  };
+}
+
+class FallbackTrace {
+  const FallbackTrace({this.used = false, this.order, this.reason});
+
+  final bool used;
+  final String? order;
+  final String? reason;
+
+  factory FallbackTrace.fromJson(Map<String, dynamic> json) => FallbackTrace(
+    used: _bool(json['used']),
+    order: _nullableString(json['order']),
+    reason: _nullableString(json['reason']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'used': used,
+    'order': order,
+    'reason': reason,
+  };
+}
+
+class SelectionTrace {
+  const SelectionTrace({
+    this.matchedRule,
+    this.ruleIndex,
+    this.fallback = const FallbackTrace(),
+    this.sessionHit = false,
+    this.candidates = const [],
+    this.excluded = const [],
+  });
+
+  final String? matchedRule;
+  final int? ruleIndex;
+  final FallbackTrace fallback;
+  final bool sessionHit;
+  final List<CandidateTrace> candidates;
+  final List<ExcludedTrace> excluded;
+
+  factory SelectionTrace.fromJson(Map<String, dynamic> json) => SelectionTrace(
+    matchedRule: _nullableString(json['matched_rule']),
+    ruleIndex: _nullableInt(json['rule_index']),
+    fallback: FallbackTrace.fromJson(_object(json['fallback'])),
+    sessionHit: _bool(json['session_hit']),
+    candidates: _objects(
+      json['candidates'],
+    ).map(CandidateTrace.fromJson).toList(),
+    excluded: _objects(json['excluded']).map(ExcludedTrace.fromJson).toList(),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'matched_rule': matchedRule,
+    'rule_index': ruleIndex,
+    'fallback': fallback.toJson(),
+    'session_hit': sessionHit,
+    'candidates': [for (final candidate in candidates) candidate.toJson()],
+    'excluded': [for (final item in excluded) item.toJson()],
+  };
+}
+
+class RetryTrace {
+  const RetryTrace({this.decision = '', this.reason = ''});
+
+  final String decision;
+  final String reason;
+
+  factory RetryTrace.fromJson(Map<String, dynamic> json) => RetryTrace(
+    decision: _str(json['decision']),
+    reason: _str(json['reason']),
+  );
+
+  Map<String, dynamic> toJson() => {'decision': decision, 'reason': reason};
+}
+
+class AttemptOutcome {
+  const AttemptOutcome({
+    this.startedAt,
+    this.ttfbMs,
+    this.durationMs = 0,
+    this.status = 0,
+    this.errorKind,
+    this.committed = false,
+    this.cooled = false,
+    this.retry = const RetryTrace(),
+  });
+
+  final DateTime? startedAt;
+  final int? ttfbMs;
+  final int durationMs;
+  final int status;
+  final String? errorKind;
+  final bool committed;
+  final bool cooled;
+  final RetryTrace retry;
+
+  factory AttemptOutcome.fromJson(Map<String, dynamic> json) => AttemptOutcome(
+    startedAt: _time(json['started_at']),
+    ttfbMs: _nullableInt(json['ttfb_ms']),
+    durationMs: _int(json['duration_ms']),
+    status: _int(json['status']),
+    errorKind: _nullableString(json['error_kind']),
+    committed: _bool(json['committed']),
+    cooled: _bool(json['cooled']),
+    retry: RetryTrace.fromJson(_object(json['retry'])),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'started_at': _dateText(startedAt),
+    'ttfb_ms': ttfbMs,
+    'duration_ms': durationMs,
+    'status': status,
+    'error_kind': errorKind,
+    'committed': committed,
+    'cooled': cooled,
+    'retry': retry.toJson(),
+  };
+}
+
+class AttemptTrace {
+  const AttemptTrace({
+    this.seq = 0,
+    this.selection = const SelectionTrace(),
+    this.chosen,
+    this.outcome = const AttemptOutcome(),
+  });
+
+  final int seq;
+  final SelectionTrace selection;
+  final String? chosen;
+  final AttemptOutcome outcome;
+
+  factory AttemptTrace.fromJson(Map<String, dynamic> json) => AttemptTrace(
+    seq: _int(json['seq']),
+    selection: SelectionTrace.fromJson(_object(json['selection'])),
+    chosen: _nullableString(json['chosen']),
+    outcome: AttemptOutcome.fromJson(_object(json['outcome'])),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'seq': seq,
+    'selection': selection.toJson(),
+    'chosen': chosen,
+    'outcome': outcome.toJson(),
+  };
+}
+
+class TerminalTrace {
+  const TerminalTrace({this.reason = '', this.status = 0, this.errorCode});
+
+  final String reason;
+  final int status;
+  final String? errorCode;
+
+  factory TerminalTrace.fromJson(Map<String, dynamic> json) => TerminalTrace(
+    reason: _str(json['reason']),
+    status: _int(json['status']),
+    errorCode: _nullableString(json['error_code']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'reason': reason,
+    'status': status,
+    'error_code': errorCode,
+  };
+}
+
+class RouteTrace {
+  const RouteTrace({
+    this.schema = supportedSchema,
+    this.truncated = false,
+    this.route = const TraceRoute(),
+    this.facts = const TraceFacts(),
+    this.context = const TraceContext(),
+    this.attempts = const [],
+    this.terminal = const TerminalTrace(),
+    this.raw,
+  });
+
+  static const supportedSchema = 1;
+
+  final int schema;
+  final bool truncated;
+  final TraceRoute route;
+  final TraceFacts facts;
+  final TraceContext context;
+  final List<AttemptTrace> attempts;
+  final TerminalTrace terminal;
+
+  /// 原始对象保留未知字段，供未来 schema 的降级展示与复制。
+  final Map<String, dynamic>? raw;
+
+  bool get isSupported => schema <= supportedSchema;
+  bool get requiresFallback => !isSupported;
+
+  factory RouteTrace.fromJson(Map<String, dynamic> json) => RouteTrace(
+    schema: _intOr(json['schema'], supportedSchema),
+    truncated: _bool(json['truncated']),
+    route: TraceRoute.fromJson(_object(json['route'])),
+    facts: TraceFacts.fromJson(_object(json['facts'])),
+    context: TraceContext.fromJson(_object(json['context'])),
+    attempts: _objects(json['attempts']).map(AttemptTrace.fromJson).toList(),
+    terminal: TerminalTrace.fromJson(_object(json['terminal'])),
+    raw: Map<String, dynamic>.from(json),
+  );
+
+  Map<String, dynamic> toJson() =>
+      raw ??
+      {
+        'schema': schema,
+        'truncated': truncated,
+        'route': route.toJson(),
+        'facts': facts.toJson(),
+        'context': context.toJson(),
+        'attempts': [for (final attempt in attempts) attempt.toJson()],
+        'terminal': terminal.toJson(),
+      };
+}
+
+class RequestLogDetail extends RequestLogSummary {
+  const RequestLogDetail({
+    super.id,
+    super.createdAt,
+    super.source,
+    super.protocol,
+    super.downstreamId,
+    super.downstreamName,
+    super.policyId,
+    super.policyName,
+    super.mode,
+    super.upstreamId,
+    super.upstreamName,
+    super.attempts,
+    super.status,
+    super.statusClass,
+    super.errorCode,
+    super.errorMessage,
+    super.stream,
+    super.ttfbMs,
+    super.durationMs,
+    super.inputTokens,
+    super.outputTokens,
+    super.cacheReadTokens,
+    this.trace = const RouteTrace(),
+    this.attemptRows = const [],
+    this.requestBody,
+    this.responseBody,
+  });
+
+  final RouteTrace trace;
+  final List<AttemptRow> attemptRows;
+  final Map<String, dynamic>? requestBody;
+  final String? responseBody;
+
+  factory RequestLogDetail.fromJson(Map<String, dynamic> json) {
+    final summary = RequestLogSummary.fromJson(json);
+    final trace = RouteTrace.fromJson(_object(json['trace']));
+    final attemptRows = _objects(
+      json['attempts'],
+    ).map(AttemptRow.fromJson).toList();
+    return RequestLogDetail(
+      id: summary.id,
+      createdAt: summary.createdAt,
+      source: summary.source,
+      protocol: summary.protocol,
+      downstreamId: summary.downstreamId,
+      downstreamName: summary.downstreamName,
+      policyId: summary.policyId,
+      policyName: summary.policyName,
+      mode: summary.mode,
+      upstreamId: summary.upstreamId,
+      upstreamName: summary.upstreamName,
+      attempts: summary.attempts > 0 ? summary.attempts : trace.attempts.length,
+      status: summary.status,
+      statusClass: summary.statusClass,
+      errorCode: summary.errorCode,
+      errorMessage: summary.errorMessage,
+      stream: summary.stream,
+      ttfbMs: summary.ttfbMs,
+      durationMs: summary.durationMs,
+      inputTokens: summary.inputTokens,
+      outputTokens: summary.outputTokens,
+      cacheReadTokens: summary.cacheReadTokens,
+      trace: trace,
+      attemptRows: attemptRows,
+      requestBody: _nullableObject(json['request_body']),
+      responseBody: _nullableString(json['response_body']),
+    );
+  }
+
+  @override
+  Map<String, dynamic> toJson() => {
+    ...super.toJson(),
+    'trace': trace.toJson(),
+    'attempts': [for (final attempt in attemptRows) attempt.toJson()],
+    'request_body': requestBody,
+    'response_body': responseBody,
+  };
+}
+
+class RequestLogPage {
+  const RequestLogPage({this.items = const [], this.nextCursor});
+
+  final List<RequestLogSummary> items;
+  final String? nextCursor;
+
+  factory RequestLogPage.fromJson(Map<String, dynamic> json) => RequestLogPage(
+    items: _objects(json['items']).map(RequestLogSummary.fromJson).toList(),
+    nextCursor: _nullableString(json['next_cursor']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'items': [for (final item in items) item.toJson()],
+    'next_cursor': nextCursor,
+  };
+}
+
+class ServiceLogEntry {
+  const ServiceLogEntry({
+    this.seq = 0,
+    this.time,
+    this.level = '',
+    this.source = '',
+    this.message = '',
+    this.attrs = const {},
+  });
+
+  final int seq;
+  final DateTime? time;
+  final String level;
+  final String source;
+  final String message;
+  final Map<String, dynamic> attrs;
+
+  factory ServiceLogEntry.fromJson(Map<String, dynamic> json) =>
+      ServiceLogEntry(
+        seq: _int(json['seq']),
+        time: _time(json['time']),
+        level: _str(json['level']),
+        source: _str(json['source']),
+        message: _str(json['message']),
+        attrs: _object(json['attrs']),
+      );
+
+  Map<String, dynamic> toJson() => {
+    'seq': seq,
+    'time': _dateText(time),
+    'level': level,
+    'source': source,
+    'message': message,
+    'attrs': attrs,
+  };
+}
+
+class ServiceLogBatch {
+  const ServiceLogBatch({
+    this.entries = const [],
+    this.next = 0,
+    this.reset = false,
+  });
+
+  final List<ServiceLogEntry> entries;
+  final int next;
+  final bool reset;
+
+  factory ServiceLogBatch.fromJson(Map<String, dynamic> json) =>
+      ServiceLogBatch(
+        entries: _objects(
+          json['entries'],
+        ).map(ServiceLogEntry.fromJson).toList(),
+        next: _int(json['next']),
+        reset: _bool(json['reset']),
+      );
+
+  Map<String, dynamic> toJson() => {
+    'entries': [for (final entry in entries) entry.toJson()],
+    'next': next,
+    'reset': reset,
+  };
+}
+
+class UsageSummary {
+  const UsageSummary({
+    this.totalTokens = 0,
+    this.requests = 0,
+    this.successRate,
+    this.inputTokens = 0,
+    this.outputTokens = 0,
+    this.cacheReadTokens = 0,
+    this.cacheHitRate,
+    this.avgTtfbMs,
+    this.retryRate,
+  });
+
+  final int totalTokens;
+  final int requests;
+  final double? successRate;
+  final int inputTokens;
+  final int outputTokens;
+  final int cacheReadTokens;
+  final double? cacheHitRate;
+  final double? avgTtfbMs;
+  final double? retryRate;
+
+  factory UsageSummary.fromJson(Map<String, dynamic> json) => UsageSummary(
+    totalTokens: _int(json['total_tokens']),
+    requests: _int(json['requests']),
+    successRate: _nullableDouble(json['success_rate']),
+    inputTokens: _int(json['input_tokens']),
+    outputTokens: _int(json['output_tokens']),
+    cacheReadTokens: _int(json['cache_read_tokens']),
+    cacheHitRate: _nullableDouble(json['cache_hit_rate']),
+    avgTtfbMs: _nullableDouble(json['avg_ttfb_ms']),
+    retryRate: _nullableDouble(json['retry_rate']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'total_tokens': totalTokens,
+    'requests': requests,
+    'success_rate': successRate,
+    'input_tokens': inputTokens,
+    'output_tokens': outputTokens,
+    'cache_read_tokens': cacheReadTokens,
+    'cache_hit_rate': cacheHitRate,
+    'avg_ttfb_ms': avgTtfbMs,
+    'retry_rate': retryRate,
+  };
+}
+
+class TrendPoint {
+  const TrendPoint({
+    this.time,
+    this.requests = 0,
+    this.inputTokens = 0,
+    this.outputTokens = 0,
+    this.cacheReadTokens = 0,
+    this.errors = 0,
+  });
+
+  final DateTime? time;
+  final int requests;
+  final int inputTokens;
+  final int outputTokens;
+  final int cacheReadTokens;
+  final int errors;
+
+  DateTime? get t => time;
+  int get totalTokens => inputTokens + outputTokens + cacheReadTokens;
+
+  factory TrendPoint.fromJson(Map<String, dynamic> json) => TrendPoint(
+    time: _time(json['t']),
+    requests: _int(json['requests']),
+    inputTokens: _int(json['input_tokens']),
+    outputTokens: _int(json['output_tokens']),
+    cacheReadTokens: _int(json['cache_read_tokens']),
+    errors: _int(json['errors']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    't': _dateText(time),
+    'requests': requests,
+    'input_tokens': inputTokens,
+    'output_tokens': outputTokens,
+    'cache_read_tokens': cacheReadTokens,
+    'errors': errors,
+  };
+}
+
+class UsageTrend {
+  const UsageTrend({this.bucket = '', this.points = const []});
+
+  final String bucket;
+  final List<TrendPoint> points;
+
+  factory UsageTrend.fromJson(Map<String, dynamic> json) => UsageTrend(
+    bucket: _str(json['bucket']),
+    points: _objects(json['points']).map(TrendPoint.fromJson).toList(),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'bucket': bucket,
+    'points': [for (final point in points) point.toJson()],
+  };
+}
+
+class BreakdownRow {
+  const BreakdownRow({
+    this.id = '',
+    this.name = '',
+    this.requests = 0,
+    this.successRate,
+    this.inputTokens = 0,
+    this.outputTokens = 0,
+    this.cacheReadTokens = 0,
+    this.avgDurationMs,
+  });
+
+  final String id;
+  final String name;
+  final int requests;
+  final double? successRate;
+  final int inputTokens;
+  final int outputTokens;
+  final int cacheReadTokens;
+  final double? avgDurationMs;
+
+  factory BreakdownRow.fromJson(Map<String, dynamic> json) => BreakdownRow(
+    id: _str(json['id']),
+    name: _str(json['name']),
+    requests: _int(json['requests']),
+    successRate: _nullableDouble(json['success_rate']),
+    inputTokens: _int(json['input_tokens']),
+    outputTokens: _int(json['output_tokens']),
+    cacheReadTokens: _int(json['cache_read_tokens']),
+    avgDurationMs: _nullableDouble(json['avg_duration_ms']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'requests': requests,
+    'success_rate': successRate,
+    'input_tokens': inputTokens,
+    'output_tokens': outputTokens,
+    'cache_read_tokens': cacheReadTokens,
+    'avg_duration_ms': avgDurationMs,
+  };
+}
+
+class UsageBreakdown {
+  const UsageBreakdown({this.by = '', this.rows = const []});
+
+  final String by;
+  final List<BreakdownRow> rows;
+
+  factory UsageBreakdown.fromJson(Map<String, dynamic> json) => UsageBreakdown(
+    by: _str(json['by']),
+    rows: _objects(json['rows']).map(BreakdownRow.fromJson).toList(),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'by': by,
+    'rows': [for (final row in rows) row.toJson()],
+  };
+}
+
+class ChatSession {
+  const ChatSession({
+    this.id = '',
+    this.title = '',
+    this.downstreamId,
+    this.protocol = '',
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  final String id;
+  final String title;
+  final String? downstreamId;
+  final String protocol;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
+
+  factory ChatSession.fromJson(Map<String, dynamic> json) => ChatSession(
+    id: _str(json['id']),
+    title: _str(json['title']),
+    downstreamId: _nullableString(json['downstream_id']),
+    protocol: _str(json['protocol']),
+    createdAt: _time(json['created_at']),
+    updatedAt: _time(json['updated_at']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'title': title,
+    'downstream_id': downstreamId,
+    'protocol': protocol,
+    'created_at': _dateText(createdAt),
+    'updated_at': _dateText(updatedAt),
+  };
+}
+
+/// 管理端对话图片附件：data 为不含 Data URL 前缀的 base64。
+class ChatAttachment {
+  const ChatAttachment({this.mime = '', this.data = ''});
+
+  final String mime;
+  final String data;
+
+  factory ChatAttachment.fromJson(Map<String, dynamic> json) =>
+      ChatAttachment(mime: _str(json['mime']), data: _str(json['data']));
+
+  Map<String, dynamic> toJson() => {'mime': mime, 'data': data};
+
+  ChatAttachment copyWith({String? mime, String? data}) =>
+      ChatAttachment(mime: mime ?? this.mime, data: data ?? this.data);
+
+  @override
+  bool operator ==(Object other) =>
+      other is ChatAttachment && other.mime == mime && other.data == data;
+
+  @override
+  int get hashCode => Object.hash(mime, data);
+}
+
+List<ChatAttachment> _chatAttachments(Object? raw) {
+  if (raw is! List) return const [];
+  return [
+    for (final item in raw)
+      if (item is Map) ChatAttachment.fromJson(_object(item)),
+  ];
+}
+
+class ChatMessage {
+  const ChatMessage({
+    this.id = 0,
+    this.sessionId = '',
+    this.role = '',
+    this.content = '',
+    this.attachments = const [],
+    this.requestId,
+    this.meta = const {},
+    this.createdAt,
+  });
+
+  final int id;
+  final String sessionId;
+  final String role;
+  final String content;
+  final List<ChatAttachment> attachments;
+  final String? requestId;
+  final Map<String, dynamic> meta;
+  final DateTime? createdAt;
+
+  String? get upstreamName => _nullableString(meta['upstream_name']);
+  int? get durationMs => _nullableInt(meta['duration_ms']);
+  int? get inputTokens => _nullableInt(meta['input_tokens']);
+  int? get outputTokens => _nullableInt(meta['output_tokens']);
+  int? get cacheReadTokens => _nullableInt(meta['cache_read_tokens']);
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
+    id: _int(json['id']),
+    sessionId: _str(json['session_id']),
+    role: _str(json['role']),
+    content: _str(json['content']),
+    attachments: _chatAttachments(json['attachments']),
+    requestId: _nullableString(json['request_id']),
+    meta: _object(json['meta']),
+    createdAt: _time(json['created_at']),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'session_id': sessionId,
+    'role': role,
+    'content': content,
+    'attachments': [for (final item in attachments) item.toJson()],
+    'request_id': requestId,
+    'meta': meta,
+    'created_at': _dateText(createdAt),
+  };
 }

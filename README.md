@@ -18,7 +18,7 @@ PostgreSQL 16（唯一权威存储） + Redis 7（可降级配置缓存）
 - Policy ↔ Upstream 绑定独立保存 `enabled` 和 `position`，为 N:N；Downstream → Policy 为 N:1。解除策略成员绑定不会删除 Upstream。
 - **Runtime**：按 Upstream 记录冷却、连续失败、请求次数、输入/输出/缓存 tokens 和更新时间；共享上游在所有策略中共享同一份健康与用量，轮询游标独立持久化到 PostgreSQL。
 
-PostgreSQL 保存全部实体、策略配置、绑定、运行态和轮询游标，不使用 SQLite 作为运行降级。Redis 只缓存单策略路由快照；未配置、超时或宕机时自动回退 PostgreSQL。运行态与游标始终直读直写 PostgreSQL。
+PostgreSQL 保存全部实体、策略配置、绑定、运行态和轮询游标，并以 `system_settings`、`request_logs`、`request_attempts`、`chat_sessions`、`chat_messages` 保存系统设置、请求与尝试日志及控制台对话；不使用 SQLite 作为运行降级。Redis 只缓存单策略路由快照；未配置、超时或宕机时自动回退 PostgreSQL。运行态与游标始终直读直写 PostgreSQL。
 
 ## 快速开始
 
@@ -36,10 +36,10 @@ Compose 提供 PostgreSQL 16、Redis 7 和后端。管理面绑定 `127.0.0.1:12
 
 存储与 Upstream 一致使用四个外部命名卷：`pgsql-config` 保存 PG 主配置，`pgsql-data` 保存数据目录，`redis-config` 保存 redis.conf，`redis-data` 保存 Redis 数据。配置卷只在缺失时初始化，重建不覆盖管理员修改；四个卷在 `docker compose down` 后仍保留。容器固定命名为 `model-surge-relay-postgres/redis/backend`，不使用 Compose 默认数字后缀。
 
-启动 `frontend/` 下的 Flutter Windows 管理端，在「连接设置」填写 `http://127.0.0.1:12346` 和 `MSR_ADMIN_KEY`，然后依次：
+启动 `frontend/` 下的 Flutter Windows 管理端，首次连接时填写 `http://127.0.0.1:12346` 和 `MSR_ADMIN_KEY`，然后依次：
 
 1. 在「上游」创建独立上游。
-2. 在「策略」创建策略分组，勾选、排序上游并选择固定或自定义 relay 策略。
+2. 在「分组」创建策略分组，勾选、排序上游并直接选择调度模式及其配置。
 3. 在「下游」创建公开模型并选择唯一策略。
 
 从旧 SQLite 版本升级时，先按 [迁移指南](docs/migration.md) 离线搬迁。已有旧版 PostgreSQL 数据启动时会执行策略化预检：每个下游必须恰好绑定一个 Group，才能保留 ID 与成员顺序迁移为单 Policy 路由；零分组或多分组会列出名称并拒绝迁移，不会默认选择首组。原禁用下游绑定迁移后仍保持禁用，启动前仍应先备份 PG。
@@ -67,7 +67,9 @@ curl http://127.0.0.1:12347/v1/chat/completions \
 
 `mode` 可直接选择 `sticky_failover`、`random`、`weighted_random`、`weighted_round_robin`、`least_inflight`、`adaptive`、`quota_aware`、`cost_first`、`session_affinity` 和 `rule_based`，不再经过 `custom.order`。粘性故障转移按 `policy_id + protocol` 持久化最近完整成功的上游，后续请求优先使用它，失败时才切换并在新上游成功后换钉，原上游恢复不会自动回切。加权使用 Policy 成员 `weight`；Upstream `routing` 保存管理员声明的价格、配额、地域、合规、能力和标签。性能策略使用真实 TTFT/吞吐 EWMA 并周期探索，配额使用本网关分钟/UTC日窗口，成本使用整数 micros 估算；缓存读取 Token 按 `default_cache_read_tokens` 估算，从普通输入量中扣除后使用缓存价，避免重复计费。会话亲和使用一致性哈希，缺失会话键才走回退；规则路由按首条结构化规则匹配请求并过滤元数据，不执行 AI 质量判断。后备链需要的权重、自适应、成本和会话参数与主模式一样可配置，规则未命中也可使用会话亲和，再进入其后备模式。least-inflight 是单进程在途视图，成本 token 是路由估计，不冒充远端账单或余额。
 
-Relay 改写上游地址、认证头和真实 `model`，再按 defaults（递归补缺）→ 推理档映射 → overrides（递归强制压盖）→ strip（点路径最后删除）处理参数。推理档可声明客户端输入格式、上游输出格式、有序档位/预算映射和关思考策略；`reasoning_level` 数字档作为扩展入口消费即删，不泄漏上游。存量上游迁移后默认关闭转换，新上游可在管理端显式开启。`stream=true` 时逐块转发原生 SSE。`GET /v1/models` 返回已启用 Downstream，并根据其唯一策略的有效成员动态推导协议数组。
+上游 `capabilities` 声明原生识图与推理能力（`unknown/supported/unsupported` 三态，未知不等于不支持），与 `efforts` 参数映射及 `effort_enabled`（仅控制外部原生推理字段转换）分开。混合 Policy 允许成员推理档和识图能力不同：带显式图片或显式档名的请求先在每次调度前过滤出满足该组合的候选，再在候选内运行 12 种策略；静态无候选在预留游标前返回 400 `capability_unsupported`（不推游标、不冷却、不计尝试），候选临时不可用才返回 503。普通上游 400/422 原样透传，不做跨组自动换模型；harness 决定是否换 Downstream、OCR 或降级。`/v1/models` 的 `capabilities` 按协议同时给出 `common` 保守交集和 `profiles` 真实能力元组，避免把不存在的组合伪装成支持。`off/none` 不等于 `low`，显式映射 `Name→Value` 不二次 `Coerce`；`reasoning_name`/`reasoning_level` 在两个开关状态下都生效且在 overrides 后强制删除，不泄漏上游。
+
+Relay 改写上游地址、认证头和真实 `model`，再按 defaults（递归补缺）→ 推理档映射 → overrides（递归强制压盖）→ strip（点路径最后删除）处理参数。推理档可声明客户端输入格式、上游输出格式、有序档位/预算映射和关思考策略。`stream=true` 时逐块转发原生 SSE。
 
 ## 故障切换与缓存
 
@@ -86,7 +88,7 @@ API Key 在创建、编辑和拷贝上游时均为必填项，必须手动输入
 
 | 变量 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `MSR_GATEWAY_KEY` | 是 | — | 客户端协议端点 Bearer 密钥 |
+| `MSR_GATEWAY_KEY` | 首次启动 | — | 初始化客户端协议端点 Bearer 密钥；之后由「设置」中的数据库值决定 |
 | `MSR_ADMIN_KEY` | 是 | — | `/admin/*` Bearer 密钥，必须与网关密钥不同 |
 | `MSR_PG_DSN` | 是 | — | PostgreSQL 16 DSN，唯一权威存储 |
 | `MSR_REDIS_ADDR` | 否 | 空 | Redis 地址；空表示完全不使用缓存 |
@@ -95,9 +97,9 @@ API Key 在创建、编辑和拷贝上游时均为必填项，必须手动输入
 | `MSR_CACHE_TTL` | 否 | `5m` | 配置缓存 TTL，必须为正 |
 | `MSR_ADMIN_LISTEN` | 否 | `:12346` | 管理面监听地址，仅挂载 `/admin/*` 和健康检查 |
 | `MSR_GATEWAY_LISTEN` | 否 | `:12347` | 公共协议面监听地址，仅挂载 `/v1/*` 和健康检查 |
-| `MSR_COOLDOWN_THRESHOLD` | 否 | `3` | 启发式冷却的连续失败阈值 |
-| `MSR_COOLDOWN_DURATION` | 否 | `1m` | 启发式冷却时长 |
-| `MSR_RESPONSE_HEADER_TIMEOUT` | 否 | `60s` | 上游响应头超时，不限制正常流式总时长 |
+| `MSR_COOLDOWN_THRESHOLD` | 否 | `3` | 首次初始化冷却阈值；之后由「设置」中的数据库值决定 |
+| `MSR_COOLDOWN_DURATION` | 否 | `1m` | 首次初始化冷却时长；之后由「设置」中的数据库值决定 |
+| `MSR_RESPONSE_HEADER_TIMEOUT` | 否 | `60s` | 首次初始化上游响应头超时；之后由「设置」中的数据库值决定 |
 
 ## 健康检查与日志
 
@@ -107,11 +109,11 @@ API Key 在创建、编辑和拷贝上游时均为必填项，必须手动输入
 {"ready":true,"process":true,"database":true,"cache":true,"configuration":true,"status":"ok"}
 ```
 
-服务日志不记录请求 body、API Key、Authorization 或缓存值，仅记录 request_id、公开 Downstream 名、协议、Upstream ID、尝试次数、状态和耗时。
+服务日志不记录请求 body、API Key、Authorization 或缓存值，仅记录 request_id、公开 Downstream 名、协议、Upstream ID、尝试次数、状态和耗时。请求日志异步批量写入 PostgreSQL，记录路由候选、评分、排除原因和每次尝试；默认保留 7 天。请求/响应内容采集默认关闭，开启后也只保存脱敏、限长摘要。
 
 ## 管理 UI
 
-`frontend/` 是独立 Flutter Windows 应用，管理区依次为「上游」「策略」「下游」，系统区保留「运行态」「连接设置」。界面高保真沿用 ModelSurge Upstream 配置中心的翡翠绿主题、分组侧栏、摘要搜索带、HoverCard 卡片与内联分区表单。策略编辑支持上游复选、排序、成员启停和条件式自定义参数；下游提供单策略选择与无副作用 dry-run。
+`frontend/` 是独立 Flutter Windows 应用，管理区依次为「上游」「分组」「下游」，系统区依次为「对话」「用量」「日志」「设置」。上游编辑分“原生能力声明”和“推理参数转换”，分组编辑非阻塞显示混合能力提示；对话支持自动或显式推理档、显式组合冲突提示，以及回形针/Ctrl+V 图片、预览、历史图片持久化回看，并始终走与公共请求相同的能力过滤与真实网关调度。用量汇总请求、tokens、趋势及上游健康；日志记录每个请求的完整路由判定过程；设置可即时修改网关密钥、冷却、超时和日志选项。界面高保真沿用 ModelSurge Upstream 配置中心的翡翠绿主题、分组侧栏、摘要搜索带、HoverCard 卡片与内联分区表单。策略编辑支持上游复选、排序、成员启停和条件式自定义参数；下游提供单策略选择与无副作用 dry-run。
 
 ```bash
 cd frontend

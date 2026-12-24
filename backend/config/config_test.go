@@ -76,13 +76,28 @@ func TestLoadAggregatesErrorsWithoutSecretValues(t *testing.T) {
 	}
 }
 
-func TestLoadListsMissingPGAndBothKeys(t *testing.T) {
+func TestLoadAllowsMissingGatewayKeyForPersistedSettings(t *testing.T) {
+	required(t)
+	t.Setenv("MSR_GATEWAY_KEY", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GatewayKey != "" {
+		t.Fatalf("unexpected gateway key: %q", cfg.GatewayKey)
+	}
+}
+
+func TestLoadListsMissingPGAndAdminKey(t *testing.T) {
 	required(t)
 	t.Setenv("MSR_GATEWAY_KEY", " ")
 	t.Setenv("MSR_ADMIN_KEY", "")
 	t.Setenv("MSR_PG_DSN", "")
 	_, err := Load()
-	if err == nil || !strings.Contains(err.Error(), "MSR_GATEWAY_KEY") || !strings.Contains(err.Error(), "MSR_ADMIN_KEY") || !strings.Contains(err.Error(), "MSR_PG_DSN") {
+	if err == nil || !strings.Contains(err.Error(), "MSR_ADMIN_KEY") || !strings.Contains(err.Error(), "MSR_PG_DSN") {
 		t.Fatalf("missing configuration not aggregated: %v", err)
+	}
+	if strings.Contains(err.Error(), "MSR_GATEWAY_KEY is required") {
+		t.Fatalf("persisted settings must allow an empty gateway key: %v", err)
 	}
 }

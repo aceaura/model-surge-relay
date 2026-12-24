@@ -150,23 +150,39 @@ func TestApplyUpstreamBodyDefaultsEffortOverridesStripPriority(t *testing.T) {
 	}
 }
 
-func TestApplyUpstreamBodyReasoningLevelFallbackAndClamp(t *testing.T) {
+func TestApplyUpstreamBodyLevelIndexStrictMapping(t *testing.T) {
 	upstream := domain.Upstream{
 		Protocol: domain.OpenAIChat, EffortEnabled: true, EffortFormat: "openai_chat",
 		Efforts: []domain.EffortEntry{{Name: "low", Value: "medium"}, {Name: "high", Value: "max"}},
 	}
 	body := decodeUpstreamBody(t, []byte(`{"reasoning_level":99}`), upstream)
-	if body["reasoning_effort"] != "max" {
-		t.Fatalf("out-of-range level did not clamp to final row: %v", body)
+	if _, exists := body["reasoning_effort"]; exists {
+		t.Fatalf("out-of-range level must not be clamped to another effort: %v", body)
 	}
 	if _, exists := body["reasoning_level"]; exists {
 		t.Fatal("reasoning_level leaked after conversion")
 	}
+	body = decodeUpstreamBody(t, []byte(`{"reasoning_level":1}`), upstream)
+	if body["reasoning_effort"] != "medium" {
+		t.Fatalf("level index 1 = %v, want medium", body)
+	}
+
+	body = decodeUpstreamBody(t, []byte(`{"reasoning_name":"low"}`), upstream)
+	if body["reasoning_effort"] != "medium" {
+		t.Fatalf("name-based effort = %v, want medium", body)
+	}
+	if _, exists := body["reasoning_name"]; exists {
+		t.Fatal("reasoning_name leaked after conversion")
+	}
 
 	upstream.EffortIn = "openai_chat"
 	body = decodeUpstreamBody(t, []byte(`{"reasoning_effort":"xhigh","reasoning_level":1}`), upstream)
-	if body["reasoning_effort"] != "max" {
-		t.Fatalf("explicit input did not take precedence and coerce downward: %v", body)
+	if body["reasoning_effort"] != "medium" {
+		t.Fatalf("level_index extension did not take precedence: %v", body)
+	}
+	body = decodeUpstreamBody(t, []byte(`{"reasoning_effort":"high","reasoning_name":"low"}`), upstream)
+	if body["reasoning_effort"] != "medium" {
+		t.Fatalf("chat name must override native/default effort: %v", body)
 	}
 }
 
@@ -175,13 +191,23 @@ func TestApplyUpstreamBodyDisabledPassesNativeEffortButConsumesLevel(t *testing.
 		Protocol: domain.OpenAIChat, EffortEnabled: false, EffortFormat: "openai_responses",
 		Efforts: []domain.EffortEntry{{Name: "low", Value: "high"}},
 	}
-	raw := []byte(`{"reasoning_effort":"low","reasoning":{"effort":"medium","summary":"auto"},"reasoning_level":1}`)
+	passthrough := decodeUpstreamBody(t, []byte(`{"reasoning_effort":"low","reasoning":{"effort":"medium","summary":"auto"}}`), upstream)
+	if passthrough["reasoning_effort"] != "low" || passthrough["reasoning"].(map[string]any)["effort"] != "medium" {
+		t.Fatalf("native fields changed while conversion disabled: %v", passthrough)
+	}
+	raw := []byte(`{"reasoning_effort":"low","reasoning":{"effort":"medium","summary":"auto"},"reasoning_level":1,"reasoning_name":"low"}`)
 	body := decodeUpstreamBody(t, raw, upstream)
-	if body["reasoning_effort"] != "low" || body["reasoning"].(map[string]any)["effort"] != "medium" {
-		t.Fatalf("disabled conversion changed native effort fields: %v", body)
+	if body["reasoning"].(map[string]any)["effort"] != "high" || body["reasoning"].(map[string]any)["summary"] != "auto" {
+		t.Fatalf("extension should write mapped value and preserve sibling keys: %v", body)
+	}
+	if _, exists := body["reasoning_effort"]; exists {
+		t.Fatalf("old effort shape survived StripAll: %v", body)
 	}
 	if _, exists := body["reasoning_level"]; exists {
 		t.Fatal("disabled conversion leaked reasoning_level")
+	}
+	if _, exists := body["reasoning_name"]; exists {
+		t.Fatal("disabled conversion leaked reasoning_name")
 	}
 
 	unchanged := []byte("{ \n \"model\" : \"native\", \"integer\" : 9007199254740993 }")

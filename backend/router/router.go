@@ -5,6 +5,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/aceaura/model-surge-relay/backend/capability"
 	"github.com/aceaura/model-surge-relay/backend/domain"
 	"github.com/aceaura/model-surge-relay/backend/selection"
 )
@@ -21,6 +22,9 @@ const (
 	QuotaExhausted           ExcludeReason = "quota_exhausted"
 	RuleUnmatched            ExcludeReason = "rule_unmatched"
 	UpstreamMetadataMismatch ExcludeReason = "upstream_metadata_mismatch"
+	VisionUnsupported        ExcludeReason = "vision_unsupported"
+	EffortUnsupported        ExcludeReason = "effort_unsupported"
+	CapabilityUnknown        ExcludeReason = "capability_unknown"
 )
 
 type Candidate struct {
@@ -34,20 +38,25 @@ type Candidate struct {
 }
 
 type Excluded struct {
-	UpstreamID string        `json:"upstream_id"`
-	Name       string        `json:"name"`
-	PolicyID   string        `json:"policy_id"`
-	PolicyName string        `json:"policy_name"`
-	Reason     ExcludeReason `json:"reason"`
+	UpstreamID   string        `json:"upstream_id"`
+	Name         string        `json:"name"`
+	PolicyID     string        `json:"policy_id"`
+	PolicyName   string        `json:"policy_name"`
+	Reason       ExcludeReason `json:"reason"`
+	CoolingUntil *time.Time    `json:"cooling_until,omitempty"`
+	Detail       string        `json:"detail,omitempty"`
 }
 
 type Selection struct {
 	Candidates      []Candidate
 	Excluded        []Excluded
 	MatchedRule     string
+	RuleIndex       *int
 	SessionKeyFound bool
 	SessionHit      bool
 	Seed            int64
+	Scores          map[string]selection.Explanation
+	Fallback        *selection.FallbackInfo
 
 	// Err is internal only. HTTP callers deliberately translate it to the
 	// generic no_available_upstream response instead of exposing request facts.
@@ -63,6 +72,7 @@ type SelectionOptions struct {
 	Request          selection.RequestFacts
 	Inflight         map[string]int64
 	Usage            map[string]selection.UsageWindows
+	Explain          bool
 }
 
 // EffectiveOrder returns the policy's unified selection mode.
@@ -155,13 +165,21 @@ func SelectAt(route domain.Route, states map[string]domain.Runtime, protocol dom
 			UpstreamPosition: edge.Position, Active: active, Weight: edge.Weight,
 		}
 		byID[upstream.ID] = candidate
-		excluded := func(reason ExcludeReason) {
-			result.Excluded = append(result.Excluded, Excluded{
-				UpstreamID: upstream.ID, Name: upstream.Name,
-				PolicyID: policy.ID, PolicyName: policy.Name, Reason: reason,
-			})
-		}
 		state := states[upstream.ID]
+		excludedWithDetail := func(reason ExcludeReason, detail string) {
+			item := Excluded{
+				UpstreamID: upstream.ID, Name: upstream.Name,
+				PolicyID: policy.ID, PolicyName: policy.Name, Reason: reason, Detail: detail,
+			}
+			if reason == Cooling && state.CoolingUntil != nil {
+				coolingUntil := *state.CoolingUntil
+				item.CoolingUntil = &coolingUntil
+			}
+			result.Excluded = append(result.Excluded, item)
+		}
+		excluded := func(reason ExcludeReason) {
+			excludedWithDetail(reason, "")
+		}
 		switch {
 		case !policy.Enabled:
 			excluded(PolicyDisabled)
@@ -171,11 +189,30 @@ func SelectAt(route domain.Route, states map[string]domain.Runtime, protocol dom
 			excluded(Disabled)
 		case upstream.Protocol != protocol:
 			excluded(ProtocolMismatch)
-		case state.CoolingUntil != nil && now.Before(*state.CoolingUntil):
-			excluded(Cooling)
-		case tried[upstream.ID]:
-			excluded(AlreadyTried)
 		default:
+			plan := capability.PlanForBody(upstream, protocol, options.Request.Requirements, options.Request.Body)
+			if plan.Status != capability.StatusOK {
+				reason := EffortUnsupported
+				if plan.Status == capability.StatusUnknown {
+					reason = CapabilityUnknown
+				} else if plan.Dimension == "vision" {
+					reason = VisionUnsupported
+				}
+				detail := plan.Dimension
+				if options.Request.Requirements.EffortName != "" && detail == "effort" {
+					detail = "effort:" + options.Request.Requirements.EffortName
+				}
+				excludedWithDetail(reason, detail)
+				continue
+			}
+			if state.CoolingUntil != nil && now.Before(*state.CoolingUntil) {
+				excluded(Cooling)
+				continue
+			}
+			if tried[upstream.ID] {
+				excluded(AlreadyTried)
+				continue
+			}
 			inflight := state.Inflight
 			if options.Inflight != nil {
 				inflight = options.Inflight[upstream.ID]
@@ -191,7 +228,7 @@ func SelectAt(route domain.Route, states map[string]domain.Runtime, protocol dom
 		}
 	}
 
-	strategyOptions := selection.Options{}
+	strategyOptions := selection.Options{Explain: options.Explain}
 	if policy.Config != nil {
 		strategyOptions.Adaptive = policy.Config.Adaptive
 		strategyOptions.Affinity = policy.Config.Affinity
@@ -209,8 +246,11 @@ func SelectAt(route domain.Route, states map[string]domain.Runtime, protocol dom
 		return result
 	}
 	result.MatchedRule = selected.MatchedRule
+	result.RuleIndex = selected.RuleIndex
 	result.SessionKeyFound = selected.SessionKeyFound
 	result.SessionHit = selected.SessionKeyFound
+	result.Scores = selected.Scores
+	result.Fallback = selected.Fallback
 
 	// Keep the two fixed policy modes byte-for-byte compatible with their
 	// historical ordering, including case-sensitive name tie-breaking.

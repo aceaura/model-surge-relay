@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:msr_admin/theme.dart';
 import 'package:msr_admin/ui/collapsible_section.dart';
+import 'package:msr_admin/ui/icon_tag.dart';
 import 'package:msr_admin/ui/page_entrance.dart';
 import 'package:msr_admin/ui/page_header.dart';
 import 'package:msr_admin/ui/styled_dropdown.dart';
@@ -9,11 +10,11 @@ import 'package:msr_admin/ui/summary_band.dart';
 import 'package:msr_admin/ui/top_toast.dart';
 
 void main() {
-  test('主题与 Upstream 翡翠绿及禁用框边框保持一致', () {
-    expect(AppTokens.light.primary, const Color(0xFF16A34A));
-    expect(AppTokens.light.primaryInk, const Color(0xFF15803D));
-    expect(AppTokens.light.primarySoft, const Color(0xFFDDF2E4));
-    expect(AppTokens.dark.primary, const Color(0xFF34C77B));
+  test('主题主色与蓝紫品牌 ICON 对齐且禁用框边框一致', () {
+    expect(AppTokens.light.primary, const Color(0xFF4F5AFB));
+    expect(AppTokens.light.primaryInk, const Color(0xFF4338CA));
+    expect(AppTokens.light.primarySoft, const Color(0xFFE8EAFE));
+    expect(AppTokens.dark.primary, const Color(0xFF6366F1));
     final theme = buildAppTheme();
     final input = theme.inputDecorationTheme;
     expect(input.disabledBorder, isNotNull);
@@ -31,7 +32,7 @@ void main() {
         home: Scaffold(
           body: SummaryBand(
             summary: '2 个组',
-            stats: const [BandStat('启用', 2, tone: BandTone.success)],
+            stats: const [BandStat('启用', 2)],
             searchHint: '搜索公开名或备注',
             clickableStats: true,
             onSearch: queries.add,
@@ -59,6 +60,51 @@ void main() {
     await tester.tap(find.text('blue'));
     await tester.pump();
     expect(queries.last, 'prod 启用');
+  });
+
+  testWidgets('卡片标签用主题柔底且 SummaryBand 胶囊尺寸对齐', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: const Scaffold(
+          body: Column(
+            children: [
+              SummaryBand(
+                summary: '2 个分组',
+                stats: [BandStat('轮询', 2)],
+                searchHint: '搜索',
+              ),
+              IconTag(label: '轮询'),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    final tagContainer = tester.widget<Container>(
+      find
+          .ancestor(of: find.text('轮询'), matching: find.byType(Container))
+          .first,
+    );
+    final statContainer = tester.widget<Container>(
+      find
+          .ancestor(of: find.text('轮询: 2'), matching: find.byType(Container))
+          .first,
+    );
+    final expected = iconPaletteColors('轮询', dark: false);
+    expect(
+      (tagContainer.decoration as BoxDecoration).color,
+      AppTokens.light.primarySoft,
+    );
+    expect((statContainer.decoration as BoxDecoration).color, expected.$1);
+    expect(
+      tagContainer.padding,
+      const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+    );
+    expect(
+      statContainer.padding,
+      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+    );
   });
 
   testWidgets('PageHeader 复用 Upstream 的 crumb 路径与数量样式', (tester) async {

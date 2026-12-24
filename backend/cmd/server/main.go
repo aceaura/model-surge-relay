@@ -13,24 +13,33 @@ import (
 
 	"github.com/aceaura/model-surge-relay/backend/adminapi"
 	"github.com/aceaura/model-surge-relay/backend/cache"
+	"github.com/aceaura/model-surge-relay/backend/chat"
 	"github.com/aceaura/model-surge-relay/backend/config"
 	"github.com/aceaura/model-surge-relay/backend/gateway"
 	"github.com/aceaura/model-surge-relay/backend/httpapi"
 	"github.com/aceaura/model-surge-relay/backend/proxy"
+	"github.com/aceaura/model-surge-relay/backend/reqlog"
 	"github.com/aceaura/model-surge-relay/backend/runtime"
+	"github.com/aceaura/model-surge-relay/backend/settings"
 	"github.com/aceaura/model-surge-relay/backend/store"
+	"github.com/aceaura/model-surge-relay/backend/svclog"
 )
 
 func main() {
-	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	ring := svclog.NewRing(svclog.DefaultCapacity)
+	log := slog.New(svclog.Tee(slog.NewJSONHandler(os.Stdout, nil), ring))
 	slog.SetDefault(log)
-	if err := run(log); err != nil {
+	if err := runWithRing(log, ring); err != nil {
 		log.Error("server exited", "error", err)
 		os.Exit(1)
 	}
 }
 
 func run(log *slog.Logger) error {
+	return runWithRing(log, svclog.NewRing(svclog.DefaultCapacity))
+}
+
+func runWithRing(log *slog.Logger, ring *svclog.Ring) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -49,14 +58,33 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	defer st.Close()
-	states := runtime.New(st, cfg.CooldownThreshold, cfg.CooldownDuration)
-	logging := httpapi.SlogLogger{Log: log}
-	dataPlane := &gateway.Server{
-		Store: st, Runtime: states, Client: proxy.NewClient(cfg.ResponseHeaderTimeout),
-		GatewayKey: cfg.GatewayKey, Logger: logging,
+	settingsService, err := settings.Load(ctx, settings.NewRepo(st.Pool()), settings.Settings{
+		GatewayKey: cfg.GatewayKey, CooldownThreshold: cfg.CooldownThreshold,
+		CooldownDuration: cfg.CooldownDuration, ResponseHeaderTimeout: cfg.ResponseHeaderTimeout,
+		LogRetentionDays: 7, CaptureBodies: false,
+	}, cfg.AdminKey)
+	if err != nil {
+		return err
 	}
-	management := &adminapi.Server{Store: st, Runtime: states, AdminKey: cfg.AdminKey}
-	api := &httpapi.Server{Gateway: dataPlane.Handler(), Admin: management.Handler(), Store: st, Cache: configurationCache, ConfigurationReady: true}
+	states := runtime.New(st, func() (int, time.Duration) {
+		current := settingsService.Current()
+		return current.CooldownThreshold, current.CooldownDuration
+	})
+	logging := httpapi.SlogLogger{Log: log}
+	logRepo := reqlog.NewRepo(st.Pool())
+	logWriter := reqlog.NewWriter(logRepo, log, reqlog.WriterOptions{})
+	go logWriter.Run(context.Background())
+	janitor := reqlog.NewJanitor(logRepo, log, func() int { return settingsService.Current().LogRetentionDays }, reqlog.JanitorOptions{})
+	go janitor.Run(ctx)
+	dataPlane := &gateway.Server{
+		Store: st, Runtime: states, Client: proxy.NewClient(func() time.Duration {
+			return settingsService.Current().ResponseHeaderTimeout
+		}), Settings: settingsService, Logs: logWriter, Logger: logging,
+	}
+	chatService := chat.New(st.Pool(), st, dataPlane)
+	management := &adminapi.Server{Store: st, Runtime: states, AdminKey: cfg.AdminKey,
+		Settings: settingsService, Config: &cfg, Logs: logRepo, ServiceLogs: ring, Chat: chatService}
+	api := &httpapi.Server{Gateway: dataPlane.Handler(), Admin: httpapi.RequestLogger(log, management.Handler()), Store: st, Cache: configurationCache, ConfigurationReady: true}
 	adminServer := &http.Server{Addr: cfg.AdminListen, Handler: api.AdminHandler(), ReadHeaderTimeout: 10 * time.Second}
 	gatewayServer := &http.Server{Addr: cfg.GatewayListen, Handler: api.GatewayHandler(), ReadHeaderTimeout: 10 * time.Second}
 	errCh := make(chan error, 2)
@@ -73,7 +101,7 @@ func run(log *slog.Logger) error {
 	shutdown := func() error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return errors.Join(adminServer.Shutdown(shutdownCtx), gatewayServer.Shutdown(shutdownCtx))
+		return errors.Join(adminServer.Shutdown(shutdownCtx), gatewayServer.Shutdown(shutdownCtx), logWriter.Close(shutdownCtx))
 	}
 	select {
 	case err := <-errCh:

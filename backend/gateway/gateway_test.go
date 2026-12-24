@@ -17,19 +17,21 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/internal/testenv"
 	"github.com/aceaura/model-surge-relay/backend/proxy"
 	"github.com/aceaura/model-surge-relay/backend/runtime"
+	"github.com/aceaura/model-surge-relay/backend/settings"
 	"github.com/aceaura/model-surge-relay/backend/store"
 )
 
 type fixture struct {
-	store   *store.Store
-	runtime *runtime.Manager
-	handler http.Handler
+	store           *store.Store
+	runtime         *runtime.Manager
+	settingsService *settings.Service
+	handler         http.Handler
 }
 
 func newTestStore(t *testing.T) *store.Store {
 	t.Helper()
 	st := testenv.Open(t)
-	if _, err := st.Pool().Exec(context.Background(), `TRUNCATE upstream_runtime, policy_cursors, policy_upstreams, downstreams, upstreams, policies CASCADE`); err != nil {
+	if _, err := st.Pool().Exec(context.Background(), `TRUNCATE system_settings, upstream_runtime, policy_cursors, policy_upstreams, downstreams, upstreams, policies CASCADE`); err != nil {
 		t.Fatalf("truncate policy test tables: %v", err)
 	}
 	return st
@@ -39,8 +41,21 @@ func newFixture(t *testing.T, threshold int) *fixture {
 	t.Helper()
 	st := newTestStore(t)
 	states := runtime.New(st, threshold, time.Minute)
-	server := &Server{Store: st, Runtime: states, Client: proxy.NewClient(2 * time.Second), GatewayKey: "gateway-secret"}
-	return &fixture{store: st, runtime: states, handler: server.Handler()}
+	settingsService := testSettings(t, st, "gateway-secret")
+	server := &Server{Store: st, Runtime: states, Client: proxy.NewClient(2 * time.Second), Settings: settingsService}
+	return &fixture{store: st, runtime: states, settingsService: settingsService, handler: server.Handler()}
+}
+
+func testSettings(t *testing.T, st *store.Store, key string) *settings.Service {
+	t.Helper()
+	service, err := settings.Load(context.Background(), settings.NewRepo(st.Pool()), settings.Settings{
+		GatewayKey: key, CooldownThreshold: 3, CooldownDuration: time.Minute,
+		ResponseHeaderTimeout: 2 * time.Second, LogRetentionDays: 7,
+	}, "admin-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service
 }
 
 func (f *fixture) route(t *testing.T, inputs ...domain.UpstreamInput) (domain.Downstream, []domain.Upstream) {
@@ -637,7 +652,7 @@ func (c *logCapture) GatewayRequest(entry LogEntry) { c.entries = append(c.entri
 func TestUnknownModelCannotInjectSecretsIntoLogs(t *testing.T) {
 	f := newFixture(t, 3)
 	capture := &logCapture{}
-	f.handler = (&Server{Store: f.store, Runtime: f.runtime, Client: proxy.NewClient(time.Second), GatewayKey: "gateway-secret", Logger: capture}).Handler()
+	f.handler = (&Server{Store: f.store, Runtime: f.runtime, Client: proxy.NewClient(time.Second), Settings: f.settingsService, Logger: capture}).Handler()
 	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"gateway-secret admin-secret member-secret CLIENT-BODY"}`)
 	if response.Code != 404 || len(capture.entries) != 1 {
 		t.Fatalf("response/log entries = %d %+v", response.Code, capture.entries)
@@ -653,7 +668,7 @@ func TestUnknownModelCannotInjectSecretsIntoLogs(t *testing.T) {
 func TestGatewayLogUsesPolicyDimension(t *testing.T) {
 	f := newFixture(t, 3)
 	capture := &logCapture{}
-	f.handler = (&Server{Store: f.store, Runtime: f.runtime, Client: proxy.NewClient(time.Second), GatewayKey: "gateway-secret", Logger: capture}).Handler()
+	f.handler = (&Server{Store: f.store, Runtime: f.runtime, Client: proxy.NewClient(time.Second), Settings: f.settingsService, Logger: capture}).Handler()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, nativeResponse(domain.OpenAIChat))
 	}))

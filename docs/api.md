@@ -29,11 +29,17 @@ GET /v1/models
 Authorization: Bearer <gateway-key>
 ```
 
-返回已启用 Downstream，并根据其唯一 Policy 的有效成员动态推导协议，不包含上游 URL 或凭据。
+返回已启用 Downstream，并根据其唯一 Policy 的有效成员动态推导协议，不包含上游 URL、名称或凭据。新增 `capabilities` 按协议给出 `common`（全员保守交集：`vision`、`supports_off`、`supports_budget` 为 `supported|unsupported|mixed|unknown`，`levels` 与 `effort_names` 在全员能力闭集已知时给交集否则为 `null`）与 `profiles`（真实成员完整能力元组去重，不做 vision × effort 笛卡尔积）。`partial/mixed` 表示并非全员保证。
 
 ```json
-{"data":[{"id":"fast","name":"fast","object":"model","protocols":["openai_chat","anthropic"]}]}
+{"data":[{"id":"fast","name":"fast","object":"model","protocols":["openai_chat"],"capabilities":{"openai_chat":{"common":{"vision":"mixed","levels_known":true,"levels":["low"],"supports_off":"supported","supports_budget":"unknown","effort_names_known":true,"effort_names":["low"]},"profiles":[]}}}]}
 ```
+
+### 混合分组的能力不兼容规则
+
+Policy 允许包含推理档或识图能力不同的成员。每次请求先解析协议原生的 `has_images` 与推理需求，再与每个上游 `Plan` 的结果匹配：图片只选识图 `supported` 成员（`unknown` 不视为支持）；显式档名只选映射或原生档位声明能承接的成员；无显式需求的请求不按能力过滤。每次重试也在同一合格集合内执行原 12 种策略；能力排除不进入冷却、`tried_ids` 或真实尝试次数 `max_attempts`。
+
+能力静态无候选时返回 HTTP 400 `capability_unsupported`（OpenAI 为 `error.code` + `error.param`，Anthropic 保留 `error.type=invalid_request_error` 并在 `error` 内附 `code`/`param`），上游调用数、游标、tried/attempt、冷却和 pin 均不变。存在合格候选但冷却/配额/已尝试耗尽、达到 `max_attempts` 或真实重试耗尽时返回 503 `no_available_upstream`。上游返回的非 retry 400/422 原状态与 body 透传，不重试、不冷却、不换模型。跨 Downstream 选择、OCR 或降级由 harness 决定。`sticky_failover` 的原 pin 若因能力不足被绕过，本次成功不会覆盖持久 pin。
 
 ### 调用三种协议
 
@@ -45,7 +51,7 @@ Authorization: Bearer <gateway-key>
 
 body 必须为对应协议的原生 JSON，`model` 为 Downstream 名。Relay 只展开该下游唯一 Policy 的成员，先过滤策略、成员、Upstream 启停、协议不匹配、冷却与已尝试项，再按策略顺序执行；同一 Upstream 在一次请求中至多尝试一次。
 
-`failover` 按成员 `position` 故障转移；`round_robin` 通过 PostgreSQL 持久化游标轮换有效候选起点。`mode` 直接保存全部 11 种算法，`config` 统一携带 `max_attempts` 与 `retry_on`；0 表示全部有效候选，其他值限制整次客户端请求尝试数，并仅对 `retry_on` 中的 `transport`、401、403、408、429、5xx 条件切换。单请求内重试复用首次偏移。
+`failover` 按成员 `position` 故障转移；`round_robin` 通过 PostgreSQL 持久化游标轮换有效候选起点。`mode` 直接保存全部 12 种算法，`config` 统一携带 `max_attempts` 与 `retry_on`；0 表示全部有效候选，其他值限制整次客户端请求尝试数，并仅对 `retry_on` 中的 `transport`、401、403、408、429、5xx 条件切换。单请求内重试复用首次偏移。
 
 选中 Upstream 后，Relay 将 body 中的 `model` 改为 `native_model`，随后依次应用 `defaults`（递归补缺）、推理档映射、`overrides`（递归强制压盖）与 `strip`（按点路径最后删除）。其余请求字段保持原样。
 
@@ -136,7 +142,9 @@ POST 返回 201 + UpstreamRead。GET 返回 `{"upstreams":[...]}`。`api_key` �
 
 Logo 使用统一对象 `{kind,vendor?,data?,mime?}`。`default` 不携带其他字段；`builtin.vendor` 支持 `anthropic/openai/gemini/kimi/kiro/deepseek/opencode/ark/bailian`；`custom` 使用原始 base64 `data` 和 `mime`，仅支持 PNG/JPEG/WebP 且解码后不超过 256 KiB。缺省 Logo 按 `{"kind":"default"}` 处理，旧数据启动迁移后同样使用默认标识。
 
-推理档与参数定稿顺序为 **defaults → effort → overrides → strip**。显式 `effort_in` 先读取客户端字段；未命中时可回退到网关扩展字段 `reasoning_level` 数字档。命中后按 `efforts` 矫正或映射，清除已知推理档残留键，再按 `effort_format` 写入。`reasoning_level` 无论是否启用转换都会消费即删，不会发给上游。`effort_enabled=false` 时不读取、不剥离、不重写其他推理档字段。显式格式下映射档名和预算值按对应词表校验；`anthropic_off` 是无档位格式，要求 `efforts=[]`。旧写请求省略这些字段时保存为空配置并关闭转换，存量行升级也保持关闭。
+推理档与参数定稿顺序为 **defaults → effort → overrides → strip**。`capabilities` 是上游原生能力声明，与转换开关分离：`vision` 与 `reasoning.support`/`supports_off`/`supports_budget` 取 `unknown|supported|unsupported`（缺省 `unknown`）；`reasoning.levels_known=false` 时 `levels` 必须为 `null`，`true` 且 `levels=[]` 表示已知无命名档。`routing.capabilities` 只是 `rule_based` 自由标签，不赋予识图或推理能力。
+
+`effort_enabled` 仅控制**外部原生推理字段**是否进入转换，不拦截显式 Relay 指令。`reasoning_name`（管理端 `effort` 也转为它）和 `reasoning_level` 在开关开启或关闭时都生效：命中 `efforts` 的同名 `Name` 后直接使用该行 `Value` 写入目标格式，禁止把 `Value` 再送 `Coerce`（因此 `low→medium` 与 `medium→high` 并存时 `low` 输出 `medium`）。`off/none` 只有在 `supports_off=supported` 且 `effort_off` 不为 `omit`、目标格式能真实关闭时才兼容，绝不改写成 `low`。数字 `reasoning_level` 必须是合法非负整数，`0` 仅取 `none` 行、`k>=1` 取第 k 行，越界判该候选不支持而不静默钳末行，负数/小数/非数字在入口返回 400。两个扩展键在 overrides 后再次删除，永不发给上游。未指定档时不写 `reasoning_name`，保持上游默认行为。
 
 `routing.pricing` 使用每百万 token 的整数 micros 和请求级 micros，零值表示未知价格；`routing.quota` 的分钟/日请求与 token 限额零值表示不限。配额 token 只计算输入与输出，cache-read 不重复累加。地域、合规、能力和 tags 是管理员声明的静态事实，`quality_tier` 等标签不代表系统执行过 AI 质量评估。旧数据 `routing={}`。
 
@@ -283,7 +291,9 @@ POST /admin/downstreams/{id}/dry-run
 }
 ```
 
-`max_attempts=0` 表示不额外限制尝试次数，固定策略也可能返回当前有效候选数作为实际上限。排除原因包括 `disabled`、`policy_disabled`、`binding_disabled`、`protocol_mismatch`、`cooling`、`already_tried`、`quota_exhausted`、`rule_unmatched`、`upstream_metadata_mismatch`。Dry-run 不访问上游、不写运行态或在途计数；所有需要游标的策略只读 `CurrentOffset`，不推进 PostgreSQL 游标。示例 headers/body 和会话原值不会出现在响应中，也不得用认证密钥作为示例会话标识。
+响应还包含 `scores`（各上游的模式专属评分与判定依据）、`fallback`（实际后备链信息或 `null`）和 `trace`。`trace.schema=1`，结构与请求日志轨迹一致，包含 `route`、`facts`、`context`、`attempts`、`terminal`，可直接用于管理端路由时间线。
+
+`max_attempts=0` 表示不额外限制尝试次数，固定策略也可能返回当前有效候选数作为实际上限。排除原因包括 `disabled`、`policy_disabled`、`binding_disabled`、`protocol_mismatch`、`cooling`、`already_tried`、`quota_exhausted`、`rule_unmatched`、`upstream_metadata_mismatch`，以及能力原因 `vision_unsupported`、`effort_unsupported`、`capability_unknown`（附短 `detail`）。响应还新增 `requirements` 摘要、`requirements_satisfied` 和 `plan_preview`（每成员的 `plan_status`、`mode`、`effective`、`adjusted`）；当静态能力候选为空时 HTTP 仍为 200，但返回 `requirements_satisfied=false` 且 `trace.terminal` 模拟 `status=400`、`error_code=capability_unsupported`。示例 `body` 非空但省略 `model` 时自动补目标 Downstream 名，方便只提交图片或档位片段。Dry-run 不访问上游、不写运行态或在途计数；所有需要游标的策略只读 `CurrentOffset`，不推进 PostgreSQL 游标。示例 headers/body 和会话原值不会出现在响应中，也不得用认证密钥作为示例会话标识。
 
 ## 运行态
 
@@ -349,3 +359,56 @@ PostgreSQL 是唯一权威存储，数据库不可用返回 503。Redis 仅作�
 | `conflict` | 409 | 否 | 唯一名称冲突或删除仍被引用的 Policy |
 | `disabled` | 403 | 否 | Downstream 禁用 |
 | `internal_error` | 500 | 是 | 内部失败，底层细节和凭据不外泄 |
+
+## 管理接口：系统设置
+
+```http
+GET /admin/settings
+PUT /admin/settings
+Authorization: Bearer <admin-key>
+```
+
+GET 返回 `settings`、只读 `env` 和 `derived`。`settings` 包含 `gateway_key`、`cooldown_threshold`、`cooldown_duration_seconds`、`response_header_timeout_seconds`、`log_retention_days`、`capture_bodies`、`updated_at`。密码类环境变量只返回是否已设置。PUT 全量提交六个可修改字段；校验失败返回字段级 400，成功后新值立即用于后续请求。监听地址、PostgreSQL、Redis、缓存 TTL 与管理密钥只能通过环境变量修改并重启。
+
+`MSR_GATEWAY_KEY`、冷却与响应头超时环境变量只用于首次初始化 `system_settings`；已有设置行后以数据库为准。
+
+## 管理接口：请求日志与路由轨迹
+
+```http
+GET /admin/logs/requests
+GET /admin/logs/requests/{request_id}
+DELETE /admin/logs/requests
+```
+
+列表支持 `from`、`to`、`source`、`downstream_id`、`policy_id`、`upstream_id`、`status_class`、`retried`、`request_id`、`cursor`、`limit`。默认每页 50 条，响应含 `items` 与 `next_cursor`。上游筛选按任意一次尝试匹配。详情包含完整 `trace`（schema 版本化）、尝试记录，以及仅在显式开启采集时存在的脱敏请求/响应摘要。DELETE 清空全部请求日志。请求日志异步批量写入，默认保留 7 天；日志失败不影响转发。
+
+## 管理接口：服务日志
+
+```http
+GET /admin/logs/service?since=<seq>&limit=<n>&level=<level>&source=<source>
+DELETE /admin/logs/service
+```
+
+返回 `{entries,next,reset}`。进程内最多保留 2000 条，重启清空；`reset=true` 表示请求的序号早于当前缓冲，调用方应清空本地后重拉。
+
+## 管理接口：用量统计
+
+```http
+GET /admin/usage/summary
+GET /admin/usage/trend?bucket=auto|hour|day&tz=<IANA>
+GET /admin/usage/breakdown?by=downstream|upstream|policy
+```
+
+三者支持与请求日志相同的时间和实体筛选。趋势空桶补零；统计按输出 tokens 降序。下游与分组按请求归集，上游按尝试归集。分母为 0 的比率返回 `null`。
+
+## 管理接口：对话
+
+```http
+GET|POST /admin/chat/sessions
+PATCH|DELETE /admin/chat/sessions/{id}
+GET|POST|DELETE /admin/chat/sessions/{id}/messages
+```
+
+POST 新建会话无需选择下游和协议；POST 消息通过 `downstream_id`、`protocol` 指定本次发送的路由，可选 `effort` 指定推理档名（空字符串表示“自动/不指定”，不发 `reasoning_name`），可选 `attachments` 为 `[{"mime":"image/png","data":"<无 data: 前缀的 base64>"}]`。附件最多 4 张、单张解码后不超过 4 MiB，MIME 限 PNG/JPEG/WebP/GIF 且校验魔数；支持纯图（`content` 为空字符串）、图文混合，纯图默认标题为“图片对话”。历史无附件时保持字符串 `content`，有附件时按 OpenAI `image_url`、Responses `input_image`、Anthropic base64 `image` 原生块构造并跳过 error 消息；附件在 `attachments` JSONB 中持久化。
+
+发送前先对完整历史+本次输入运行共享 `Plan` 求静态合格候选：若无满足图片与档组合的成员，管理 API 返回 HTTP 400 `{"error":{"code":"capability_unsupported","field":"content|effort","retryable":false}}`，不落 user/error 行。通过预检后进入真实网关（严格选择满足组合的子集），若上游或运行失败仍保存 user 与 `role=error` 并返回 HTTP 200 messages；显式选档成功时助手 `meta` 含 `effective_effort` 和 `effort_adjusted`。会话记录最近一次下游和协议供回显。

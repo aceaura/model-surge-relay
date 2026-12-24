@@ -15,11 +15,11 @@ import (
 
 // RoutesCacheKey is deliberately disjoint from every legacy route snapshot.
 // Store never reads old versioned keys, so previous JSON cannot be decoded as
-// the unified Policy mode/config contract.
-const RoutesCacheKey = "msr:v5:routes"
+// the current route snapshot contract (including upstream capabilities).
+const RoutesCacheKey = "msr:v6:routes"
 
-// routeCacheLockKey coordinates every v5 cache SET and DEL across processes.
-const routeCacheLockKey int64 = 0x4d53525f56355254
+// routeCacheLockKey coordinates every v6 cache SET and DEL across processes.
+const routeCacheLockKey int64 = 0x4d53525f56365254
 
 // Private cached route DTOs retain credentials inside the trusted PG/Redis
 // boundary. Public admin DTOs always use domain.UpstreamRead.
@@ -58,6 +58,7 @@ type routeUpstreamConfig struct {
 	EffortOff     string                 `json:"effort_off"`
 	EffortBudgets map[string]int         `json:"effort_budgets"`
 	EffortEnabled bool                   `json:"effort_enabled"`
+	Capabilities  domain.Capabilities    `json:"capabilities"`
 	Strip         []string               `json:"strip"`
 	Enabled       bool                   `json:"enabled"`
 	CreatedAt     time.Time              `json:"created_at"`
@@ -71,7 +72,8 @@ func newRouteUpstreamConfig(upstream domain.Upstream) routeUpstreamConfig {
 		Overrides: nonNilObject(upstream.Overrides), Efforts: nonNilEfforts(upstream.Efforts),
 		EffortFormat: upstream.EffortFormat, EffortIn: upstream.EffortIn, EffortOff: upstream.EffortOff,
 		EffortBudgets: nonNilEffortBudgets(upstream.EffortBudgets), EffortEnabled: upstream.EffortEnabled,
-		Strip: nonNilStrip(upstream.Strip), Enabled: upstream.Enabled,
+		Capabilities: domain.CloneCapabilities(upstream.Capabilities),
+		Strip:        nonNilStrip(upstream.Strip), Enabled: upstream.Enabled,
 		CreatedAt: upstream.CreatedAt, UpdatedAt: upstream.UpdatedAt}
 }
 
@@ -82,7 +84,8 @@ func (config routeUpstreamConfig) upstream() domain.Upstream {
 		Overrides: nonNilObject(config.Overrides), Efforts: nonNilEfforts(config.Efforts),
 		EffortFormat: config.EffortFormat, EffortIn: config.EffortIn, EffortOff: config.EffortOff,
 		EffortBudgets: nonNilEffortBudgets(config.EffortBudgets), EffortEnabled: config.EffortEnabled,
-		Strip: nonNilStrip(config.Strip), Enabled: config.Enabled,
+		Capabilities: domain.CloneCapabilities(config.Capabilities),
+		Strip:        nonNilStrip(config.Strip), Enabled: config.Enabled,
 		CreatedAt: config.CreatedAt, UpdatedAt: config.UpdatedAt}
 }
 
@@ -187,7 +190,7 @@ func (s *Store) loadRoutes(ctx context.Context, tx pgx.Tx) ([]routeDownstream, e
 	rows, err := tx.Query(ctx, `SELECT pu.policy_id, pu.enabled, pu.weight, pu.position, u.id, u.name,
 		u.protocol, u.base_url, u.api_key, u.native_model, u.logo, u.routing, u.headers_json, u.defaults,
 		u.overrides, u.efforts, u.effort_format, u.effort_in, u.effort_off, u.effort_budgets, u.effort_enabled,
-		u.strip, u.enabled, u.created_at, u.updated_at
+		u.capabilities, u.strip, u.enabled, u.created_at, u.updated_at
 		FROM policy_upstreams pu JOIN upstreams u ON u.id = pu.upstream_id
 		ORDER BY pu.policy_id, pu.position, lower(u.name), u.id`)
 	if err != nil {
@@ -198,16 +201,16 @@ func (s *Store) loadRoutes(ctx context.Context, tx pgx.Tx) ([]routeDownstream, e
 		var edge routeUpstream
 		var upstream domain.Upstream
 		var protocol string
-		var headers, defaults, overrides, efforts, effortBudgets, strip, logo, routing []byte
+		var headers, defaults, overrides, efforts, effortBudgets, capabilities, strip, logo, routing []byte
 		if err := rows.Scan(&policyID, &edge.Enabled, &edge.Weight, &edge.Position, &upstream.ID, &upstream.Name,
 			&protocol, &upstream.BaseURL, &upstream.APIKey, &upstream.NativeModel, &logo, &routing, &headers,
 			&defaults, &overrides, &efforts, &upstream.EffortFormat, &upstream.EffortIn, &upstream.EffortOff,
-			&effortBudgets, &upstream.EffortEnabled, &strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
+			&effortBudgets, &upstream.EffortEnabled, &capabilities, &strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		upstream.Protocol = domain.Protocol(protocol)
-		if err := decodeUpstreamJSON(&upstream, logo, routing, headers, defaults, overrides, efforts, effortBudgets, strip); err != nil {
+		if err := decodeUpstreamJSON(&upstream, logo, routing, headers, defaults, overrides, efforts, effortBudgets, capabilities, strip); err != nil {
 			rows.Close()
 			return nil, err
 		}

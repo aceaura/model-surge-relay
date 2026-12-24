@@ -62,5 +62,8 @@ func Select(order string, candidates []Candidate, request RequestFacts, options 
 	if result.Excluded == nil {
 		result.Excluded = make([]Exclusion, 0)
 	}
+	if err == nil && options.Explain {
+		explainResult(order, ordered, request, options, offset, seed, &result)
+	}
 	return result, err
 }

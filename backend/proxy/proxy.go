@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aceaura/model-surge-relay/backend/domain"
@@ -61,6 +62,7 @@ type Attempt struct {
 	Client      *http.Client
 	Adapter     protocol.Adapter
 	RetryPolicy RetryPolicy
+	Capture     io.Writer
 	now         func() time.Time
 }
 
@@ -71,8 +73,21 @@ func (a Attempt) currentTime() time.Time {
 	return time.Now()
 }
 
-func NewClient(responseHeaderTimeout time.Duration) *http.Client {
-	transport := &http.Transport{
+// TimeoutFunc returns the response-header timeout for the next request.
+type TimeoutFunc func() time.Duration
+
+// timeoutTransport caches one native Transport per timeout value. Replacing a
+// Transport closes only its idle connections; active requests keep using it.
+type timeoutTransport struct {
+	timeout TimeoutFunc
+
+	mu        sync.Mutex
+	value     time.Duration
+	transport *http.Transport
+}
+
+func newNativeTransport(responseHeaderTimeout time.Duration) *http.Transport {
+	return &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
 		DialContext: (&net.Dialer{
 			Timeout:   10 * time.Second,
@@ -82,8 +97,55 @@ func NewClient(responseHeaderTimeout time.Duration) *http.Client {
 		ResponseHeaderTimeout: responseHeaderTimeout,
 		ExpectContinueTimeout: time.Second,
 	}
+}
+
+func (t *timeoutTransport) current() *http.Transport {
+	timeout := t.timeout()
+	t.mu.Lock()
+	if t.transport != nil && t.value == timeout {
+		current := t.transport
+		t.mu.Unlock()
+		return current
+	}
+	previous := t.transport
+	current := newNativeTransport(timeout)
+	t.value = timeout
+	t.transport = current
+	t.mu.Unlock()
+	if previous != nil {
+		previous.CloseIdleConnections()
+	}
+	return current
+}
+
+func (t *timeoutTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return t.current().RoundTrip(request)
+}
+
+func (t *timeoutTransport) CloseIdleConnections() {
+	t.mu.Lock()
+	current := t.transport
+	t.mu.Unlock()
+	if current != nil {
+		current.CloseIdleConnections()
+	}
+}
+
+// NewClient accepts either a TimeoutFunc or a legacy fixed time.Duration.
+func NewClient(timeoutOrGetter any) *http.Client {
+	var timeout TimeoutFunc
+	switch value := timeoutOrGetter.(type) {
+	case TimeoutFunc:
+		timeout = value
+	case func() time.Duration:
+		timeout = TimeoutFunc(value)
+	case time.Duration:
+		timeout = func() time.Duration { return value }
+	default:
+		panic("proxy.NewClient expects a timeout function or duration")
+	}
 	return &http.Client{
-		Transport: transport,
+		Transport: &timeoutTransport{timeout: timeout},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -93,14 +155,18 @@ func NewClient(responseHeaderTimeout time.Duration) *http.Client {
 // Execute returns statuses selected by RetryPolicy without committing them to the client.
 // Every other response is streamed as-is; once WriteHeader is called there is
 // deliberately no route back into the gateway retry loop.
+type LocalParameterError struct{ message string }
+
+func (e *LocalParameterError) Error() string { return e.message }
+
 func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *http.Request, upstream domain.Upstream, raw []byte, stream bool) Result {
 	body, err := a.Adapter.RewriteModel(raw, upstream.NativeModel)
 	if err != nil {
-		return Result{Err: errors.New("rewrite native model")}
+		return Result{Err: &LocalParameterError{message: "rewrite native model"}}
 	}
 	body, err = ApplyUpstreamBody(body, upstream)
 	if err != nil {
-		return Result{Err: errors.New("apply upstream parameters")}
+		return Result{Err: &LocalParameterError{message: "apply upstream parameters"}}
 	}
 	endpoint, err := a.Adapter.Endpoint(upstream.BaseURL)
 	if err != nil {
@@ -155,6 +221,9 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 				metrics.TTFT = firstByteAt.Sub(startedAt)
 			}
 			chunk := buffer[:n]
+			if a.Capture != nil {
+				_, _ = a.Capture.Write(chunk)
+			}
 			if streaming {
 				observer.Observe(chunk)
 			} else if !usageTruncated {

@@ -18,6 +18,7 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/runtime"
 	"github.com/aceaura/model-surge-relay/backend/selection"
 	"github.com/aceaura/model-surge-relay/backend/store"
+	"github.com/aceaura/model-surge-relay/backend/trace"
 )
 
 type fixture struct {
@@ -27,16 +28,19 @@ type fixture struct {
 }
 
 type dryResponse struct {
-	PolicyID         string                `json:"policy_id"`
-	PolicyName       string                `json:"policy_name"`
-	Mode             domain.SelectionOrder `json:"mode"`
-	EffectiveOrder   domain.SelectionOrder `json:"effective_order"`
-	MaxAttempts      int                   `json:"max_attempts"`
-	Offset           int64                 `json:"offset"`
-	Seed             int64                 `json:"seed"`
-	MatchedRule      string                `json:"matched_rule"`
-	SessionKeyFound  bool                  `json:"session_key_found"`
-	ActiveUpstreamID string                `json:"active_upstream_id"`
+	PolicyID         string                           `json:"policy_id"`
+	PolicyName       string                           `json:"policy_name"`
+	Mode             domain.SelectionOrder            `json:"mode"`
+	EffectiveOrder   domain.SelectionOrder            `json:"effective_order"`
+	MaxAttempts      int                              `json:"max_attempts"`
+	Offset           int64                            `json:"offset"`
+	Seed             int64                            `json:"seed"`
+	MatchedRule      string                           `json:"matched_rule"`
+	SessionKeyFound  bool                             `json:"session_key_found"`
+	ActiveUpstreamID string                           `json:"active_upstream_id"`
+	Scores           map[string]selection.Explanation `json:"scores"`
+	Fallback         *selection.FallbackInfo          `json:"fallback"`
+	Trace            trace.Trace                      `json:"trace"`
 	Candidates       []struct {
 		ID          string          `json:"id"`
 		Name        string          `json:"name"`
@@ -540,6 +544,11 @@ func TestDryRunUsesCurrentOffsetWithoutSideEffects(t *testing.T) {
 	}
 	if len(firstBody.Candidates) != 3 || firstBody.Candidates[0].ID != three.ID || firstBody.Candidates[1].ID != one.ID || firstBody.Candidates[2].ID != two.ID || len(firstBody.Excluded) != 1 || firstBody.Excluded[0].Reason != "protocol_mismatch" {
 		t.Fatalf("dry-run candidates = %+v excluded=%+v", firstBody.Candidates, firstBody.Excluded)
+	}
+	if len(firstBody.Scores) != 3 || firstBody.Scores[three.ID].Note == "" || firstBody.Fallback == nil ||
+		firstBody.Trace.Schema != trace.SchemaVersion || firstBody.Trace.Route.Downstream.ID != downstream.ID ||
+		len(firstBody.Trace.Attempts) != 1 || firstBody.Trace.Attempts[0].Chosen != three.ID {
+		t.Fatalf("dry-run explanations/trace = %+v", firstBody)
 	}
 	if first.Body.String() != second.Body.String() {
 		t.Fatalf("consecutive dry-runs differ:\n%s\n%s", first.Body.String(), second.Body.String())

@@ -515,6 +515,7 @@ type Upstream struct {
 	EffortOff     string            `json:"effort_off"`
 	EffortBudgets map[string]int    `json:"effort_budgets"`
 	EffortEnabled bool              `json:"effort_enabled"`
+	Capabilities  Capabilities      `json:"capabilities"`
 	Strip         []string          `json:"strip"`
 	Enabled       bool              `json:"enabled"`
 	CreatedAt     time.Time         `json:"created_at"`
@@ -541,6 +542,7 @@ type UpstreamInput struct {
 	EffortOff     string            `json:"effort_off"`
 	EffortBudgets map[string]int    `json:"effort_budgets"`
 	EffortEnabled bool              `json:"effort_enabled"`
+	Capabilities  Capabilities      `json:"capabilities"`
 	Strip         []string          `json:"strip"`
 	Enabled       bool              `json:"enabled"`
 }
@@ -563,6 +565,7 @@ type UpstreamRead struct {
 	EffortOff        string            `json:"effort_off"`
 	EffortBudgets    map[string]int    `json:"effort_budgets"`
 	EffortEnabled    bool              `json:"effort_enabled"`
+	Capabilities     Capabilities      `json:"capabilities"`
 	Strip            []string          `json:"strip"`
 	Enabled          bool              `json:"enabled"`
 	CreatedAt        time.Time         `json:"created_at"`
@@ -581,7 +584,8 @@ func (u Upstream) Read() UpstreamRead {
 		Defaults: cloneObject(u.Defaults), Overrides: cloneObject(u.Overrides),
 		Efforts: append([]EffortEntry{}, u.Efforts...), EffortFormat: u.EffortFormat,
 		EffortIn: u.EffortIn, EffortOff: u.EffortOff, EffortBudgets: cloneBudgets(u.EffortBudgets),
-		EffortEnabled: u.EffortEnabled, Strip: append([]string{}, u.Strip...), Enabled: u.Enabled,
+		EffortEnabled: u.EffortEnabled, Capabilities: CloneCapabilities(u.Capabilities),
+		Strip: append([]string{}, u.Strip...), Enabled: u.Enabled,
 		CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 	}
 }

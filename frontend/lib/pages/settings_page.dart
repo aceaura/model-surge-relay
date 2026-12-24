@@ -1,19 +1,25 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../api_client.dart';
+import '../models.dart';
 import '../settings_store.dart';
 import '../theme.dart';
+import '../ui/collapsible_section.dart';
 import '../ui/draft_guard.dart';
 import '../ui/feedback.dart';
 import '../ui/page_header.dart';
-import '../ui/summary_band.dart';
+import 'connection_section.dart';
 
-/// 首启与内嵌设置共用：只有管理 API 探测成功才持久化并替换应用客户端。
+/// 服务端配置与本机连接共用一页；未连接时只展示首启连接表单。
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
     required this.initial,
     required this.onSaved,
+    this.client,
     this.dismissible = true,
     this.embedded = false,
     this.clientFactory,
@@ -23,6 +29,7 @@ class SettingsPage extends StatefulWidget {
 
   final Settings initial;
   final Future<void> Function(Settings) onSaved;
+  final ApiClient? client;
   final bool dismissible;
   final bool embedded;
   final ApiClient Function(Settings settings)? clientFactory;
@@ -34,26 +41,39 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  late final TextEditingController _baseUrl = TextEditingController(
-    text: widget.initial.baseUrl,
-  );
-  late final TextEditingController _adminKey = TextEditingController(
-    text: widget.initial.adminKey,
-  );
+  final _connectionKey = GlobalKey<ConnectionSectionState>();
+  final _random = Random.secure();
+  final _gatewayKey = TextEditingController();
+  final _cooldownThreshold = TextEditingController();
+  final _cooldownDuration = TextEditingController();
+  final _responseHeaderTimeout = TextEditingController();
+  final _logRetentionDays = TextEditingController();
+  final _clientUrl = TextEditingController();
 
-  bool _busy = false;
-  bool _revealKey = false;
-  bool _dirty = false;
-  late Settings _baseline = widget.initial;
-  Object? _error;
-  String? _probeResult;
+  AppSettings? _settings;
+  List<EnvEntry> _env = const [];
+  SettingsDerived? _derived;
+  bool _captureBodies = false;
+  bool _revealGatewayKey = false;
+  bool _loading = false;
+  bool _saving = false;
+  Object? _loadError;
+  final _serverErrors = <String, String>{};
 
   @override
   void initState() {
     super.initState();
-    _baseUrl.addListener(_changed);
-    _adminKey.addListener(_changed);
+    _gatewayKey.addListener(() => _fieldChanged('gateway_key'));
+    _cooldownThreshold.addListener(() => _fieldChanged('cooldown_threshold'));
+    _cooldownDuration.addListener(
+      () => _fieldChanged('cooldown_duration_seconds'),
+    );
+    _responseHeaderTimeout.addListener(
+      () => _fieldChanged('response_header_timeout_seconds'),
+    );
+    _logRetentionDays.addListener(() => _fieldChanged('log_retention_days'));
     widget.draftRegistry?.register('settings', _confirmLeave);
+    if (widget.client != null) _loadSettings();
   }
 
   @override
@@ -63,214 +83,421 @@ class _SettingsPageState extends State<SettingsPage> {
       oldWidget.draftRegistry?.unregister('settings', _confirmLeave);
       widget.draftRegistry?.register('settings', _confirmLeave);
     }
-    if (oldWidget.initial != widget.initial) {
-      _baseline = widget.initial;
-      _updateDirty();
+    if (oldWidget.initial.baseUrl != widget.initial.baseUrl &&
+        _derived != null) {
+      _clientUrl.text = _gatewayUrl;
+    }
+    if (oldWidget.client != widget.client) {
+      if (widget.client == null) {
+        setState(() {
+          _settings = null;
+          _derived = null;
+          _env = const [];
+          _loadError = null;
+        });
+      } else if (!_configDirty && !_saving) {
+        _loadSettings();
+      }
     }
   }
 
   @override
   void dispose() {
     widget.draftRegistry?.unregister('settings', _confirmLeave);
-    _baseUrl
-      ..removeListener(_changed)
-      ..dispose();
-    _adminKey
-      ..removeListener(_changed)
-      ..dispose();
+    _gatewayKey.dispose();
+    _cooldownThreshold.dispose();
+    _cooldownDuration.dispose();
+    _responseHeaderTimeout.dispose();
+    _logRetentionDays.dispose();
+    _clientUrl.dispose();
     super.dispose();
   }
 
-  void _changed() {
-    _updateDirty();
-    if (mounted) setState(() {});
+  void _fieldChanged(String field) {
+    if (!mounted) return;
+    setState(() => _serverErrors.remove(field));
   }
 
-  void _updateDirty() {
-    _dirty =
-        _draft.baseUrl != _baseline.baseUrl ||
-        _draft.adminKey != _baseline.adminKey;
+  Future<void> _loadSettings() async {
+    final client = widget.client;
+    if (client == null || _loading || _saving) return;
+    _loading = true;
+    setState(() => _loadError = null);
+    try {
+      final response = await client.getSettings();
+      if (!mounted || widget.client != client || _configDirty) return;
+      setState(() {
+        _env = response.env;
+        _derived = response.derived;
+        _clientUrl.text = _gatewayUrl;
+        _adoptSettings(response.settings);
+      });
+    } catch (error) {
+      if (mounted) setState(() => _loadError = error);
+    } finally {
+      _loading = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  void _adoptSettings(AppSettings settings) {
+    _settings = settings;
+    _gatewayKey.text = settings.gatewayKey;
+    _cooldownThreshold.text = '${settings.cooldownThreshold}';
+    _cooldownDuration.text = '${settings.cooldownDurationSeconds}';
+    _responseHeaderTimeout.text = '${settings.responseHeaderTimeoutSeconds}';
+    _logRetentionDays.text = '${settings.logRetentionDays}';
+    _captureBodies = settings.captureBodies;
+    _serverErrors.clear();
+  }
+
+  bool get _configDirty {
+    final settings = _settings;
+    if (settings == null) return false;
+    return _gatewayKey.text != settings.gatewayKey ||
+        _cooldownThreshold.text != '${settings.cooldownThreshold}' ||
+        _cooldownDuration.text != '${settings.cooldownDurationSeconds}' ||
+        _responseHeaderTimeout.text !=
+            '${settings.responseHeaderTimeoutSeconds}' ||
+        _logRetentionDays.text != '${settings.logRetentionDays}' ||
+        _captureBodies != settings.captureBodies;
+  }
+
+  Map<String, String> get _validationErrors {
+    final errors = <String, String>{};
+    final key = _gatewayKey.text;
+    if (key.isEmpty) {
+      errors['gateway_key'] = '网关密钥不能为空';
+    } else if (RegExp(r'\s').hasMatch(key)) {
+      errors['gateway_key'] = '网关密钥不能包含空白字符';
+    } else if (key == widget.initial.adminKey) {
+      errors['gateway_key'] = '网关密钥不能与管理密钥相同';
+    }
+    _validateInteger(
+      errors,
+      'cooldown_threshold',
+      _cooldownThreshold.text,
+      1,
+      100,
+    );
+    _validateInteger(
+      errors,
+      'cooldown_duration_seconds',
+      _cooldownDuration.text,
+      1,
+      3600,
+    );
+    _validateInteger(
+      errors,
+      'response_header_timeout_seconds',
+      _responseHeaderTimeout.text,
+      1,
+      600,
+    );
+    _validateInteger(
+      errors,
+      'log_retention_days',
+      _logRetentionDays.text,
+      1,
+      90,
+    );
+    return errors;
+  }
+
+  void _validateInteger(
+    Map<String, String> errors,
+    String field,
+    String value,
+    int min,
+    int max,
+  ) {
+    final number = int.tryParse(value);
+    if (!RegExp(r'^\d+$').hasMatch(value) ||
+        number == null ||
+        number < min ||
+        number > max) {
+      errors[field] = '请输入 $min–$max 的整数';
+    }
+  }
+
+  String? _errorFor(String field) =>
+      _validationErrors[field] ?? _serverErrors[field];
+
+  bool get _canApply => !_saving && _configDirty && _validationErrors.isEmpty;
+
+  Future<void> _applySettings() async {
+    final client = widget.client;
+    final settings = _settings;
+    if (client == null || settings == null || !_canApply) return;
+    setState(() {
+      _saving = true;
+      _serverErrors.clear();
+    });
+    try {
+      final saved = await client.updateSettings(
+        settings.copyWith(
+          gatewayKey: _gatewayKey.text,
+          cooldownThreshold: int.parse(_cooldownThreshold.text),
+          cooldownDurationSeconds: int.parse(_cooldownDuration.text),
+          responseHeaderTimeoutSeconds: int.parse(_responseHeaderTimeout.text),
+          logRetentionDays: int.parse(_logRetentionDays.text),
+          captureBodies: _captureBodies,
+        ),
+      );
+      if (!mounted) return;
+      setState(() => _adoptSettings(saved));
+      showInfo(context, '配置已应用并即时生效');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        if (error is ValidationException && error.field != null) {
+          _serverErrors[error.field!] = error.message;
+        }
+      });
+      showError(context, error);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  void _discardConfig() {
+    final settings = _settings;
+    if (settings == null || _saving) return;
+    setState(() => _adoptSettings(settings));
   }
 
   Future<bool> _confirmLeave(String action) async {
-    if (_busy) return false;
-    if (_dirty && !await confirmDiscard(context, action: action)) return false;
+    final connection = _connectionKey.currentState;
+    if (_saving || _loading || (connection?.busy ?? false)) return false;
+    final dirty = _configDirty || (connection?.hasDirtyDraft ?? false);
+    if (!dirty) return true;
+    if (!await confirmDiscard(context, action: action)) return false;
     if (!mounted) return false;
-    setState(() {
-      _baseUrl.text = _baseline.baseUrl;
-      _adminKey.text = _baseline.adminKey;
-      _dirty = false;
-      _error = null;
-      _probeResult = null;
-    });
+    _discardConfig();
+    connection?.discardDraft();
     return true;
   }
 
-  Settings get _draft =>
-      Settings(baseUrl: _baseUrl.text.trim(), adminKey: _adminKey.text.trim());
-
-  Future<void> _testAndSave() async {
-    final draft = _draft;
-    final uri = Uri.tryParse(draft.baseUrl);
-    if (!draft.complete ||
-        uri == null ||
-        !(uri.scheme == 'http' || uri.scheme == 'https') ||
-        uri.host.isEmpty) {
-      setState(
-        () => _error = const ValidationException(
-          'invalid_request',
-          '请输入合法的服务地址与完整管理密钥',
-          400,
-        ),
-      );
-      return;
+  Future<bool> _beforeConnectionSave() async {
+    if (_saving || _loading) return false;
+    if (_configDirty) {
+      if (!await confirmDiscard(context, action: '更换连接')) return false;
+      if (!mounted) return false;
+      _discardConfig();
     }
-    setState(() {
-      _busy = true;
-      _error = null;
-      _probeResult = null;
-    });
-    final client =
-        widget.clientFactory?.call(draft) ??
-        ApiClient(baseUrl: draft.baseUrl, adminKey: draft.adminKey);
-    try {
-      final policies = await client.listPolicies();
-      if (!mounted) return;
-      final allowed = await widget.beforeSave?.call() ?? true;
-      if (!mounted) return;
-      if (!allowed) {
-        setState(
-          () => _error = const ValidationException(
-            'save_cancelled',
-            '已取消更换连接；当前配置未修改，连接草稿仍保留',
-            400,
-          ),
-        );
-        return;
-      }
-      await widget.onSaved(draft);
-      if (!mounted) return;
-      _baseline = draft;
-      _dirty = false;
-      setState(() => _probeResult = '连接成功，已读取 ${policies.length} 个分组；新连接已生效');
-    } catch (error) {
-      if (mounted) setState(() => _error = error);
-    } finally {
-      client.close();
-      if (mounted) setState(() => _busy = false);
-    }
+    return await widget.beforeSave?.call() ?? true;
   }
+
+  Future<void> _copy(String value, String label) async {
+    await Clipboard.setData(ClipboardData(text: value));
+    if (mounted) showInfo(context, '$label已复制');
+  }
+
+  void _generateGatewayKey() {
+    final bytes = List<int>.generate(24, (_) => _random.nextInt(256));
+    final hex = bytes
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join();
+    setState(() => _gatewayKey.text = 'sk-$hex');
+  }
+
+  String _listenUrl(String listen, {String path = ''}) {
+    if (listen.startsWith('http://') || listen.startsWith('https://')) {
+      final uri = Uri.tryParse(listen);
+      if (uri != null) return uri.replace(path: path).toString();
+    }
+    final base = Uri.tryParse(widget.initial.baseUrl);
+    final separator = listen.lastIndexOf(':');
+    final port = separator < 0
+        ? null
+        : int.tryParse(listen.substring(separator + 1));
+    if (base == null || !base.hasAuthority || port == null) {
+      return listen.isEmpty ? '—' : listen;
+    }
+    return Uri(
+      scheme: base.scheme == 'https' ? 'https' : 'http',
+      host: base.host,
+      port: port,
+      path: path,
+    ).toString();
+  }
+
+  String get _gatewayUrl =>
+      _listenUrl(_derived?.gatewayListen ?? '', path: '/v1');
+
+  String get _adminUrl =>
+      _listenUrl(_derived?.adminListen ?? '', path: '/admin');
 
   @override
   Widget build(BuildContext context) {
-    final body = _body(context);
+    if (widget.client == null) {
+      final body = _connectionForm(embedded: widget.embedded);
+      if (widget.embedded) return body;
+      return Scaffold(body: body);
+    }
+    final body = _settingsBody();
     if (widget.embedded) return body;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('ModelSurge Relay · 连接设置'),
+        title: const Text('ModelSurge Relay · 设置'),
         automaticallyImplyLeading: widget.dismissible,
       ),
       body: SafeArea(child: body),
     );
   }
 
-  Widget _body(BuildContext context) {
-    final onboarding = !widget.initial.complete;
-    final t = context.tokens;
+  Widget _settingsBody() {
     return Column(
       children: [
-        if (widget.embedded)
-          const PageHeader(
-            title: '连接设置',
-            subtitle: '连接只指向本 Relay 服务；管理密钥仅保存在本机',
+        if (widget.embedded) const PageHeader(title: '设置'),
+        Expanded(child: _settingsContent()),
+      ],
+    );
+  }
+
+  Widget _settingsContent() {
+    if (_settings == null && _loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_loadError != null && _settings == null) {
+      return ErrorPanel(error: _loadError!, onRetry: _loadSettings);
+    }
+    if (_settings == null || _derived == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          CollapsibleSection(
+            key: const Key('settings-section-gateway'),
+            icon: Icons.key_outlined,
+            title: '网关',
+            subtitle: '客户端鉴权密钥与接入地址',
+            child: _gatewaySection(),
           ),
-        if (widget.embedded)
-          SummaryBand(
-            summary: widget.initial.complete ? '已有本机连接' : '等待首次连接',
-            description: '保存前会验证地址与管理密钥，失败不会覆盖当前配置',
+          const SizedBox(height: 14),
+          CollapsibleSection(
+            key: const Key('settings-section-health'),
+            icon: Icons.monitor_heart_outlined,
+            title: '健康与超时',
+            subtitle: '失败冷却阈值、冷却时长与响应头超时',
+            child: _healthSection(),
           ),
-        Expanded(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 620),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-                child: Container(
-                  padding: const EdgeInsets.all(24),
-                  decoration: BoxDecoration(
-                    color: t.surface,
-                    border: Border.all(color: t.border),
-                    borderRadius: BorderRadius.circular(AppConst.radiusCard),
+          const SizedBox(height: 14),
+          CollapsibleSection(
+            key: const Key('settings-section-logs'),
+            icon: Icons.article_outlined,
+            title: '日志',
+            subtitle: '请求内容采集与保留策略',
+            child: _logsSection(),
+          ),
+          const SizedBox(height: 14),
+          CollapsibleSection(
+            key: const Key('settings-section-connection'),
+            icon: Icons.link_outlined,
+            title: '连接',
+            subtitle: '本机保存的管理面服务地址与管理密钥',
+            child: _connectionForm(),
+          ),
+          const SizedBox(height: 14),
+          CollapsibleSection(
+            key: const Key('settings-section-environment'),
+            icon: Icons.terminal_outlined,
+            title: '环境变量',
+            subtitle: '基础设施配置只读；密码类变量不返回值',
+            child: _environmentSection(),
+          ),
+          const SizedBox(height: 18),
+          _applyBar(),
+        ],
+      ),
+    );
+  }
+
+  Widget _connectionForm({bool embedded = true}) => ConnectionSection(
+    key: _connectionKey,
+    initial: widget.initial,
+    embedded: embedded,
+    onSaved: widget.onSaved,
+    clientFactory: widget.clientFactory,
+    beforeSave: _beforeConnectionSave,
+    onChanged: () {
+      if (mounted) setState(() {});
+    },
+  );
+
+  String _formatTime(DateTime? value) {
+    if (value == null) return '—';
+    final local = value.toLocal();
+    String two(int number) => number.toString().padLeft(2, '0');
+    return '${local.year}-${two(local.month)}-${two(local.day)} '
+        '${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
+  }
+
+  Widget _gatewaySection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          key: const Key('settings-gateway-key-field'),
+          controller: _gatewayKey,
+          enabled: !_saving,
+          obscureText: !_revealGatewayKey,
+          decoration: InputDecoration(
+            labelText: '网关密钥',
+            helperText: '客户端使用此密钥访问网关；不能为空或包含空白',
+            errorText: _errorFor('gateway_key'),
+            suffixIconConstraints: const BoxConstraints(minWidth: 88),
+            suffixIcon: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: _revealGatewayKey ? '隐藏网关密钥' : '显示网关密钥',
+                  icon: Icon(
+                    _revealGatewayKey ? Icons.visibility_off : Icons.visibility,
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (onboarding)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 18),
-                          child: Text(
-                            '首次使用 ModelSurge Relay，请先连接独立网关的管理面。',
-                            style: TextStyle(fontSize: 12.5, color: t.dim),
-                          ),
+                  onPressed: _saving
+                      ? null
+                      : () => setState(
+                          () => _revealGatewayKey = !_revealGatewayKey,
                         ),
-                      TextField(
-                        key: const Key('settings-base-url-field'),
-                        controller: _baseUrl,
-                        decoration: const InputDecoration(
-                          labelText: '服务地址',
-                          hintText: 'http://127.0.0.1:12346',
-                          helperText: 'Relay 服务根地址，不需要追加 /admin',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      TextField(
-                        key: const Key('settings-admin-key-field'),
-                        controller: _adminKey,
-                        obscureText: !_revealKey,
-                        decoration: InputDecoration(
-                          labelText: '管理密钥',
-                          helperText: '对应 MSR_ADMIN_KEY，不是客户端网关密钥',
-                          border: const OutlineInputBorder(),
-                          suffixIcon: IconButton(
-                            tooltip: _revealKey ? '隐藏管理密钥' : '显示管理密钥',
-                            icon: Icon(
-                              _revealKey
-                                  ? Icons.visibility_off
-                                  : Icons.visibility,
-                            ),
-                            onPressed: () =>
-                                setState(() => _revealKey = !_revealKey),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 22),
-                      if (_dirty)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: Text(
-                            '连接草稿有未保存改动',
-                            style: TextStyle(fontSize: 12, color: t.warn),
-                          ),
-                        ),
-                      BusyButton(
-                        busy: _busy,
-                        onPressed: _testAndSave,
-                        child: const Text('测试连接并保存'),
-                      ),
-                      if (_probeResult != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 16),
-                          child: Text(
-                            _probeResult!,
-                            style: TextStyle(color: t.success),
-                          ),
-                        ),
-                      if (_error != null) _errorCard(_error!),
-                    ],
-                  ),
                 ),
+                IconButton(
+                  key: const Key('settings-copy-gateway-key'),
+                  tooltip: '复制网关密钥',
+                  icon: const Icon(Icons.copy_outlined, size: 19),
+                  onPressed: () => _copy(_gatewayKey.text, '网关密钥'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            key: const Key('settings-generate-gateway-key'),
+            onPressed: _saving ? null : _generateGatewayKey,
+            icon: const Icon(Icons.auto_awesome_outlined, size: 17),
+            label: const Text('生成新密钥'),
+          ),
+        ),
+        const SizedBox(height: 18),
+        KeyedSubtree(
+          key: const Key('settings-summary-gateway'),
+          child: TextField(
+            key: const Key('settings-client-url-field'),
+            controller: _clientUrl,
+            readOnly: true,
+            decoration: InputDecoration(
+              labelText: '客户端接入地址',
+              helperText: '由服务端监听地址派生，不能在界面修改',
+              suffixIcon: IconButton(
+                tooltip: '复制客户端接入地址',
+                icon: const Icon(Icons.copy_outlined, size: 19),
+                onPressed: () => _copy(_gatewayUrl, '客户端接入地址'),
               ),
             ),
           ),
@@ -279,39 +506,236 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _errorCard(Object error) {
+  Widget _healthSection() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 650;
+        final fields = [
+          _numberField(
+            key: const Key('settings-cooldown-threshold-field'),
+            controller: _cooldownThreshold,
+            label: '冷却阈值',
+            helper: '连续失败 1–100 次后进入冷却',
+            field: 'cooldown_threshold',
+          ),
+          _numberField(
+            key: const Key('settings-cooldown-duration-field'),
+            controller: _cooldownDuration,
+            label: '冷却时长（秒）',
+            helper: '范围 1–3600 秒',
+            field: 'cooldown_duration_seconds',
+          ),
+          _numberField(
+            key: const Key('settings-response-timeout-field'),
+            controller: _responseHeaderTimeout,
+            label: '响应头超时（秒）',
+            helper: '范围 1–600 秒',
+            field: 'response_header_timeout_seconds',
+          ),
+        ];
+        if (!wide) {
+          return Column(
+            children: [
+              for (final field in fields)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: field,
+                ),
+            ],
+          );
+        }
+        return Wrap(
+          spacing: 16,
+          runSpacing: 16,
+          children: [
+            for (final field in fields)
+              SizedBox(width: (constraints.maxWidth - 32) / 3, child: field),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _numberField({
+    required Key key,
+    required TextEditingController controller,
+    required String label,
+    required String helper,
+    required String field,
+  }) {
+    return TextField(
+      key: key,
+      controller: controller,
+      enabled: !_saving,
+      keyboardType: TextInputType.number,
+      decoration: InputDecoration(
+        labelText: label,
+        helperText: helper,
+        errorText: _errorFor(field),
+      ),
+    );
+  }
+
+  Widget _logsSection() {
+    return Column(
+      children: [
+        _numberField(
+          key: const Key('settings-log-retention-field'),
+          controller: _logRetentionDays,
+          label: '日志保留天数',
+          helper: '范围 1–90 天，过期日志由后台任务清理',
+          field: 'log_retention_days',
+        ),
+        const SizedBox(height: 8),
+        SwitchListTile(
+          key: const Key('settings-capture-bodies-switch'),
+          value: _captureBodies,
+          onChanged: _saving
+              ? null
+              : (value) => setState(() => _captureBodies = value),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('记录请求与响应内容'),
+          subtitle: const Text('默认关闭；开启前会脱敏并限制采集大小'),
+        ),
+      ],
+    );
+  }
+
+  Widget _applyBar() {
     final t = context.tokens;
-    return Container(
-      margin: const EdgeInsets.only(top: 16),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: t.dangerSoft,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            '连接失败',
-            style: TextStyle(fontWeight: FontWeight.w700, color: t.danger),
-          ),
-          const SizedBox(height: 6),
-          SelectableText(
-            describeError(error),
-            style: TextStyle(fontSize: 12.5, color: t.danger),
-          ),
-          const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
-              onPressed: _busy ? null : _testAndSave,
-              icon: const Icon(Icons.refresh, size: 16),
-              label: const Text('重试'),
+    final invalid = _validationErrors.isNotEmpty;
+    return Column(
+      key: const Key('settings-apply-bar'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Divider(color: t.border, height: 1),
+        const SizedBox(height: 18),
+        Wrap(
+          spacing: 12,
+          runSpacing: 10,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          alignment: WrapAlignment.spaceBetween,
+          children: [
+            if (_configDirty)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    invalid ? Icons.error_outline : Icons.edit_note_outlined,
+                    size: 18,
+                    color: invalid ? t.danger : t.warn,
+                  ),
+                  const SizedBox(width: 7),
+                  Text(
+                    invalid ? '有未保存的修改，请先修正标红字段' : '有未保存的修改',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: invalid ? t.danger : t.warnInk,
+                    ),
+                  ),
+                ],
+              )
+            else
+              Text(
+                '最后更新 ${_formatTime(_settings?.updatedAt)}',
+                key: const Key('settings-summary-updated'),
+                style: TextStyle(fontSize: 12, color: t.faint),
+              ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_configDirty)
+                  OutlinedButton(
+                    key: const Key('settings-discard-button'),
+                    onPressed: _saving ? null : _discardConfig,
+                    child: const Text('放弃修改'),
+                  ),
+                if (_configDirty) const SizedBox(width: 10),
+                FilledButton(
+                  key: const Key('settings-apply-button'),
+                  onPressed: _canApply ? _applySettings : null,
+                  child: _saving
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('应用配置'),
+                ),
+              ],
             ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _environmentSection() {
+    final t = context.tokens;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: t.warnSoft,
+            borderRadius: BorderRadius.circular(AppConst.radiusCtrl),
           ),
-        ],
-      ),
+          child: Row(
+            children: [
+              Icon(Icons.info_outline, size: 17, color: t.warnInk),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '环境变量只读，修改需重启；密码类变量仅显示设置状态。',
+                  style: TextStyle(fontSize: 12.5, color: t.warnInk),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        TextFormField(
+          key: const Key('settings-summary-admin'),
+          initialValue: _adminUrl,
+          readOnly: true,
+          decoration: const InputDecoration(
+            labelText: '管理地址',
+            helperText: '由服务端管理监听地址派生',
+          ),
+        ),
+        const SizedBox(height: 14),
+        TextFormField(
+          key: const Key('settings-summary-redis'),
+          initialValue: _derived!.redisEnabled
+              ? '已启用 · 缓存 ${_derived!.redisCacheTtlSeconds} 秒'
+              : '未启用',
+          readOnly: true,
+          decoration: const InputDecoration(
+            labelText: 'Redis 状态',
+            helperText: '运行期缓存由服务端环境变量控制',
+          ),
+        ),
+        const SizedBox(height: 14),
+        if (_env.isEmpty)
+          Text('暂无环境变量', style: TextStyle(color: t.faint))
+        else
+          for (final entry in _env)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 14),
+              child: TextFormField(
+                key: Key('settings-env-${entry.name}'),
+                initialValue: entry.secret
+                    ? (entry.isSet ? '已设置' : '未设置')
+                    : (entry.value?.isNotEmpty ?? false ? entry.value! : '未设置'),
+                readOnly: true,
+                decoration: InputDecoration(
+                  labelText: entry.name,
+                  helperText: entry.secret ? '敏感值不会从服务端返回' : '修改需重启',
+                ),
+              ),
+            ),
+      ],
     );
   }
 }

@@ -9,14 +9,15 @@ import (
 type Code string
 
 const (
-	Unauthorized        Code = "unauthorized"
-	NotFound            Code = "not_found"
-	InvalidRequest      Code = "invalid_request"
-	Conflict            Code = "conflict"
-	Disabled            Code = "disabled"
-	NoAvailableUpstream Code = "no_available_upstream"
-	ServiceUnavailable  Code = "service_unavailable"
-	Internal            Code = "internal_error"
+	Unauthorized          Code = "unauthorized"
+	NotFound              Code = "not_found"
+	InvalidRequest        Code = "invalid_request"
+	CapabilityUnsupported Code = "capability_unsupported"
+	Conflict              Code = "conflict"
+	Disabled              Code = "disabled"
+	NoAvailableUpstream   Code = "no_available_upstream"
+	ServiceUnavailable    Code = "service_unavailable"
+	Internal              Code = "internal_error"
 )
 
 type Error struct {
@@ -48,7 +49,7 @@ func Status(code Code) int {
 		return http.StatusUnauthorized
 	case NotFound:
 		return http.StatusNotFound
-	case InvalidRequest:
+	case InvalidRequest, CapabilityUnsupported:
 		return http.StatusBadRequest
 	case Conflict:
 		return http.StatusConflict
