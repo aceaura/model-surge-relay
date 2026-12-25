@@ -16,6 +16,7 @@ import '../ui/summary_band.dart';
 import '../ui/upstream_avatar.dart';
 import 'dry_run_panel.dart';
 import 'policy_rule_editor.dart';
+import 'policy_templates.dart';
 
 int _costOutputEstimate(int? value) =>
     value == null || value == 0 ? 1024 : value;
@@ -145,6 +146,9 @@ class _PolicyFormState extends State<PolicyForm> {
   String? _ruleError;
   bool _dirty = false;
   bool _busy = false;
+  static const _templatePlaceholder = '__choose_template__';
+  String? _selectedTemplateId;
+  String? _appliedTemplateId;
 
   bool _isWeightedMode(String mode) =>
       const {'weighted_random', 'weighted_round_robin'}.contains(mode);
@@ -344,6 +348,66 @@ class _PolicyFormState extends State<PolicyForm> {
   void _setBusy(bool value) {
     setState(() => _busy = value);
     widget.onBusyChanged?.call(value);
+  }
+
+  Future<void> _applySelectedTemplate() async {
+    final template = policyTemplateById(_selectedTemplateId);
+    if (template == null || _busy) return;
+    if (_computeDirty() || _bindings.isNotEmpty) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('应用「${template.name}」模板'),
+          content: const Text(
+            '将覆盖当前表单中的调度模式、最大尝试次数、切换退避、切换条件及对应子参数'
+            '（亲和会话头/路径、自适应参数等）。\n\n'
+            '不会改动分组名称、备注、已选上游成员及其顺序，也不会自动保存。',
+          ),
+          actions: [
+            TextButton(
+              key: const Key('policy-template-confirm-cancel'),
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              key: const Key('policy-template-confirm-apply'),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('应用模板'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+
+    _mutate(() {
+      _mode = template.mode;
+      _maxAttempts.text = '${template.resolveMaxAttempts(_bindings.length)}';
+      _retryBackoff.text = '${template.retryBackoffMs}';
+      _retryOn
+        ..clear()
+        ..addAll(template.retryOn);
+      _retryError = null;
+      _ruleError = null;
+      if (template.adaptive != null) {
+        final adaptive = template.adaptive!;
+        _adaptiveMinSamples.text = '${adaptive.minSamples}';
+        _adaptiveExploreEvery.text = '${adaptive.exploreEvery}';
+        _adaptiveOutputTokens.text = '${adaptive.defaultOutputTokens}';
+        _adaptiveHalfLife.text = '${adaptive.halfLifeSeconds}';
+      }
+      if (template.affinity != null) {
+        final affinity = template.affinity!;
+        _affinityHeaders.text = affinity.headers.join(', ');
+        _affinityBodyPaths.text = affinity.bodyPaths.join(', ');
+        _affinityFallback = affinity.fallback;
+      }
+      if (template.useCostDefaults) {
+        _costOutputTokens.text = '1024';
+        _costCacheReadTokens.text = '0';
+      }
+      _appliedTemplateId = template.id;
+    });
   }
 
   String? _required(String? value) =>
@@ -637,6 +701,8 @@ class _PolicyFormState extends State<PolicyForm> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                _templateSection(),
+                const SizedBox(height: 20),
                 if (_isEdit && widget.editing!.id.isNotEmpty) ...[
                   Align(
                     alignment: Alignment.centerRight,
@@ -662,6 +728,121 @@ class _PolicyFormState extends State<PolicyForm> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _templateSection() {
+    final t = context.tokens;
+    final template = policyTemplateById(_selectedTemplateId);
+    final applied = policyTemplateById(_appliedTemplateId);
+    return Container(
+      key: const Key('policy-template-section'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: t.primarySoft.withValues(alpha: .35),
+        border: Border.all(color: t.primary.withValues(alpha: .25)),
+        borderRadius: BorderRadius.circular(AppConst.radiusCard),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.auto_awesome_outlined, size: 18, color: t.primaryInk),
+              const SizedBox(width: 8),
+              Text(
+                '场景模板',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: t.ink,
+                ),
+              ),
+              const Spacer(),
+              if (applied != null)
+                Text(
+                  '已填入「${applied.name}」（未自动保存）',
+                  key: const Key('policy-template-applied-badge'),
+                  style: TextStyle(fontSize: 12, color: t.primaryInk),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: LabeledField(
+                  label: '选择场景',
+                  child: StyledDropdown(
+                    key: const Key('policy-template-field'),
+                    value: _selectedTemplateId ?? _templatePlaceholder,
+                    options: [
+                      _templatePlaceholder,
+                      for (final item in policyTemplates) item.id,
+                    ],
+                    labelOf: (id) {
+                      if (id == _templatePlaceholder) return '选择场景模板…';
+                      final item = policyTemplateById(id);
+                      return item == null
+                          ? id
+                          : '${item.name}（${item.scenario}）';
+                    },
+                    enabled: !_busy,
+                    decoration: const InputDecoration(
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (value) {
+                      if (_busy) return;
+                      setState(() {
+                        _selectedTemplateId = value == _templatePlaceholder
+                            ? null
+                            : value;
+                      });
+                    },
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Padding(
+                padding: const EdgeInsets.only(top: 24),
+                child: FilledButton.tonalIcon(
+                  key: const Key('policy-template-apply'),
+                  onPressed: template == null || _busy
+                      ? null
+                      : _applySelectedTemplate,
+                  icon: const Icon(Icons.playlist_add_check, size: 18),
+                  label: const Text('应用模板'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '只把模板参数填入下方本地草稿，不会自动保存；不改动分组名称、备注与已选上游成员及顺序。',
+            style: TextStyle(fontSize: 12, color: t.dim),
+          ),
+          if (template != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              template.description,
+              key: const Key('policy-template-description'),
+              style: TextStyle(fontSize: 12.5, color: t.ink, height: 1.45),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              template.retrySummary,
+              key: const Key('policy-template-retry-summary'),
+              style: TextStyle(fontSize: 12, color: t.dim, height: 1.4),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              template.memberAdvice,
+              style: TextStyle(fontSize: 12, color: t.faint, height: 1.4),
+            ),
+          ],
+        ],
       ),
     );
   }
