@@ -240,6 +240,13 @@ Relay 当前最有价值的差异化不是「支持多少种协议互转」，�
 ## 6. P1 演进方向（中期观察，先验证收益再动 schema）
 
 ### P1-1 `adaptive` 近优候选缓冲与软性能偏好
+> **状态：已实现（2026-12-25，真实 Windows UI 隔离冒烟纳入本轮收尾统一执行）**
+> - `config.adaptive.performance_margin`（整数 `0–50`，默认 `0`；`Validate` 越界返回 `adaptive performance_margin must be between 0 and 50`，domain 写入边界映射到 `config.adaptive`，`ValidatePolicyInput` 同时覆盖 `adaptive` 主模式、`session_affinity`/`rule_based` 后备到 `adaptive` 的共享子配置；`CloneStrategyConfig` 深拷贝）。为 `0` 时 Go `json:"performance_margin,omitempty"` 与前端 `AdaptiveConfig.toJson` 均省略该键，候选顺序、`Note` 与序列化结果与旧版逐字节一致。
+> - 有效时延评分沿用既有公式（`score = (TTFTEWMA + expectedOutput/throughput) / max(sr, 0.05)`，越低越好），不重复叠加成功率权重。当 `performance_margin > 0` 且 warm 非空、`best = warm[0].score` 有限且 ≥0 时，取 warm 前缀满足 `score <= best*(1+margin/100)` 的 `nearCount` 个近优候选（冷候选永不进近优块；非有限分数候选不进入近优），按游标 `start = normalizeOffset(offset, nearCount)` 旋转该近优块后拼接 `warm[nearCount:]`（非近优 warm 保持原相对顺序）。候选输入先按游标预旋转再稳定排序的既有行为不变。
+> - 冷候选探索预算保持现有槽位语义：探索周期仍为 `period = max(explore_every, 2)`，仅当 `offset % period == 0` 且存在 warm 与冷候选时把 `cold[0]`（已探索标记 `explore=true`）提升到首位，其余 warm 按 `warmOrdered` 依次排列。**探索预算占比无需新增独立旋钮**：每个探索槽固定只提升 1 个冷候选、非探索槽 0 个，因此冷探索流量占比恒为 `1/period`，天然不随候选数增长而失控（原稿担心「候选很多时探索比例失控」在当前实现中已由固定槽位比例保证，新增占比旋钮只会与 `explore_every` 产生双写歧义）。
+> - 可解释性：`Explanation.NearOptimal *bool`（`json:"near_optimal,omitempty"`）在 `margin>0` 时对 warm 候选分别返回 `true`/`false`，冷候选与探索提升冷候选保持 `nil`；近优 `Note` 追加 `near-optimal rotated (margin N%)`、非近优追加 `outside near-optimal margin (margin N%)`。`dry-run` 的 `reason` 在 `near_optimal == true` 时追加中文 `（近优打散候选）`；`Explain` 与 `Select` 共用同一 `computeAdaptive`，解释开关不改变候选顺序。
+> - 前端：自适应/后备自适应参数区新增「近优候选打散幅度（%）」输入框（`0–50` 整数表单校验，拦截非整数/负数/>50 提交），接入 dirty 检测、模板应用（内置 `latency_adaptive` 模板 margin 为 0 会重置回 0）、草稿试算请求体与版本回滚回填；保存默认 `0` 省略键。
+> - 验证与口径覆盖：容器 `-race`（`selection`/`domain`/`router`/`adminapi` 4 包）0 SKIP / 0 FAIL / 0 race / exit 0，补强化探索槽旋转断言后 `selection` 单包复跑 0 SKIP / 0 FAIL / 0 race / exit 0；前端 `flutter analyze` 0 issue、全量 `flutter test` 259 项全绿。变异验证：Go 14 组非等价变异全杀；Flutter 9 组非等价变异全杀（首轮 1 个 `int.tryParse(...) ?? 0` fallback 改为 `?? 10` 的变异存活，归因为校验器已拦截一切非整数输入、`??` 右侧不可达属等价变异，替换为保存时硬编码 `performanceMargin: 0` 的非等价变异后全杀），变异后原位 sha256 恢复校验通过。下文原稿与上述口径冲突处以本状态块为准。
 - **现状**：`adaptive` 已将 `SuccessEWMA`、近期延迟与失败惩罚纳入打分，并按固定周期（`period = max(explore_every, 2)`）在有 warm 候选时把冷候选提到首位探索。
 - **改进点**：参考多臂老虎机中的「近优集合（near-optimal arm set）」思想——设 `performance_margin`（例如得分与第一名差距在 5% 以内的候选都算近优），近优集合内部轮询打散而非永远只打第一名，降低所有实例同时涌向同一「当前最优」造成的同步震荡（thundering herd）；同时给探索设「探索预算占比上限」而非单纯固定 N 取 1，避免候选很多时探索比例失控。
 - **边界注意**：只改 `adaptive` 内部排序，不碰其他 mode；`SuccessEWMA` 已入分，不要重复叠加导致双重计权。TensorZero 的 track-and-stop 属离线 best-arm 识别，不直接搬入秒级转发。

@@ -8,12 +8,13 @@ import (
 )
 
 type adaptiveItem struct {
-	candidate Candidate
-	score     float64
-	successSR float64
-	cold      bool
-	pureNew   bool
-	explore   bool
+	candidate   Candidate
+	score       float64
+	successSR   float64
+	cold        bool
+	pureNew     bool
+	explore     bool
+	nearOptimal bool
 }
 
 func selectAdaptive(candidates []Candidate, request RequestFacts, options *AdaptiveConfig, offset int64) (Result, error) {
@@ -108,6 +109,40 @@ func computeAdaptive(candidates []Candidate, request RequestFacts, config Adapti
 		return cold[i].successSR > cold[j].successSR
 	})
 
+	// performance_margin > 0 marks the leading warm candidates whose effective
+	// latency score (lower is better) is within best*(1+margin/100), then rotates
+	// that near-optimal block by cursor offset so near-tied instances spread load
+	// instead of all hammering warm[0]. margin == 0 skips this entirely so legacy
+	// ordering and explanations stay byte-for-byte unchanged.
+	marginEnabled := config.PerformanceMargin > 0
+	warmOrdered := warm
+	if marginEnabled && len(warm) > 0 {
+		best := warm[0].score
+		if finite(best) && best >= 0 {
+			threshold := best * (1 + float64(config.PerformanceMargin)/100)
+			nearCount := 0
+			for _, item := range warm {
+				if !finite(item.score) || item.score > threshold {
+					break
+				}
+				item.nearOptimal = true
+				warm[nearCount] = item
+				nearCount++
+			}
+			if nearCount > 0 {
+				nearOpt := warm[:nearCount]
+				start := int(normalizeOffset(offset, int64(nearCount)))
+				nearRotated := make([]adaptiveItem, 0, nearCount)
+				for i := 0; i < nearCount; i++ {
+					nearRotated = append(nearRotated, nearOpt[(start+i)%nearCount])
+				}
+				warmOrdered = make([]adaptiveItem, 0, len(warm))
+				warmOrdered = append(warmOrdered, nearRotated...)
+				warmOrdered = append(warmOrdered, warm[nearCount:]...)
+			}
+		}
+	}
+
 	period := config.ExploreEvery
 	if period < 2 {
 		period = 2
@@ -123,6 +158,9 @@ func computeAdaptive(candidates []Candidate, request RequestFacts, config Adapti
 			ColdStart:   explanationBool(item.cold),
 			Explore:     explanationBool(item.explore),
 			SuccessRate: explanationFloat(item.successSR),
+		}
+		if marginEnabled && !item.cold {
+			explanation.NearOptimal = explanationBool(item.nearOptimal)
 		}
 		scoreText := "unavailable"
 		if finite(item.score) {
@@ -140,6 +178,10 @@ func computeAdaptive(candidates []Candidate, request RequestFacts, config Adapti
 			explanation.Note = fmt.Sprintf("cold exploration slot; score=%s; success_rate=%.3f", scoreText, item.successSR)
 		case item.cold:
 			explanation.Note = fmt.Sprintf("cold start behind warm candidates; score=%s; success_rate=%.3f", scoreText, item.successSR)
+		case marginEnabled && item.nearOptimal:
+			explanation.Note = fmt.Sprintf("warm effective latency score=%s; success_rate=%.3f; near-optimal rotated (margin %d%%)", scoreText, item.successSR, config.PerformanceMargin)
+		case marginEnabled:
+			explanation.Note = fmt.Sprintf("warm effective latency score=%s; success_rate=%.3f; outside near-optimal margin (margin %d%%)", scoreText, item.successSR, config.PerformanceMargin)
 		default:
 			explanation.Note = fmt.Sprintf("warm effective latency score=%s; success_rate=%.3f", scoreText, item.successSR)
 		}
@@ -150,7 +192,7 @@ func computeAdaptive(candidates []Candidate, request RequestFacts, config Adapti
 		promoted := cold[0]
 		promoted.explore = true
 		appendItem(promoted)
-		for _, item := range warm {
+		for _, item := range warmOrdered {
 			appendItem(item)
 		}
 		for _, item := range cold[1:] {
@@ -159,7 +201,7 @@ func computeAdaptive(candidates []Candidate, request RequestFacts, config Adapti
 		return ordered, scores
 	}
 
-	for _, item := range warm {
+	for _, item := range warmOrdered {
 		appendItem(item)
 	}
 	for _, item := range cold {

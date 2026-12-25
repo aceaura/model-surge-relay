@@ -69,7 +69,7 @@ curl http://127.0.0.1:12347/v1/chat/completions \
 
 `mode` 可直接选择 12 种内置算法（含 `sticky_failover`），不再经过 `custom.order`：
 - `sticky_failover` 按 `policy_id + protocol` 持久化最近完整成功的上游，失败切换并在新上游完整成功后换钉，原上游恢复不自动回切。
-- `adaptive` 综合 TTFT/吞吐 EWMA 与成功率 EWMA（按 `half_life_seconds` 默认 300s 做时间半衰期衰减）打分，冷启动采用限比例探索而非全员冷优先轮转，持续失败的冷上游不会反复抢占首选。
+- `adaptive` 综合 TTFT/吞吐 EWMA 与成功率 EWMA（按 `half_life_seconds` 默认 300s 做时间半衰期衰减）打分，冷启动采用限比例探索而非全员冷优先轮转，持续失败的冷上游不会反复抢占首选；可选 `performance_margin`（0–50，默认 0）把有效时延评分在最优值 `(1+margin/100)` 以内的 warm 近优候选块按游标位次轮询打散，避免所有请求同时涌向单一最优实例，margin 为 0 时顺序与说明与旧版完全一致。
 - `quota_aware` 使用本网关 PG 分钟/UTC 日窗口并合并进程内预留 token 估算，超额硬排除。
 - `cost_first` 使用上游 `routing.pricing` 声明的整数 micros 估算成本：缓存读价 `cache_read_micros_per_million` 为 0 时回退普通输入价；未指定 `cost.currency` 时只与最高频参考币种比较（不跨币种混比），溢出候选排尾而不让整个选择报 503。成本、配额均为本网关观测/声明值，不冒充厂商账单或余额。
 - `session_affinity` 使用 rendezvous 一致性哈希；会话键按「显式 `affinity.headers` → 显式 `affinity.body_paths` → 内置默认会话头/字段 → 可选 `auto_prefix_hash` 稳定前缀哈希（默认关闭，默认 `min_prefix_chars=4000`、`max_prefix_chars=32768` rune）」优先级解析，未找到会话键时进入 `affinity.fallback` 后备排序。开启 `pin_enabled`（三态，默认跟随 `auto_prefix_hash`）后，完整 2xx 成功会把 `upstream_id` 写入 Redis pin（`idle_ttl_seconds` 默认 3600 秒滑动过期、只在成功时续期，`scope_by_downstream` 默认 true 按策略+下游隔离；Redis 故障降级本地 10 万条 LRU）；下次请求把健康被 pin 上游提至候选首位（其余 rendezvous 相对顺序不变），被 pin 上游冷却/不可用/非成员时自动顺延照常切换（绝不 `SkipRetryOnFailure`、普通失败不覆盖 pin，4xx/5xx/取消/断流均不写 pin），pin 绑定上游即固定其 `native_model`。`affinity` 同样可用于 `rule_based` 的后备链；dry-run 返回 `affinity_key_source`/`affinity_pin_enabled`/`affinity_pin_hit`/`affinity_key_hash` 等只读诊断字段，前端策略表单与 dry-run 面板提供对应配置和中文来源/pin 状态摘要。真实 Windows UI 隔离冒烟纳入本轮收尾统一执行。

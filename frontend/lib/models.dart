@@ -240,18 +240,21 @@ class AdaptiveConfig {
     this.exploreEvery = 16,
     this.defaultOutputTokens = 1024,
     this.halfLifeSeconds = 300,
+    this.performanceMargin = 0,
   });
 
   final int minSamples;
   final int exploreEvery;
   final int defaultOutputTokens;
   final int halfLifeSeconds;
+  final int performanceMargin;
 
   factory AdaptiveConfig.fromJson(Map<String, dynamic> json) => AdaptiveConfig(
     minSamples: _intOr(json['min_samples'], 3),
     exploreEvery: _intOr(json['explore_every'], 16),
     defaultOutputTokens: _intOr(json['default_output_tokens'], 1024),
     halfLifeSeconds: _intOr(json['half_life_seconds'], 300),
+    performanceMargin: _intOr(json['performance_margin'], 0),
   );
 
   Map<String, dynamic> toJson() => {
@@ -259,6 +262,7 @@ class AdaptiveConfig {
     'explore_every': exploreEvery,
     'default_output_tokens': defaultOutputTokens,
     'half_life_seconds': halfLifeSeconds,
+    if (performanceMargin != 0) 'performance_margin': performanceMargin,
   };
 
   AdaptiveConfig copyWith({
@@ -266,11 +270,13 @@ class AdaptiveConfig {
     int? exploreEvery,
     int? defaultOutputTokens,
     int? halfLifeSeconds,
+    int? performanceMargin,
   }) => AdaptiveConfig(
     minSamples: minSamples ?? this.minSamples,
     exploreEvery: exploreEvery ?? this.exploreEvery,
     defaultOutputTokens: defaultOutputTokens ?? this.defaultOutputTokens,
     halfLifeSeconds: halfLifeSeconds ?? this.halfLifeSeconds,
+    performanceMargin: performanceMargin ?? this.performanceMargin,
   );
 }
 

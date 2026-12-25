@@ -770,6 +770,9 @@ func candidateReasonText(policyMode, effectiveOrder string, rank int, pricingCur
 		if exp.ColdStart != nil && *exp.ColdStart {
 			builder.WriteString("（冷启动）")
 		}
+		if exp.NearOptimal != nil && *exp.NearOptimal {
+			builder.WriteString("（近优打散候选）")
+		}
 		if exp.Bucket != nil {
 			builder.WriteString("（灰度桶 ")
 			builder.WriteString(strconv.Itoa(*exp.Bucket))

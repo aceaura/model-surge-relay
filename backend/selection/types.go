@@ -56,6 +56,7 @@ type AdaptiveConfig struct {
 	ExploreEvery        int64 `json:"explore_every"`
 	DefaultOutputTokens int64 `json:"default_output_tokens"`
 	HalfLifeSeconds     int64 `json:"half_life_seconds"`
+	PerformanceMargin   int   `json:"performance_margin,omitempty"`
 }
 
 // Normalize returns a copy with zero-valued settings replaced by their defaults.
@@ -88,6 +89,9 @@ func (config AdaptiveConfig) Validate() error {
 	}
 	if config.HalfLifeSeconds < 1 || config.HalfLifeSeconds > 86400 {
 		return fmt.Errorf("adaptive half_life_seconds must be between 1 and 86400")
+	}
+	if config.PerformanceMargin < 0 || config.PerformanceMargin > 50 {
+		return fmt.Errorf("adaptive performance_margin must be between 0 and 50")
 	}
 	return nil
 }
@@ -366,6 +370,7 @@ type Explanation struct {
 	WeightShare         *float64 `json:"weight_share,omitempty"`
 	SuccessRate         *float64 `json:"success_rate,omitempty"`
 	Bucket              *int     `json:"bucket,omitempty"`
+	NearOptimal         *bool    `json:"near_optimal,omitempty"`
 	Note                string   `json:"note,omitempty"`
 }
 

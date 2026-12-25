@@ -133,6 +133,10 @@ class _PolicyFormState extends State<PolicyForm> {
       TextEditingController(
         text: '${_source?.config?.adaptive?.defaultOutputTokens ?? 1024}',
       );
+  late final TextEditingController _adaptivePerformanceMargin =
+      TextEditingController(
+        text: '${_source?.config?.adaptive?.performanceMargin ?? 0}',
+      );
   late final TextEditingController _affinityHeaders = TextEditingController(
     text: _source?.config?.affinity?.headers.join(', ') ?? '',
   );
@@ -290,6 +294,7 @@ class _PolicyFormState extends State<PolicyForm> {
       _adaptiveMinSamples,
       _adaptiveExploreEvery,
       _adaptiveOutputTokens,
+      _adaptivePerformanceMargin,
       _affinityHeaders,
       _affinityBodyPaths,
       _affinityMinPrefixChars,
@@ -325,6 +330,7 @@ class _PolicyFormState extends State<PolicyForm> {
       _adaptiveMinSamples,
       _adaptiveExploreEvery,
       _adaptiveOutputTokens,
+      _adaptivePerformanceMargin,
       _affinityHeaders,
       _affinityBodyPaths,
       _affinityMinPrefixChars,
@@ -443,6 +449,8 @@ class _PolicyFormState extends State<PolicyForm> {
           '${_source?.config?.adaptive?.exploreEvery ?? 16}' ||
       _adaptiveOutputTokens.text !=
           '${_source?.config?.adaptive?.defaultOutputTokens ?? 1024}' ||
+      _adaptivePerformanceMargin.text !=
+          '${_source?.config?.adaptive?.performanceMargin ?? 0}' ||
       _affinityHeaders.text !=
           (_source?.config?.affinity?.headers.join(', ') ?? '') ||
       _affinityBodyPaths.text !=
@@ -542,6 +550,7 @@ class _PolicyFormState extends State<PolicyForm> {
         _adaptiveExploreEvery.text = '${adaptive.exploreEvery}';
         _adaptiveOutputTokens.text = '${adaptive.defaultOutputTokens}';
         _adaptiveHalfLife.text = '${adaptive.halfLifeSeconds}';
+        _adaptivePerformanceMargin.text = '${adaptive.performanceMargin}';
       }
       if (template.affinity != null) {
         final affinity = template.affinity!;
@@ -605,6 +614,14 @@ class _PolicyFormState extends State<PolicyForm> {
     final number = int.tryParse((value ?? '').trim());
     if (number == null || number < 1 || number > 86400) {
       return '半衰期须为 1–86400 秒的整数';
+    }
+    return null;
+  }
+
+  String? _validatePerformanceMargin(String? value) {
+    final number = int.tryParse((value ?? '').trim());
+    if (number == null || number < 0 || number > 50) {
+      return '近优打散幅度须为 0–50 的整数';
     }
     return null;
   }
@@ -764,6 +781,8 @@ class _PolicyFormState extends State<PolicyForm> {
                     int.tryParse(_adaptiveOutputTokens.text.trim()) ?? 1024,
                 halfLifeSeconds:
                     int.tryParse(_adaptiveHalfLife.text.trim()) ?? 300,
+                performanceMargin:
+                    int.tryParse(_adaptivePerformanceMargin.text.trim()) ?? 0,
               )
             : null,
         affinity: _usesAffinity
@@ -1619,6 +1638,22 @@ class _PolicyFormState extends State<PolicyForm> {
             ),
           ),
         ),
+        const SizedBox(height: 16),
+        FormRow2(
+          LabeledField(
+            label: '近优候选打散幅度（%）',
+            hint: '0–50，默认 0 只选当前最优；大于 0 时在性能差距不超过该百分比的候选间按游标轮询',
+            child: TextFormField(
+              key: const Key('policy-adaptive-performance-margin-field'),
+              controller: _adaptivePerformanceMargin,
+              enabled: !_busy,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+              validator: _validatePerformanceMargin,
+            ),
+          ),
+          const SizedBox.shrink(),
+        ),
       ],
     ),
   );
@@ -2158,6 +2193,8 @@ class _PolicyFormState extends State<PolicyForm> {
     _adaptiveExploreEvery.text = '${config?.adaptive?.exploreEvery ?? 16}';
     _adaptiveOutputTokens.text =
         '${config?.adaptive?.defaultOutputTokens ?? 1024}';
+    _adaptivePerformanceMargin.text =
+        '${config?.adaptive?.performanceMargin ?? 0}';
     _affinityHeaders.text = config?.affinity?.headers.join(', ') ?? '';
     _affinityBodyPaths.text = config?.affinity?.bodyPaths.join(', ') ?? '';
     _affinityMinPrefixChars.text =
