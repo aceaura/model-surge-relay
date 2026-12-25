@@ -443,7 +443,7 @@ class DownstreamsPageState extends State<DownstreamsPage> {
             CircleAvatar(
               radius: 20,
               backgroundColor: t.primarySoft,
-              child: Icon(Icons.public_outlined, size: 20, color: t.primaryInk),
+              child: Icon(Icons.arrow_downward, size: 20, color: t.primaryInk),
             ),
             const SizedBox(width: 13),
             Expanded(

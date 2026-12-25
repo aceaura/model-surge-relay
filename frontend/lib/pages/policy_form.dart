@@ -2493,7 +2493,7 @@ class _PolicyFormState extends State<PolicyForm> {
 
   Widget _upstreamsSection() => CollapsibleSection(
     key: const Key('policy-upstreams-section'),
-    icon: Icons.dns_outlined,
+    icon: Icons.arrow_circle_up_outlined,
     title: '上游模型',
     subtitle: '${_bindings.length} 个已选成员 · 只管理上游目录与数量',
     initiallyExpanded: true,

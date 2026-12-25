@@ -185,9 +185,9 @@ class _AdminShellState extends State<AdminShell> {
         ? Colors.white
         : context.tokens.bg;
     final items = [
-      _NavItem('upstreams', Icons.dns_outlined, '上游'),
+      _NavItem('upstreams', Icons.arrow_circle_up_outlined, '上游'),
       _NavItem('policies', Icons.alt_route, '分组'),
-      _NavItem('downstreams', Icons.public_outlined, '下游'),
+      _NavItem('downstreams', Icons.arrow_circle_down_outlined, '下游'),
       _NavItem('chat', Icons.chat_bubble_outline, '对话'),
       _NavItem('usage', Icons.insights_outlined, '用量'),
       _NavItem('logs', Icons.receipt_long_outlined, '日志'),

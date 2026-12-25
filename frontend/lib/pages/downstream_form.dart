@@ -253,7 +253,7 @@ class _DownstreamFormState extends State<DownstreamForm> {
 
   Widget _basicSection() => CollapsibleSection(
     key: const Key('downstream-basic-section'),
-    icon: Icons.public_outlined,
+    icon: Icons.arrow_circle_down_outlined,
     title: '基本信息',
     subtitle: _name.text.trim().isEmpty ? '公开模型名与备注' : _name.text.trim(),
     initiallyExpanded: true,
