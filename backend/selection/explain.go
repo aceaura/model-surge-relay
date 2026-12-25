@@ -97,7 +97,7 @@ func explainResult(order string, base []Candidate, request RequestFacts, options
 	case OrderAdaptive:
 		explainAdaptive(request, options.Adaptive, offset, base, result)
 	case OrderSessionAffinity:
-		explainAffinity(request, result)
+		explainAffinity(request, options, result)
 	case OrderRuleBased:
 		explainRule(options.Rule, request, offset, result)
 	}
@@ -207,7 +207,7 @@ func finite(value float64) bool {
 	return !math.IsNaN(value) && !math.IsInf(value, 0)
 }
 
-func explainAffinity(request RequestFacts, result *Result) {
+func explainAffinity(request RequestFacts, options Options, result *Result) {
 	if !result.SessionKeyFound {
 		orderText := ""
 		if result.Fallback != nil && result.Fallback.Order != nil {
@@ -237,6 +237,9 @@ func explainAffinity(request RequestFacts, result *Result) {
 		note := fmt.Sprintf("rendezvous hash rank %d", rank+1)
 		if request.SessionKey != "" {
 			note = fmt.Sprintf("rendezvous bucket %d; rank %d", binary.BigEndian.Uint64(digest[:8]), rank+1)
+		}
+		if options.PinnedUpstreamID != "" && candidate.UpstreamID == options.PinnedUpstreamID {
+			note = "session pin hit; pinned upstream first; " + note
 		}
 		result.Scores[candidate.UpstreamID] = Explanation{
 			AffinityHit: explanationBool(true), Note: note,

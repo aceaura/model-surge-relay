@@ -18,7 +18,7 @@ PostgreSQL 16（唯一权威存储） + Redis 7（路由缓存与跨实例 RPM �
 - Policy ↔ Upstream 绑定独立保存 `enabled`、`weight` 和 `position`，为 N:N；创建/导入成员省略 `enabled` 时默认 `true`；Downstream → Policy 为 N:1。解除策略成员绑定不会删除 Upstream。启用中的 Downstream 不允许绑定已停用策略（409 `conflict`）；仍被启用 Downstream 引用的策略拒绝停用或删除（409 `conflict`，`error.details.downstreams` 返回引用清单）。
 - **Runtime**：按 Upstream 记录冷却、连续失败、成功率 EWMA（`success_ewma`）、半开探针租约（`probe_until`）、TTFT/吞吐 EWMA、请求次数、输入/输出/缓存 tokens；共享上游在所有策略与实例间共享同一份 PG 健康与用量，轮询游标持久化到 PostgreSQL。
 
-PostgreSQL 保存全部实体、策略配置、绑定、运行态、轮询游标与策略版本历史；Redis 用于路由快照缓存（`msr:v7:routes`）与跨实例下游 RPM 固定窗口计数，Redis 未配置或故障时自动回退 PostgreSQL 与进程内本地限速窗口。不使用 SQLite 作为运行降级。
+PostgreSQL 保存全部实体、策略配置、绑定、运行态、轮询游标与策略版本历史；Redis 用于路由快照缓存（`msr:v7:routes`）、跨实例下游 RPM 固定窗口计数与会话亲和 pin（`msr:v7:affinity-pin:`，值仅为 `upstream_id`、键为双层哈希，无 prompt 或会话键明文），Redis 未配置或故障时自动回退 PostgreSQL、进程内本地限速窗口与本地有界 LRU pin。不使用 SQLite 作为运行降级。
 
 **PG 短时故障数据面降级**：PG 不可达（含 `docker pause` 丢包保连的网络黑洞）时数据面不返回 500，而是回退进程内最近一次路由快照、本地互斥游标分配、本地 pin 与本地健康/冷却 overlay（游标/pin/路由回源单次查询有界超时 1.2s，运行态读写与锁清理均有独立超时上限，连接 `ConnectTimeout` ≤2s）。任一 PG 操作超时或连接失败会触发实例共享的 **2s PG 熔断窗口**（不随并发失败顺延），熔断期内直接走本地状态；任一 PG 探测或读写成功（含 `Ping`）立即闭合熔断回到 PG 权威状态（轮询游标、pin、路由均以 PG 为准，本地游标不回写覆盖 PG），并补写积压请求日志。期间 `GET /livez` 保持 200，`GET /healthz` 返回 503 `database:false`。请求日志通过有界异步队列批量写 PG，队列满或写入失败计入 `log_writer.dropped` / `failed_batches`，不影响转发。系统设置在 PG 以 `clock_timestamp()` 时间戳单调同步，各实例默认每 3 秒自动拉取其他实例的修改，无需重启。
 
@@ -72,7 +72,7 @@ curl http://127.0.0.1:12347/v1/chat/completions \
 - `adaptive` 综合 TTFT/吞吐 EWMA 与成功率 EWMA（按 `half_life_seconds` 默认 300s 做时间半衰期衰减）打分，冷启动采用限比例探索而非全员冷优先轮转，持续失败的冷上游不会反复抢占首选。
 - `quota_aware` 使用本网关 PG 分钟/UTC 日窗口并合并进程内预留 token 估算，超额硬排除。
 - `cost_first` 使用上游 `routing.pricing` 声明的整数 micros 估算成本：缓存读价 `cache_read_micros_per_million` 为 0 时回退普通输入价；未指定 `cost.currency` 时只与最高频参考币种比较（不跨币种混比），溢出候选排尾而不让整个选择报 503。成本、配额均为本网关观测/声明值，不冒充厂商账单或余额。
-- `session_affinity` 使用一致性哈希，未找到会话键时进入 `affinity.fallback` 后备排序（客户端不传会话头/字段时会走后备）。
+- `session_affinity` 使用 rendezvous 一致性哈希；会话键按「显式 `affinity.headers` → 显式 `affinity.body_paths` → 内置默认会话头/字段 → 可选 `auto_prefix_hash` 稳定前缀哈希（默认关闭，默认 `min_prefix_chars=4000`、`max_prefix_chars=32768` rune）」优先级解析，未找到会话键时进入 `affinity.fallback` 后备排序。开启 `pin_enabled`（三态，默认跟随 `auto_prefix_hash`）后，完整 2xx 成功会把 `upstream_id` 写入 Redis pin（`idle_ttl_seconds` 默认 3600 秒滑动过期、只在成功时续期，`scope_by_downstream` 默认 true 按策略+下游隔离；Redis 故障降级本地 10 万条 LRU）；下次请求把健康被 pin 上游提至候选首位（其余 rendezvous 相对顺序不变），被 pin 上游冷却/不可用/非成员时自动顺延照常切换（绝不 `SkipRetryOnFailure`、普通失败不覆盖 pin，4xx/5xx/取消/断流均不写 pin），pin 绑定上游即固定其 `native_model`。`affinity` 同样可用于 `rule_based` 的后备链；dry-run 返回 `affinity_key_source`/`affinity_pin_enabled`/`affinity_pin_hit`/`affinity_key_hash` 等只读诊断字段，前端策略表单与 dry-run 面板提供对应配置和中文来源/pin 状态摘要。真实 Windows UI 隔离冒烟纳入本轮收尾统一执行。
 - `rule_based` 支持首条命中规则过滤成员元数据，`timezone`（默认 `Local`）下 `hour`/`weekday`/`time` 时段条件、`percent`（0 或 100 为全量，1–99 为确定性灰度桶）灰度分流、`continue_on_empty`（命中但滤空时继续下一条规则；仍未有非空候选则走 `fallback_order`）。未命中按 `unmatched`（`reject`/`all`）处理。规则与亲和配置的敏感 header、JSON Pointer、数值比较值类型、RE2 正则、时区、权重与回退白名单均由**后端在保存时强制校验**，非法返回 400 `invalid_request`。
 
 内联后备在同一候选集上选前排序，最深 2 跳（`rule_based → session_affinity → 9 种基础序`），不跨 Policy。`explain` 与 dry-run 只读计算，不改变候选顺序或覆盖后备原因；`fallback.reason` 用 `" -> "` 连接规范原因码（`rule_unmatched`、`rule_empty_candidates`、`session_key_not_found`），`effective_order` 返回实际完成排序的内层 mode。
@@ -89,7 +89,7 @@ Relay 改写上游地址、认证头和真实 `model`，再按 defaults（递归
 - **下游主动限速**：Downstream `rpm`（0–1,000,000，跨实例共享 Redis 分钟桶；Redis 故障降级单实例本地窗口；**拒绝不占额**，超限拒绝本身不再推高 Redis 或本地窗口计数）与 `max_concurrency`（0–100,000，单实例在途门控，并发满拒绝同样不消耗 RPM）任一超限即返回 429 `rate_limit_exceeded` 及 `Retry-After`、`X-RateLimit-Limit`（仅 RPM>0 时）、`X-RateLimit-Remaining: 0` 响应头；限速发生在游标预留与候选选择之前，不推游标、不选上游、不请求上游，日志 `status_class="rejected"`、`attempts=0`。
 - **重试与 TTFB 统计口径**：`request_logs.attempts` 与 `request_attempts` 只包含真实发起的上游尝试（`attempts=0` 时 `attempts` 列表为 `[]`）。只有后面真正发起了下一次 attempt，前一行 `retried` 才为 `true`（到达 `max_attempts` 而未重试的末次失败 `retried=false` 且 `retry_reason="max_attempts"`，无剩余候选为 `"no_candidates"`）。顶层 `ttfb_ms`、`upstream_id`、`upstream_name` 取最终产生对外结果的尝试（如先 50ms 502 再 1.2s 200，顶层 TTFB 记约 1200ms 而非 50ms），未拿到首字节的尝试 `ttfb_ms` 为 `null`。
 - **Dry-run**：支持已保存下游 `POST /admin/downstreams/{id}/dry-run`、未保存草稿 `POST /admin/policies/dry-run` 与改前/改后对比 `POST /admin/policies/dry-run-compare`。返回候选 `rank`、可空 `score`、非空中文 `reason` 与 `explanation`、完整排除列表（含中文 `reason_label`）、`effective_sequence`、`fallback` 与实际 `effective_order`；绝不写 PG（不推游标、不改 pin/在途/探针租约），绝不访问任何上游 URL。
-- **缓存键与一致性**：Redis 路由快照包含上游 API Key，因此 Redis 与 PG 同属秘密存储边界，不得向公网开放或记录缓存 value。当前路由缓存键为 `msr:v7:routes`（含 Downstream `rpm`/`max_concurrency`）；任何策略、成员、下游或 Upstream 配置在 PG 提交后统一失效该键并立即生效后续读取，不依赖缓存 TTL。旧 `msr:v2`–`msr:v6` 路由快照一律不再读取。
+- **缓存键与一致性**：Redis 路由快照包含上游 API Key，因此 Redis 与 PG 同属秘密存储边界，不得向公网开放或记录缓存 value。当前路由缓存键为 `msr:v7:routes`（含 Downstream `rpm`/`max_concurrency`）；任何策略、成员、下游或 Upstream 配置在 PG 提交后统一失效该键并立即生效后续读取，不依赖缓存 TTL。旧 `msr:v2`–`msr:v6` 路由快照一律不再读取。会话亲和 pin 键前缀为 `msr:v7:affinity-pin:`（键为含 `policyID` 与可选 `downstreamID` 的双层 SHA-256 hex，值为 `upstream_id`，不含 prompt 或会话键明文），不走路由快照失效，按 `idle_ttl_seconds` 滑动 TTL 自然过期。
 
 API Key 在创建、编辑和拷贝上游时均为必填项，必须手动输入且不能为空白；已有密钥不回显，编辑时需要重新输入。读取配置与策略导出均永不返回 API Key 明文。列表启停使用独立接口，不需要提交密钥。
 

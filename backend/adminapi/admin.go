@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 
+	"github.com/aceaura/model-surge-relay/backend/affinitypin"
 	"github.com/aceaura/model-surge-relay/backend/chat"
 	"github.com/aceaura/model-surge-relay/backend/config"
 	"github.com/aceaura/model-surge-relay/backend/reqlog"
@@ -35,6 +37,20 @@ type Server struct {
 	LogWriter   WriterStatsProvider
 	ServiceLogs *svclog.Ring
 	Chat        *chat.Service
+
+	AffinityPins         *affinitypin.Store
+	affinityPinsOnce     sync.Once
+	affinityPinsFallback *affinitypin.Store
+}
+
+func (s *Server) affinityPinStore() *affinitypin.Store {
+	if s.AffinityPins != nil {
+		return s.AffinityPins
+	}
+	s.affinityPinsOnce.Do(func() {
+		s.affinityPinsFallback = affinitypin.New(nil)
+	})
+	return s.affinityPinsFallback
 }
 
 func (s *Server) Handler() http.Handler {

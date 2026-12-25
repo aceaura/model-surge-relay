@@ -18,15 +18,6 @@ const (
 	maxSessionKeyLen = 512
 )
 
-var defaultAffinityHeaders = []string{
-	"x-session-id", "x-conversation-id", "x-thread-id", "x-user-id",
-}
-
-var defaultAffinityBodyPaths = []string{
-	"/session_id", "/conversation_id", "/thread_id", "/user",
-	"/metadata/session_id", "/metadata/conversation_id", "/metadata/thread_id", "/metadata/user_id",
-}
-
 // BuildRequestFacts decodes the request once for every strategy. Text is only
 // deterministic protocol content, never an AI evaluation of request quality.
 func BuildRequestFacts(raw []byte, protocol domain.Protocol, stream bool, headers http.Header, affinity *selection.AffinityConfig) selection.RequestFacts {
@@ -60,34 +51,12 @@ func BuildRequestFactsChecked(raw []byte, proto domain.Protocol, stream bool, he
 		}
 		facts.Text = text.String()
 	}
-	facts.SessionKey = affinitySessionKey(facts, affinity)
+	facts = selection.ResolveAffinitySessionKey(facts, affinity)
 	return facts, nil
 }
 
 func affinitySessionKey(facts selection.RequestFacts, affinity *selection.AffinityConfig) string {
-	headers := defaultAffinityHeaders
-	paths := defaultAffinityBodyPaths
-	if affinity != nil {
-		if len(affinity.Headers) > 0 {
-			headers = affinity.Headers
-		}
-		if len(affinity.BodyPaths) > 0 {
-			paths = affinity.BodyPaths
-		}
-	}
-	for _, name := range headers {
-		if value := cleanSessionValue(facts.Headers[strings.ToLower(strings.TrimSpace(name))]); value != "" {
-			return value
-		}
-	}
-	for _, path := range paths {
-		if value, ok := jsonPointer(facts.Body, strings.TrimSpace(path)); ok {
-			if value := cleanSessionValue(value); value != "" {
-				return value
-			}
-		}
-	}
-	return ""
+	return selection.ResolveAffinitySessionKey(facts, affinity).SessionKey
 }
 
 func cleanSessionValue(value any) string {
@@ -109,32 +78,6 @@ func cleanSessionValue(value any) string {
 		return ""
 	}
 	return text
-}
-
-func jsonPointer(body any, pointer string) (any, bool) {
-	if pointer == "" {
-		return body, true
-	}
-	if !strings.HasPrefix(pointer, "/") {
-		return nil, false
-	}
-	current := body
-	for _, segment := range strings.Split(strings.TrimPrefix(pointer, "/"), "/") {
-		segment = strings.ReplaceAll(strings.ReplaceAll(segment, "~1", "/"), "~0", "~")
-		switch value := current.(type) {
-		case map[string]any:
-			current = value[segment]
-		case []any:
-			index, err := strconv.Atoi(segment)
-			if err != nil || index < 0 || index >= len(value) {
-				return nil, false
-			}
-			current = value[index]
-		default:
-			return nil, false
-		}
-	}
-	return current, true
 }
 
 func requestOutputTokens(body any, protocol domain.Protocol) int64 {

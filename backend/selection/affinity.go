@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"sort"
 	"strconv"
 )
@@ -23,13 +22,8 @@ func selectSessionAffinity(candidates []Candidate, request RequestFacts, config 
 
 	sessionKey := request.SessionKey
 	if sessionKey == "" {
-		var found bool
-		var err error
-		sessionKey, found, err = affinityKeyFromRequest(request, normalized)
-		if err != nil {
-			return affinityEmptyResult(), err
-		}
-		if !found {
+		sessionKey = ResolveAffinitySessionKey(request, &normalized).SessionKey
+		if sessionKey == "" {
 			fallbackOrder := normalized.Fallback
 			result, err := Select(normalized.Fallback, candidates, request, options, randomSeed, sequence)
 			if result.Candidates == nil {
@@ -64,37 +58,23 @@ func selectSessionAffinity(candidates []Candidate, request RequestFacts, config 
 	for i := range hashed {
 		ordered[i] = hashed[i].candidate
 	}
+	if pinned := options.PinnedUpstreamID; pinned != "" {
+		for i, candidate := range ordered {
+			if candidate.UpstreamID == pinned {
+				if i > 0 {
+					copy(ordered[1:i+1], ordered[0:i])
+					ordered[0] = candidate
+				}
+				break
+			}
+		}
+	}
 	return Result{
 		Candidates:      ordered,
 		Excluded:        make([]Exclusion, 0),
 		SessionKeyFound: true,
 		Fallback:        &FallbackInfo{Used: false},
 	}, nil
-}
-
-// affinityKeyFromRequest tries configured headers first and then body JSON
-// Pointers. The first non-empty scalar value becomes the session key.
-func affinityKeyFromRequest(request RequestFacts, config AffinityConfig) (string, bool, error) {
-	for _, name := range config.Headers {
-		value, ok := ruleHeaderValue(request.Headers, name)
-		if ok && value != "" {
-			return value, true, nil
-		}
-	}
-	for _, pointer := range config.BodyPaths {
-		value, ok, err := jsonPointerValue(request.Body, pointer)
-		if err != nil {
-			return "", false, fmt.Errorf("affinity body path %q: %w", pointer, err)
-		}
-		if !ok {
-			continue
-		}
-		key, ok := affinityScalarKey(value)
-		if ok && key != "" {
-			return key, true, nil
-		}
-	}
-	return "", false, nil
 }
 
 func affinityScalarKey(value any) (string, bool) {

@@ -279,24 +279,55 @@ class AffinityConfig {
     this.headers = const [],
     this.bodyPaths = const [],
     this.fallback = 'failover',
+    this.autoPrefixHash = false,
+    this.minPrefixChars = 4000,
+    this.maxPrefixChars = 32768,
+    this.scopeByDownstream = true,
+    this.idleTtlSeconds = 3600,
+    this.pinEnabled,
   });
 
   final List<String> headers;
   final List<String> bodyPaths;
   final String fallback;
+  final bool autoPrefixHash;
+  final int minPrefixChars;
+  final int maxPrefixChars;
+  final bool scopeByDownstream;
+  final int idleTtlSeconds;
+  final bool? pinEnabled;
 
-  factory AffinityConfig.fromJson(Map<String, dynamic> json) => AffinityConfig(
-    headers: _strings(json['headers']),
-    bodyPaths: _strings(json['body_paths']),
-    fallback: _str(json['fallback']).isEmpty
-        ? 'failover'
-        : _str(json['fallback']),
-  );
+  factory AffinityConfig.fromJson(Map<String, dynamic> json) {
+    final minChars = _int(json['min_prefix_chars']);
+    final maxChars = _int(json['max_prefix_chars']);
+    final idleTtl = _int(json['idle_ttl_seconds']);
+    return AffinityConfig(
+      headers: _strings(json['headers']),
+      bodyPaths: _strings(json['body_paths']),
+      fallback: _str(json['fallback']).isEmpty
+          ? 'failover'
+          : _str(json['fallback']),
+      autoPrefixHash: json['auto_prefix_hash'] == true,
+      minPrefixChars: minChars == 0 ? 4000 : minChars,
+      maxPrefixChars: maxChars == 0 ? 32768 : maxChars,
+      scopeByDownstream: json['scope_by_downstream'] != false,
+      idleTtlSeconds: idleTtl == 0 ? 3600 : idleTtl,
+      pinEnabled: json['pin_enabled'] is bool
+          ? json['pin_enabled'] as bool
+          : null,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'headers': headers,
     'body_paths': bodyPaths,
     'fallback': fallback,
+    if (autoPrefixHash) 'auto_prefix_hash': true,
+    if (minPrefixChars != 4000) 'min_prefix_chars': minPrefixChars,
+    if (maxPrefixChars != 32768) 'max_prefix_chars': maxPrefixChars,
+    if (!scopeByDownstream) 'scope_by_downstream': false,
+    if (idleTtlSeconds != 3600) 'idle_ttl_seconds': idleTtlSeconds,
+    if (pinEnabled != null) 'pin_enabled': pinEnabled,
   };
 }
 
@@ -1799,6 +1830,10 @@ class Selection {
     this.fallback = const FallbackTrace(),
     this.selectionError,
     this.retryPolicy,
+    this.affinityKeySource,
+    this.affinityPinEnabled = false,
+    this.affinityPinHit = false,
+    this.affinityKeyHash = '',
   });
 
   final String policyId;
@@ -1822,6 +1857,10 @@ class Selection {
   final FallbackTrace fallback;
   final String? selectionError;
   final RetryPolicyConfig? retryPolicy;
+  final String? affinityKeySource;
+  final bool affinityPinEnabled;
+  final bool affinityPinHit;
+  final String affinityKeyHash;
 
   List<PlanPreview> get planPreviews => planPreview;
 
@@ -1857,6 +1896,12 @@ class Selection {
     retryPolicy: json['retry_policy'] is Map
         ? RetryPolicyConfig.fromJson(_object(json['retry_policy']))
         : null,
+    affinityKeySource: json['affinity_key_source'] is String
+        ? json['affinity_key_source'] as String
+        : null,
+    affinityPinEnabled: json['affinity_pin_enabled'] == true,
+    affinityPinHit: json['affinity_pin_hit'] == true,
+    affinityKeyHash: _str(json['affinity_key_hash']),
   );
 }
 

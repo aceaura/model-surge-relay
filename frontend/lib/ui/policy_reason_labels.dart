@@ -86,6 +86,23 @@ String retryDecisionLabelZh(String? decision) => switch (decision?.trim()) {
   final other => other,
 };
 
+String affinityKeySourceLabelZh(String? source) => switch (source?.trim()) {
+  'explicit' => '显式会话键',
+  'default' => '默认会话字段',
+  'prefix_hash' => 'Prompt 前缀哈希',
+  null || '' || 'none' => '无会话键',
+  final other => other,
+};
+
+String affinityPinStatusLabelZh({
+  required bool pinEnabled,
+  required bool pinHit,
+}) => !pinEnabled
+    ? '未开启 pin'
+    : pinHit
+    ? '固定命中 pin'
+    : '开启 pin，未命中（按哈希分配）';
+
 String terminalReasonLabelZh(String reason) => switch (reason.trim()) {
   'completed' => '正常完成',
   'no_candidates' => '无可用候选',

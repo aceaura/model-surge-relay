@@ -93,8 +93,7 @@ class _PolicyFormState extends State<PolicyForm> {
   late bool _retryPolicyEnabled = _source?.config?.retryPolicy != null;
   late bool _respectRetryAfter =
       _source?.config?.retryPolicy?.respectRetryAfter ?? true;
-  late bool _exponentialBackoff =
-      _source?.config?.retryPolicy?.backoff != null;
+  late bool _exponentialBackoff = _source?.config?.retryPolicy?.backoff != null;
   late final TextEditingController _maxRetryWait = TextEditingController(
     text: '${_source?.config?.retryPolicy?.maxWaitMs ?? 5000}',
   );
@@ -142,6 +141,26 @@ class _PolicyFormState extends State<PolicyForm> {
   );
   late String _affinityFallback =
       _source?.config?.affinity?.fallback ?? 'failover';
+  late final TextEditingController _affinityMinPrefixChars =
+      TextEditingController(
+        text: '${_source?.config?.affinity?.minPrefixChars ?? 4000}',
+      );
+  late final TextEditingController _affinityMaxPrefixChars =
+      TextEditingController(
+        text: '${_source?.config?.affinity?.maxPrefixChars ?? 32768}',
+      );
+  late final TextEditingController _affinityIdleTtlSeconds =
+      TextEditingController(
+        text: '${_source?.config?.affinity?.idleTtlSeconds ?? 3600}',
+      );
+  late bool _affinityAutoPrefixHash =
+      _source?.config?.affinity?.autoPrefixHash ?? false;
+  late bool _affinityScopeByDownstream =
+      _source?.config?.affinity?.scopeByDownstream ?? true;
+  late String _affinityPinMode = _pinModeFromValue(
+    _source?.config?.affinity?.pinEnabled,
+  );
+  String? _affinityExtraError;
   late final TextEditingController _costCurrency = TextEditingController(
     text: _source?.config?.cost?.currency ?? '',
   );
@@ -218,6 +237,15 @@ class _PolicyFormState extends State<PolicyForm> {
       _mode == 'session_affinity' ||
       (_mode == 'rule_based' && _fallbackMode == 'session_affinity');
 
+  static String _pinModeFromValue(bool? value) =>
+      value == null ? 'auto' : (value ? 'enabled' : 'disabled');
+
+  static bool? _pinValueFromMode(String mode) => switch (mode) {
+    'enabled' => true,
+    'disabled' => false,
+    _ => null,
+  };
+
   bool get _usesCost =>
       _mode == 'cost_first' ||
       _fallbackMode == 'cost_first' ||
@@ -264,6 +292,9 @@ class _PolicyFormState extends State<PolicyForm> {
       _adaptiveOutputTokens,
       _affinityHeaders,
       _affinityBodyPaths,
+      _affinityMinPrefixChars,
+      _affinityMaxPrefixChars,
+      _affinityIdleTtlSeconds,
       _costCurrency,
       _costOutputTokens,
       _costCacheReadTokens,
@@ -296,6 +327,9 @@ class _PolicyFormState extends State<PolicyForm> {
       _adaptiveOutputTokens,
       _affinityHeaders,
       _affinityBodyPaths,
+      _affinityMinPrefixChars,
+      _affinityMaxPrefixChars,
+      _affinityIdleTtlSeconds,
       _costCurrency,
       _costOutputTokens,
       _costCacheReadTokens,
@@ -385,8 +419,7 @@ class _PolicyFormState extends State<PolicyForm> {
           ? RetryBackoffConfig(
               initialMs: int.tryParse(_backoffInitialMs.text.trim()) ?? -1,
               maxMs: int.tryParse(_backoffMaxMs.text.trim()) ?? 0,
-              multiplier:
-                  double.tryParse(_backoffMultiplier.text.trim()) ?? 0,
+              multiplier: double.tryParse(_backoffMultiplier.text.trim()) ?? 0,
               jitterRatio:
                   double.tryParse(_backoffJitterRatio.text.trim()) ?? -1,
             )
@@ -416,6 +449,18 @@ class _PolicyFormState extends State<PolicyForm> {
           (_source?.config?.affinity?.bodyPaths.join(', ') ?? '') ||
       _affinityFallback !=
           (_source?.config?.affinity?.fallback ?? 'failover') ||
+      _affinityMinPrefixChars.text !=
+          '${_source?.config?.affinity?.minPrefixChars ?? 4000}' ||
+      _affinityMaxPrefixChars.text !=
+          '${_source?.config?.affinity?.maxPrefixChars ?? 32768}' ||
+      _affinityIdleTtlSeconds.text !=
+          '${_source?.config?.affinity?.idleTtlSeconds ?? 3600}' ||
+      _affinityAutoPrefixHash !=
+          (_source?.config?.affinity?.autoPrefixHash ?? false) ||
+      _affinityScopeByDownstream !=
+          (_source?.config?.affinity?.scopeByDownstream ?? true) ||
+      _affinityPinMode !=
+          _pinModeFromValue(_source?.config?.affinity?.pinEnabled) ||
       _costCurrency.text.trim() != (_source?.config?.cost?.currency ?? '') ||
       _costOutputTokens.text !=
           '${_costOutputEstimate(_source?.config?.cost?.defaultOutputTokens)}' ||
@@ -503,6 +548,13 @@ class _PolicyFormState extends State<PolicyForm> {
         _affinityHeaders.text = affinity.headers.join(', ');
         _affinityBodyPaths.text = affinity.bodyPaths.join(', ');
         _affinityFallback = affinity.fallback;
+        _affinityMinPrefixChars.text = '${affinity.minPrefixChars}';
+        _affinityMaxPrefixChars.text = '${affinity.maxPrefixChars}';
+        _affinityIdleTtlSeconds.text = '${affinity.idleTtlSeconds}';
+        _affinityAutoPrefixHash = affinity.autoPrefixHash;
+        _affinityScopeByDownstream = affinity.scopeByDownstream;
+        _affinityPinMode = _pinModeFromValue(affinity.pinEnabled);
+        _affinityExtraError = null;
       }
       if (template.useCostDefaults) {
         _costOutputTokens.text = '1024';
@@ -597,14 +649,38 @@ class _PolicyFormState extends State<PolicyForm> {
     if (mounted) widget.onDone(false);
   }
 
+  String? _validateAffinityExtra() {
+    final minChars = int.tryParse(_affinityMinPrefixChars.text.trim());
+    if (minChars == null || minChars < 64 || minChars > 262144) {
+      return '前缀最小字符数须为 64–262144 的整数（默认 4000）';
+    }
+    final maxChars = int.tryParse(_affinityMaxPrefixChars.text.trim());
+    if (maxChars == null || maxChars < 64 || maxChars > 1048576) {
+      return '前缀最大字符数须为 64–1048576 的整数（默认 32768）';
+    }
+    if (minChars > maxChars) {
+      return '前缀最小字符数不能大于最大字符数';
+    }
+    final idleTtl = int.tryParse(_affinityIdleTtlSeconds.text.trim());
+    if (idleTtl == null || idleTtl < 60 || idleTtl > 86400) {
+      return 'Pin 空闲过期秒数须为 60–86400 的整数（默认 3600）';
+    }
+    return null;
+  }
+
   Future<void> _submit() async {
     if (_busy) return;
     final retryPolicyError = _retryPolicyEnabled
         ? _validateRetryPolicyDraft()
         : null;
-    setState(() => _retryPolicyError = retryPolicyError);
+    final affinityExtraError = _usesAffinity ? _validateAffinityExtra() : null;
+    setState(() {
+      _retryPolicyError = retryPolicyError;
+      _affinityExtraError = affinityExtraError;
+    });
     if (!(_formKey.currentState?.validate() ?? false) ||
-        retryPolicyError != null) {
+        retryPolicyError != null ||
+        affinityExtraError != null) {
       return;
     }
     final upstreamsError = _enabled && _bindings.isEmpty
@@ -695,6 +771,15 @@ class _PolicyFormState extends State<PolicyForm> {
                 headers: _csvValues(_affinityHeaders),
                 bodyPaths: _csvValues(_affinityBodyPaths),
                 fallback: _affinityFallback,
+                autoPrefixHash: _affinityAutoPrefixHash,
+                minPrefixChars:
+                    int.tryParse(_affinityMinPrefixChars.text.trim()) ?? 4000,
+                maxPrefixChars:
+                    int.tryParse(_affinityMaxPrefixChars.text.trim()) ?? 32768,
+                scopeByDownstream: _affinityScopeByDownstream,
+                idleTtlSeconds:
+                    int.tryParse(_affinityIdleTtlSeconds.text.trim()) ?? 3600,
+                pinEnabled: _pinValueFromMode(_affinityPinMode),
               )
             : null,
         cost: _usesCost
@@ -1354,8 +1439,7 @@ class _PolicyFormState extends State<PolicyForm> {
                   value: _exponentialBackoff,
                   onChanged: _busy
                       ? null
-                      : (value) =>
-                            _mutate(() => _exponentialBackoff = value),
+                      : (value) => _mutate(() => _exponentialBackoff = value),
                 ),
                 if (_exponentialBackoff) ...[
                   const SizedBox(height: 8),
@@ -1572,9 +1656,10 @@ class _PolicyFormState extends State<PolicyForm> {
   Widget _affinityConfiguration() => FormSection(
     title: _mode == 'session_affinity' ? '会话键与后备调度' : '后备会话键与调度',
     desc:
-        '按顺序从 Header、Body JSON Pointer 提取会话键；找不到时使用后备模式。'
-        '客户端未传匹配的会话请求头或 Body 字段时不生成会话键，直接走后备排序（不按 IP 或首消息哈希）；鉴权/敏感请求头不可作为会话键。',
+        '按顺序从显式 Header、显式 Body 路径提取会话键，其次尝试内置默认会话字段；仍无会话键时，开启前缀哈希则按稳定 Prompt 前缀派生，否则使用后备模式。'
+        '鉴权/敏感请求头不可作为会话键；前缀哈希与 pin 绝不存储 prompt 原文。',
     child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         FormRow2(
           LabeledField(
@@ -1633,6 +1718,103 @@ class _PolicyFormState extends State<PolicyForm> {
             },
           ),
         ),
+        const SizedBox(height: 8),
+        SwitchListTile(
+          key: const Key('policy-affinity-auto-prefix-hash'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('启用 Prompt 前缀哈希会话（auto_prefix_hash）'),
+          subtitle: const Text(
+            '无显式/默认会话键时，提取 system/instructions、tools 与前 16 条非末尾消息的稳定文本做加盐 SHA-256 派生会话键，提升厂商前缀缓存命中。',
+          ),
+          value: _affinityAutoPrefixHash,
+          onChanged: _busy
+              ? null
+              : (value) => _mutate(() {
+                  _affinityAutoPrefixHash = value;
+                  _affinityExtraError = null;
+                }),
+        ),
+        SwitchListTile(
+          key: const Key('policy-affinity-scope-downstream'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('按下游隔离 Pin（scope_by_downstream）'),
+          subtitle: const Text('默认开启；关闭后同一策略下不同下游共享同一 Pin 记录。'),
+          value: _affinityScopeByDownstream,
+          onChanged: _busy
+              ? null
+              : (value) => _mutate(() {
+                  _affinityScopeByDownstream = value;
+                  _affinityExtraError = null;
+                }),
+        ),
+        const SizedBox(height: 8),
+        FormRow2(
+          LabeledField(
+            label: '前缀最小字符数',
+            hint: '64–262144，默认 4000',
+            child: TextFormField(
+              key: const Key('policy-affinity-min-prefix-chars-field'),
+              controller: _affinityMinPrefixChars,
+              enabled: !_busy,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+            ),
+          ),
+          LabeledField(
+            label: '前缀最大字符数',
+            hint: '64–1048576，默认 32768',
+            child: TextFormField(
+              key: const Key('policy-affinity-max-prefix-chars-field'),
+              controller: _affinityMaxPrefixChars,
+              enabled: !_busy,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        FormRow2(
+          LabeledField(
+            label: 'Pin 空闲过期秒数',
+            hint: '60–86400，默认 3600；仅成功续期',
+            child: TextFormField(
+              key: const Key('policy-affinity-idle-ttl-field'),
+              controller: _affinityIdleTtlSeconds,
+              enabled: !_busy,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+            ),
+          ),
+          LabeledField(
+            label: '会话 Pin 模式（pin_enabled）',
+            hint: 'Pin 只提首位；冷却/能力不符自动顺延且不覆盖他人 Pin',
+            child: StyledDropdown(
+              key: const Key('policy-affinity-pin-mode'),
+              value: _affinityPinMode,
+              options: const ['auto', 'enabled', 'disabled'],
+              labelOf: (mode) => switch (mode) {
+                'enabled' => '始终开启 Pin',
+                'disabled' => '关闭 Pin（仅哈希排序）',
+                _ => '自动（随前缀哈希开关）',
+              },
+              enabled: !_busy,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+              onChanged: (value) {
+                if (value == null) return;
+                _mutate(() => _affinityPinMode = value);
+              },
+            ),
+          ),
+        ),
+        if (_affinityExtraError != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              _affinityExtraError!,
+              key: const Key('policy-affinity-extra-error'),
+              style: TextStyle(fontSize: 12, color: context.tokens.danger),
+            ),
+          ),
       ],
     ),
   );
@@ -1970,6 +2152,12 @@ class _PolicyFormState extends State<PolicyForm> {
         '${config?.adaptive?.defaultOutputTokens ?? 1024}';
     _affinityHeaders.text = config?.affinity?.headers.join(', ') ?? '';
     _affinityBodyPaths.text = config?.affinity?.bodyPaths.join(', ') ?? '';
+    _affinityMinPrefixChars.text =
+        '${config?.affinity?.minPrefixChars ?? 4000}';
+    _affinityMaxPrefixChars.text =
+        '${config?.affinity?.maxPrefixChars ?? 32768}';
+    _affinityIdleTtlSeconds.text =
+        '${config?.affinity?.idleTtlSeconds ?? 3600}';
     _costCurrency.text = config?.cost?.currency ?? '';
     _costOutputTokens.text =
         '${_costOutputEstimate(config?.cost?.defaultOutputTokens)}';
@@ -1978,7 +2166,9 @@ class _PolicyFormState extends State<PolicyForm> {
     _maxRetryWait.text = '${retryPolicy?.maxWaitMs ?? 5000}';
     for (final category in _retryPolicyCategories) {
       final limit = retryPolicy?.perConditionMaxRetries[category];
-      _conditionLimitControllers[category]!.text = limit == null ? '' : '$limit';
+      _conditionLimitControllers[category]!.text = limit == null
+          ? ''
+          : '$limit';
     }
     _backoffInitialMs.text = '${retryPolicy?.backoff?.initialMs ?? 200}';
     _backoffMaxMs.text = '${retryPolicy?.backoff?.maxMs ?? 5000}';
@@ -1990,7 +2180,11 @@ class _PolicyFormState extends State<PolicyForm> {
       _respectRetryAfter = retryPolicy?.respectRetryAfter ?? true;
       _exponentialBackoff = retryPolicy?.backoff != null;
       _retryPolicyError = null;
+      _affinityExtraError = null;
       _affinityFallback = config?.affinity?.fallback ?? 'failover';
+      _affinityAutoPrefixHash = config?.affinity?.autoPrefixHash ?? false;
+      _affinityScopeByDownstream = config?.affinity?.scopeByDownstream ?? true;
+      _affinityPinMode = _pinModeFromValue(config?.affinity?.pinEnabled);
       _retryOn
         ..clear()
         ..addAll(config?.retryOn ?? retryConditions);

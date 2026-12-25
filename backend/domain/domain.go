@@ -236,7 +236,7 @@ func (input PolicyInput) Normalized() PolicyInput {
 			input.Config.Adaptive = &value
 		}
 		if input.Config.Affinity != nil {
-			value := input.Config.Affinity.Normalize()
+			value := input.Config.Affinity.Clone().Normalize()
 			input.Config.Affinity = &value
 		}
 		if input.Config.Cost != nil {
@@ -401,9 +401,7 @@ func CloneStrategyConfig(config *StrategyConfig) *StrategyConfig {
 		cloned.Adaptive = &value
 	}
 	if config.Affinity != nil {
-		value := *config.Affinity
-		value.Headers = cloneSlice(config.Affinity.Headers)
-		value.BodyPaths = cloneSlice(config.Affinity.BodyPaths)
+		value := config.Affinity.Clone()
 		cloned.Affinity = &value
 	}
 	if config.Cost != nil {

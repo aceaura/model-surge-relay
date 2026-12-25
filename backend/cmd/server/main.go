@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aceaura/model-surge-relay/backend/adminapi"
+	"github.com/aceaura/model-surge-relay/backend/affinitypin"
 	"github.com/aceaura/model-surge-relay/backend/cache"
 	"github.com/aceaura/model-surge-relay/backend/chat"
 	"github.com/aceaura/model-surge-relay/backend/config"
@@ -79,15 +80,17 @@ func runWithRing(log *slog.Logger, ring *svclog.Ring) error {
 	go logWriter.Run(context.Background())
 	janitor := reqlog.NewJanitor(logRepo, log, func() int { return settingsService.Current().LogRetentionDays }, reqlog.JanitorOptions{})
 	go janitor.Run(ctx)
+	affinityPins := affinitypin.New(redisBackend)
 	dataPlane := &gateway.Server{
 		Store: st, Runtime: states, Client: proxy.NewClient(func() time.Duration {
 			return settingsService.Current().ResponseHeaderTimeout
 		}), Settings: settingsService, Logs: logWriter, Logger: logging,
-		RateLimiter: ratelimit.New(redisBackend),
+		RateLimiter: ratelimit.New(redisBackend), AffinityPins: affinityPins,
 	}
 	chatService := chat.New(st.Pool(), st, dataPlane)
 	management := &adminapi.Server{Store: st, Runtime: states, AdminKey: cfg.AdminKey,
-		Settings: settingsService, Config: &cfg, Logs: logRepo, ServiceLogs: ring, Chat: chatService, LogWriter: logWriter}
+		Settings: settingsService, Config: &cfg, Logs: logRepo, ServiceLogs: ring, Chat: chatService, LogWriter: logWriter,
+		AffinityPins: affinityPins}
 	api := &httpapi.Server{Gateway: dataPlane.Handler(), Admin: httpapi.RequestLogger(log, management.Handler()), Store: st, Cache: configurationCache, ConfigurationReady: true,
 		Metrics: metrics.New(st.Pool(), states, logWriter, time.Now())}
 	adminServer := &http.Server{Addr: cfg.AdminListen, Handler: api.AdminHandler(), ReadHeaderTimeout: 10 * time.Second}

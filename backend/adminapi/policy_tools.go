@@ -2,6 +2,8 @@ package adminapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aceaura/model-surge-relay/backend/affinitypin"
 	"github.com/aceaura/model-surge-relay/backend/apperr"
 	"github.com/aceaura/model-surge-relay/backend/capability"
 	"github.com/aceaura/model-surge-relay/backend/domain"
@@ -422,6 +425,16 @@ func (s *Server) executeDryRun(ctx context.Context, route domain.Route, params d
 		Seed: params.Seed, Request: facts, Inflight: s.Runtime.InflightSnapshot(),
 		Usage: dryRunUsageSnapshot(windows), Explain: true,
 	}
+	affinityPinKey := ""
+	if affinity != nil && (policy.Mode == domain.OrderSessionAffinity || policy.Mode == domain.OrderRuleBased) {
+		normalizedAffinity := affinity.Normalize()
+		if normalizedAffinity.PinEnabledEffective() && facts.SessionKey != "" {
+			affinityPinKey = affinitypin.Key(policy.ID, route.Downstream.ID, normalizedAffinity.ScopeByDownstreamEnabled(), facts.SessionKey)
+			if pinnedID, ok := s.affinityPinStore().Lookup(ctx, affinityPinKey); ok {
+				options.PinnedUpstreamID = pinnedID
+			}
+		}
+	}
 	if cursor.FixedActiveID != nil {
 		options.ActiveUpstreamID = *cursor.FixedActiveID
 	} else if policy.Mode == domain.OrderStickyFailover {
@@ -560,6 +573,28 @@ func (s *Server) executeDryRun(ctx context.Context, route domain.Route, params d
 	if effective.Config.RetryPolicy != nil {
 		normalized := effective.Config.RetryPolicy.Normalize()
 		response["retry_policy"] = normalized
+	}
+	if policy.Mode == domain.OrderSessionAffinity || policy.Mode == domain.OrderRuleBased {
+		source := facts.SessionKeySource
+		if source == "" {
+			source = selection.AffinityKeySourceNone
+		}
+		pinHit := false
+		if affinityPinKey != "" && options.PinnedUpstreamID != "" && selected.SessionKeyFound && len(selected.Candidates) > 0 {
+			pinHit = selected.Candidates[0].Upstream.ID == options.PinnedUpstreamID
+		}
+		keyHash := ""
+		if facts.SessionKey != "" {
+			digest := sha256.Sum256([]byte(facts.SessionKey))
+			keyHash = hex.EncodeToString(digest[:])[:12]
+		}
+		response["affinity_key_source"] = source
+		response["affinity_pin_enabled"] = affinityPinKey != ""
+		response["affinity_pin_hit"] = pinHit
+		response["affinity_key_hash"] = keyHash
+		if options.PinnedUpstreamID != "" {
+			response["affinity_pinned_upstream_id"] = options.PinnedUpstreamID
+		}
 	}
 	if cursor.AllowNoCandidates && (selected.Err != nil || (len(candidates) == 0 && !capabilityRejected)) {
 		response["selection_error"] = "no_available_upstream"

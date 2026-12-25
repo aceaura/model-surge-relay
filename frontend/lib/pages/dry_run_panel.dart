@@ -355,6 +355,16 @@ class SelectionResultView extends StatelessWidget {
             style: TextStyle(fontSize: 12, color: t.dim),
           ),
         ],
+        if (selection.affinityKeySource != null) ...[
+          const SizedBox(height: 6),
+          Text(
+            '会话亲和：${affinityKeySourceLabelZh(selection.affinityKeySource)}'
+            ' · ${affinityPinStatusLabelZh(pinEnabled: selection.affinityPinEnabled, pinHit: selection.affinityPinHit)}'
+            '${selection.affinityKeyHash.isNotEmpty ? ' · 键指纹 ${selection.affinityKeyHash}' : ''}',
+            key: const Key('dry-run-affinity-summary'),
+            style: TextStyle(fontSize: 12, color: t.dim),
+          ),
+        ],
         if (names.isNotEmpty) ...[
           const SizedBox(height: 8),
           Text(

@@ -14,8 +14,10 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/aceaura/model-surge-relay/backend/affinitypin"
 	"github.com/aceaura/model-surge-relay/backend/apperr"
 	"github.com/aceaura/model-surge-relay/backend/capability"
 	"github.com/aceaura/model-surge-relay/backend/domain"
@@ -52,13 +54,27 @@ type LogSink interface {
 }
 
 type Server struct {
-	Store       *store.Store
-	Runtime     *runtime.Manager
-	Client      *http.Client
-	Settings    *settings.Service
-	Logs        LogSink
-	Logger      Logger
-	RateLimiter *ratelimit.Limiter
+	Store        *store.Store
+	Runtime      *runtime.Manager
+	Client       *http.Client
+	Settings     *settings.Service
+	Logs         LogSink
+	Logger       Logger
+	RateLimiter  *ratelimit.Limiter
+	AffinityPins *affinitypin.Store
+
+	affinityPinsOnce     sync.Once
+	affinityPinsFallback *affinitypin.Store
+}
+
+func (s *Server) affinityPinStore() *affinitypin.Store {
+	if s.AffinityPins != nil {
+		return s.AffinityPins
+	}
+	s.affinityPinsOnce.Do(func() {
+		s.affinityPinsFallback = affinitypin.New(nil)
+	})
+	return s.affinityPinsFallback
 }
 
 func (s *Server) gatewayKey() string {
@@ -322,6 +338,18 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		return
 	}
 	options := router.SelectionOptions{Seed: seed, Request: facts, Usage: usageSnapshot(windows), Explain: s.Logs != nil}
+	affinityPinKey := ""
+	affinityPinTTL := time.Duration(0)
+	if affinity != nil && (policy.Mode == domain.OrderSessionAffinity || policy.Mode == domain.OrderRuleBased) {
+		normalizedAffinity := affinity.Normalize()
+		if normalizedAffinity.PinEnabledEffective() && facts.SessionKey != "" {
+			affinityPinKey = affinitypin.Key(policy.ID, route.Downstream.ID, normalizedAffinity.ScopeByDownstreamEnabled(), facts.SessionKey)
+			affinityPinTTL = time.Duration(normalizedAffinity.EffectiveIdleTTLSeconds()) * time.Second
+			if pinnedID, ok := s.affinityPinStore().Lookup(r.Context(), affinityPinKey); ok {
+				options.PinnedUpstreamID = pinnedID
+			}
+		}
+	}
 	pinBypassedByCapability := false
 	if policy.Mode == domain.OrderStickyFailover {
 		// This is the request's sole active-upstream read. Retries deliberately
@@ -491,6 +519,9 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 					// Only a complete 2xx response can move the pin. The response is
 					// already committed, so persistence failures are logged only.
 					_ = s.Store.PinActiveUpstream(recordCtx, policy.ID, adapter.Protocol(), upstream.ID)
+				}
+				if affinityPinKey != "" {
+					s.affinityPinStore().EstablishOrTouch(recordCtx, affinityPinKey, upstream.ID, affinityPinTTL)
 				}
 				outcome.RetryDecision = trace.DecisionStop
 				outcome.RetryReason = trace.RetryReasonSuccess

@@ -231,7 +231,7 @@ GET 列表返回 `{"policies":[...]}`，每项包含 Policy 本体及 `upstream_
 | `adaptive` | 按 TTFT/吞吐 EWMA 与成功率 EWMA 综合有效耗时打分（成功率与样本量按 `half_life_seconds` 做时间半衰期衰减）；冷上游按 `explore_every` 比例限流探索，不抢占全部首选 |
 | `quota_aware` | 达到分钟/日请求或 token 限额即排除，其余按配额利用率排序（窗口含进程内预留 token 估算） |
 | `cost_first` | 按请求、普通输入、缓存读取与输出 token 的声明 micros 成本升序；缓存读价为 0 回退普通输入价；币种不匹配与价格溢出候选排尾（溢出不再报 503） |
-| `session_affinity` | 有会话键时 rendezvous 一致性哈希；无键时使用 `affinity.fallback`（触发后备 `fallback.reason="session_key_not_found"`） |
+| `session_affinity` | 有会话键（显式/默认/可选前缀哈希）时按 rendezvous 一致性哈希排序（开启 pin 时把健康被 pin 上游提首）；无键时使用 `affinity.fallback`（触发后备 `fallback.reason="session_key_not_found"`） |
 | `rule_based` | 按顺序评估首条满足 `when` 条件与 `percent` 灰度的规则，再按 `where` 元数据过滤；支持时段、`timezone`、灰度与 `continue_on_empty` |
 
 子配置与后端校验（`POST`/`PUT` 及 dry-run 草稿共用 `domain.ValidatePolicyInput` 校验，非法一律 400 `invalid_request` 并带 `error.field`）：
@@ -244,7 +244,20 @@ GET 列表返回 `{"policies":[...]}`，每项包含 Policy 本体及 `upstream_
   - `max_wait_ms`：可选整数，1–60000，默认 5000（缺省/0 归一 5000），是单次退避等待的硬上限；所有退避等待均监听客户端取消（`ctx.Done()`），取消立即终止请求且不尝试下一上游。
   - 边界：`max_same_upstream_retries` 不开放（同一上游单次请求内绝不重试的铁律不变）；`retry_policy` 内出现未知字段或非法类型由严格 JSON 解码拒绝，字段值越界时返回 `error.field` 形如 `config.retry_policy.max_wait_ms`、`config.retry_policy.per_condition_max_retries`、`config.retry_policy.backoff.initial_ms` 等。
 - **`adaptive`**：`min_samples`（默认 3，≥1）、`explore_every`（默认 16，≥1，表示约每 N 次出现 1 次冷候选探索槽位；内部周期最小为 2，传 1 时按 2 计。仅当存在已有足够样本的非冷候选时，探索槽才把冷候选提升到首位；若候选全为冷启动则直接按冷候选内部排序输出）、`default_output_tokens`（默认 1024，≥1）、`half_life_seconds`（默认 300，1–86400）。`SuccessEWMA` 在 PG 写入时 clamp 在 `[0.01,1]`，读取时按 `1-(1-sr)*0.5^(elapsed/half_life)` 向 1.0 衰减，有效预估耗时除以 `max(sr,0.05)`；已失败冷上游探索优先级低于从未试过的纯新冷上游。`least_inflight` 是当前进程视图。
-- **`affinity`**：`headers`（字符串数组，非空且**后端拒绝凭据类敏感 header**）、`body_paths`（RFC 6901 JSON Pointer，非空且须以 `/` 开头、合法 `~0`/`~1` 转义）、`fallback`（9 种基础序之一，默认 `failover`）。
+- **`affinity`**：会话亲和与前缀缓存粘性参数化；全字段零值/省略时与旧版逐字节一致（存储 JSON 也只含非空新键）。
+  - 基础字段：`headers`（字符串数组，非空且**后端拒绝凭据类敏感 header**）、`body_paths`（RFC 6901 JSON Pointer，非空且须以 `/` 开头、合法 `~0`/`~1` 转义）、`fallback`（9 种基础序之一，默认 `failover`）。
+  - 前缀哈希与 pin 字段（均可选，`omitempty`）：
+    - `auto_prefix_hash`（默认 `false`）：无显式/默认会话字段时，用稳定前缀哈希兜底生成会话键。
+    - `min_prefix_chars`（0/省略默认 `4000`；显式非零须 `64–262144`）：参与哈希的稳定前缀最少 rune 数，不足则不派生前缀键（防短前缀热点）。
+    - `max_prefix_chars`（0/省略默认 `32768`；显式非零须 `64–1048576`）：参与哈希的最大 rune 数（超出截断）；要求有效 `min_prefix_chars ≤ max_prefix_chars`，否则 400 `field="config.affinity"`。
+    - `scope_by_downstream`（`*bool`，省略/`null` 默认 `true`）：pin 的 Redis 键是否纳入 `downstream_id`；`true` 按「策略+下游」隔离 pin，`false` 同策略跨下游共享 pin（`policy_id` 始终纳入）。
+    - `idle_ttl_seconds`（0/省略默认 `3600`；显式非零须 `60–86400`）：pin 空闲滑动过期秒数，**只在同主完整成功续期时刷新**，读取/查询不刷新。
+    - `pin_enabled`（`*bool` 三态）：`null`/省略跟随 `auto_prefix_hash`（开前缀哈希即默认开 pin）；`true` 强制开启 pin（即便 `auto_prefix_hash=false`，配合显式/默认会话键也生效）；`false` 强制关闭 pin（仍可单独开启前缀哈希做 rendezvous）。与 `auto_prefix_hash` 正交。
+  - **会话键来源优先级**（网关、dry-run 与未预填 `SessionKey` 的直接 `Select` 完全一致）：显式 `headers` → 显式 `body_paths`（来源 `explicit`，显式 `body_paths` 排在默认 `x-user-id` 头之前）→ 默认 4 头 `x-session-id`/`x-conversation-id`/`x-thread-id`/`x-user-id` → 默认 8 个 body path `/session_id`、`/conversation_id`、`/thread_id`、`/user`、`/metadata/session_id`、`/metadata/conversation_id`、`/metadata/thread_id`、`/metadata/user_id`（来源 `default`）→ `auto_prefix_hash=true` 且达 `min_prefix_chars` 的前缀哈希（来源 `prefix_hash`，会话键为 `pfx:<64hex>`）→ 无键（来源 `none`）。会话键取标量（string/number/bool）并 TrimSpace，字节长须 1–512。**升级兼容说明**：旧版非空 `affinity.headers`/`affinity.body_paths` 会整体替换对应默认列表（显式头缺失时不再回退默认头）；新版改为显式优先、未命中级联回落默认会话字段，因此显式 `body_paths` 也会先于默认 `x-user-id` 头命中。
+  - **前缀提取与哈希（同协议内）**：`openai_chat`/`anthropic` 取 `system` + 去 `cache_control` 的 `tools` 规范 JSON + `messages` 去掉最后一条增量消息后的前 16 条；`openai_responses` 取 `instructions` + 去 `cache_control` 的 `tools` + 字符串 `input` 或 `input` 列表去掉最后一条后的前 16 条。每条只取 `role`（缺省回退 `type`/`item`）与 `text`/`input_text`/`output_text` 纯文本（忽略 image/document/`cache_control`/其他非文本块，Responses 补 `output`/`arguments`），按换行拼接后按 rune 截断。哈希为 `SHA-256("msr-prefix-v1\x00" + protocol + "\x00" + body.model + "\x00" + 截断前缀)`（确定性域分隔盐，跨实例一致）。Redis 与 PG 均不保存 prompt 前缀明文。
+  - **Pin 存储、作用域与切换边界**：仅对 `session_affinity` 主模式与 `rule_based`（含后备链中的 `session_affinity` 分支）生效。pin 的 Redis 键为 `msr:v7:affinity-pin:<64hex>`（双层 SHA-256，原料为 `policyID`、按 `scope_by_downstream` 决定的 `downstreamID` 或 `*`、`SHA256(SessionKey)` hex），值为被 pin 的 `upstream_id`（固定对应该上游及其 `native_model`），绝不落会话键或前缀明文。`session_affinity` 在健康候选集内先按 `SHA-256(sessionKey + upstreamID)` rendezvous 排序，再把被 pin 候选移到首位（其余候选相对顺序不变）；被 pin 上游冷却、半开占用、禁用、已尝试或不在候选集（如非本策略成员）时自动顺延，不触发重试豁免（不 `SkipRetryOnFailure`），也不覆盖旧 pin（`repin_on_failover` 恒 false 语义）。仅当上游返回**完整 2xx 成功**（正常结束、非断流/流空闲超时）才执行建立或同主续期；4xx 透传、5xx/传输失败 503、客户端取消、断流均不建立也不改写 pin。
+  - **Redis 与本地 LRU 降级**：跨实例共享用 Redis Lua 原子完成「不存在则 `SET ... EX`；值相同则 `EXPIRE` 续期；值不同返回不覆盖」。读取（含 dry-run 与热路径 `Lookup`）严格只读：不 `EXPIRE`、不写本地缓存；Redis 明确返回 nil（权威 miss）时直接判未命中，不回退本地陈旧项。仅当 Redis 不可达或未配置时降级到进程内有界 LRU（容量 100000 条、滑动 TTL、本地 NX 不覆盖他人、超限淘汰最久未用项），恢复后以 Redis 权威状态为准。
+  - **与 rendezvous 游标关系**：前缀哈希/默认/显式会话键非空时 `NeedsOffset=false`（不读轮询游标起点，dry-run 响应 `offset=0` 且不推进 PG 游标）；无会话键走 `fallback` 时是否需游标由该 `fallback` 基础序决定。
 - **`cost`**：`currency`（目标币种，空串时取候选中出现频次最高的非空 `pricing.currency` 作为参考币种，非该币种或无定价候选排尾）、`default_output_tokens`（默认 1024，≥1）、`default_cache_read_tokens`（默认 0，≥0；大于输入估算时按输入量封顶，缓存部分不重复计普通输入价）。价格取自上游 `routing.pricing`（每百万 token 整数 micros，另加每请求 `request_micros`），`cache_read_micros_per_million` 为 0 时回退 `input_micros_per_million`。输入 token 估算为请求 body 字节数 `/4`，均不代表厂商账单或余额。
 - **`rule`**：
   - `rules`：数组 1–64 条，规则 `name` 非空且不重复；每条规则含 `name`、`when`（`Condition[]`）、`where`（`{regions, compliance, capabilities, tags}`，`tags` 的 key 不得为空白）与 `percent`（0–100；**0 或 100 表示 100% 全量**，1–99 用 `FNV-1a(seed|ruleIndex|rule.Name|SessionKey) % 100` 计算确定性桶号 `0..99`，桶号 `< percent` 才命中灰度，未中灰度视为未命中并继续匹配后续规则）。
@@ -430,9 +443,10 @@ POST /admin/downstreams/{id}/dry-run
   未知 `reason` 的 `reason_label` 原样返回该字符串。
 - `selection_error`：可选键，仅在策略草稿/对比接口无可用候选时出现，值为 `"no_available_upstream"`。
 - `retry_policy`：可选键，当被试算策略的 `config.retry_policy` 非空时返回归一化后的 `retry_policy` 对象（含默认 `max_wait_ms` 与 `backoff` 默认值填充），供前端展示细粒度重试摘要。
+- 会话亲和字段：当被试算策略 `mode` 为 `session_affinity` 或 `rule_based` 时返回（其他模式不返回这些键）：`affinity_key_source`（`explicit`/`default`/`prefix_hash`/`none`）、`affinity_pin_enabled`（pin 有效开启且本次有非空会话键，即本次激活 pin 查询）、`affinity_pin_hit`（查到 pin 且被 pin 上游位于最终候选首位才为 `true`；被 pin 上游冷却/非候选导致顺延或未查到 pin 时为 `false`）、`affinity_key_hash`（`SHA256(SessionKey)` 前 12 位小写 hex，无会话键为 `""`，绝不返回完整会话键或前缀明文）以及可选 `affinity_pinned_upstream_id`（仅 `Lookup` 查到 pin 时返回，指向非候选上游时仍返回该值但 `affinity_pin_hit=false`）。
 - `scores`、`requirements`、`requirements_satisfied` 与 `plan_preview`：`plan_preview` 每项含 `id`、`name`、`plan_status`、`mode`、`effective`、`adjusted`；静态能力候选为空时 HTTP 仍为 200 并返回 `requirements_satisfied=false`（`/admin/downstreams/{id}/dry-run` 的 `trace.terminal` 模拟 `status=400`、`error_code=capability_unsupported`）。
 - `trace`：`schema=1`，包含 `route`、`facts`、`context`、`attempts`、`terminal`，与请求日志轨迹结构一致。示例 `body` 非空但省略 `model` 时自动补目标 Downstream 名（草稿用合成名 `draft-preview` 或指定 `downstream_id` 的名称）。
-- **只读铁律**：三个 dry-run 接口绝不写 PG（不 `ReserveOffset`、不 `PinActiveUpstream`、不抢占半开探针租约、不计 `BeginAttempt` 在途），只读 `CurrentOffset` 与 `ActiveUpstream`；绝不向上游 URL 发出任何 HTTP 请求。示例 headers/body 与会话原值不会写入响应 `facts`，不得用认证密钥作为示例会话标识。
+- **只读铁律**：三个 dry-run 接口绝不写 PG（不 `ReserveOffset`、不 `PinActiveUpstream`、不抢占半开探针租约、不计 `BeginAttempt` 在途），只读 `CurrentOffset` 与 `ActiveUpstream`；对会话亲和 pin 同样严格只读（只调 `Lookup`，绝不 `EstablishOrTouch`、不刷新 Redis TTL、不写本地缓存、不建立 pin）；绝不向上游 URL 发出任何 HTTP 请求。示例 headers/body 与会话原值不会写入响应 `facts`，不得用认证密钥作为示例会话标识。
 
 `POST /admin/policies/dry-run-compare` 响应 200：
 

@@ -74,6 +74,9 @@ type SelectionOptions struct {
 	Inflight         map[string]int64
 	Usage            map[string]selection.UsageWindows
 	Explain          bool
+	// PinnedUpstreamID is a read-only session affinity pin lookup result.
+	// It only reorders candidates already surviving health/cooldown/tried filters.
+	PinnedUpstreamID string
 }
 
 // EffectiveOrder returns the policy's unified selection mode.
@@ -230,7 +233,7 @@ func SelectAt(route domain.Route, states map[string]domain.Runtime, protocol dom
 		}
 	}
 
-	strategyOptions := selection.Options{Explain: options.Explain}
+	strategyOptions := selection.Options{Explain: options.Explain, PinnedUpstreamID: options.PinnedUpstreamID}
 	if policy.Config != nil {
 		strategyOptions.Adaptive = policy.Config.Adaptive
 		strategyOptions.Affinity = policy.Config.Affinity

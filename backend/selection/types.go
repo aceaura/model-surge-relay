@@ -92,11 +92,31 @@ func (config AdaptiveConfig) Validate() error {
 	return nil
 }
 
+const (
+	DefaultAffinityMinPrefixChars = 4000
+	DefaultAffinityMaxPrefixChars = 32768
+	DefaultAffinityIdleTTLSeconds = 3600
+
+	minAffinityMinPrefixChars = 64
+	maxAffinityMinPrefixChars = 262144
+	minAffinityMaxPrefixChars = 64
+	maxAffinityMaxPrefixChars = 1048576
+	minAffinityIdleTTLSeconds = 60
+	maxAffinityIdleTTLSeconds = 86400
+)
+
 // AffinityConfig optionally derives a key when RequestFacts.SessionKey is empty.
+// Zero values preserve the historical pure-rendezvous behavior byte for byte.
 type AffinityConfig struct {
-	Headers   []string `json:"headers"`
-	BodyPaths []string `json:"body_paths"`
-	Fallback  string   `json:"fallback"`
+	Headers           []string `json:"headers"`
+	BodyPaths         []string `json:"body_paths"`
+	Fallback          string   `json:"fallback"`
+	AutoPrefixHash    bool     `json:"auto_prefix_hash,omitempty"`
+	MinPrefixChars    int      `json:"min_prefix_chars,omitempty"`
+	MaxPrefixChars    int      `json:"max_prefix_chars,omitempty"`
+	ScopeByDownstream *bool    `json:"scope_by_downstream,omitempty"`
+	IdleTTLSeconds    int      `json:"idle_ttl_seconds,omitempty"`
+	PinEnabled        *bool    `json:"pin_enabled,omitempty"`
 }
 
 // Normalize returns a copy with the default fallback applied.
@@ -106,6 +126,58 @@ func (config AffinityConfig) Normalize() AffinityConfig {
 		config.Fallback = OrderFailover
 	}
 	return config
+}
+
+func (config AffinityConfig) EffectiveMinPrefixChars() int {
+	if config.MinPrefixChars <= 0 {
+		return DefaultAffinityMinPrefixChars
+	}
+	return config.MinPrefixChars
+}
+
+func (config AffinityConfig) EffectiveMaxPrefixChars() int {
+	if config.MaxPrefixChars <= 0 {
+		return DefaultAffinityMaxPrefixChars
+	}
+	return config.MaxPrefixChars
+}
+
+func (config AffinityConfig) EffectiveIdleTTLSeconds() int {
+	if config.IdleTTLSeconds <= 0 {
+		return DefaultAffinityIdleTTLSeconds
+	}
+	return config.IdleTTLSeconds
+}
+
+func (config AffinityConfig) ScopeByDownstreamEnabled() bool {
+	return config.ScopeByDownstream == nil || *config.ScopeByDownstream
+}
+
+// PinEnabledEffective defaults pin persistence to AutoPrefixHash unless explicitly set.
+func (config AffinityConfig) PinEnabledEffective() bool {
+	if config.PinEnabled != nil {
+		return *config.PinEnabled
+	}
+	return config.AutoPrefixHash
+}
+
+func (config AffinityConfig) Clone() AffinityConfig {
+	cloned := config
+	if config.Headers != nil {
+		cloned.Headers = append([]string{}, config.Headers...)
+	}
+	if config.BodyPaths != nil {
+		cloned.BodyPaths = append([]string{}, config.BodyPaths...)
+	}
+	if config.ScopeByDownstream != nil {
+		value := *config.ScopeByDownstream
+		cloned.ScopeByDownstream = &value
+	}
+	if config.PinEnabled != nil {
+		value := *config.PinEnabled
+		cloned.PinEnabled = &value
+	}
+	return cloned
 }
 
 // Validate rejects fallbacks that could recurse or are not supported, plus
@@ -125,6 +197,18 @@ func (config AffinityConfig) Validate() error {
 		if sensitiveRuleHeader(header) {
 			return fmt.Errorf("sensitive header %q cannot be used for affinity", header)
 		}
+	}
+	if config.MinPrefixChars < 0 || (config.MinPrefixChars > 0 && (config.MinPrefixChars < minAffinityMinPrefixChars || config.MinPrefixChars > maxAffinityMinPrefixChars)) {
+		return fmt.Errorf("affinity min_prefix_chars must be 0 (default %d) or between %d and %d", DefaultAffinityMinPrefixChars, minAffinityMinPrefixChars, maxAffinityMinPrefixChars)
+	}
+	if config.MaxPrefixChars < 0 || (config.MaxPrefixChars > 0 && (config.MaxPrefixChars < minAffinityMaxPrefixChars || config.MaxPrefixChars > maxAffinityMaxPrefixChars)) {
+		return fmt.Errorf("affinity max_prefix_chars must be 0 (default %d) or between %d and %d", DefaultAffinityMaxPrefixChars, minAffinityMaxPrefixChars, maxAffinityMaxPrefixChars)
+	}
+	if config.EffectiveMinPrefixChars() > config.EffectiveMaxPrefixChars() {
+		return fmt.Errorf("affinity min_prefix_chars must not exceed max_prefix_chars")
+	}
+	if config.IdleTTLSeconds < 0 || (config.IdleTTLSeconds > 0 && (config.IdleTTLSeconds < minAffinityIdleTTLSeconds || config.IdleTTLSeconds > maxAffinityIdleTTLSeconds)) {
+		return fmt.Errorf("affinity idle_ttl_seconds must be 0 (default %d) or between %d and %d", DefaultAffinityIdleTTLSeconds, minAffinityIdleTTLSeconds, maxAffinityIdleTTLSeconds)
 	}
 	for _, pointer := range config.BodyPaths {
 		if strings.TrimSpace(pointer) == "" {
@@ -238,16 +322,17 @@ type UsageWindows struct {
 
 // RequestFacts is the complete, already-decoded input needed by every strategy.
 type RequestFacts struct {
-	Protocol     string              `json:"protocol"`
-	Stream       bool                `json:"stream"`
-	Headers      map[string]string   `json:"headers"`
-	Body         map[string]any      `json:"body"`
-	Text         string              `json:"text"`
-	RawBytes     int64               `json:"raw_bytes"`
-	OutputTokens int64               `json:"output_tokens"`
-	SessionKey   string              `json:"session_key"`
-	Requirements RequestRequirements `json:"requirements"`
-	Now          time.Time           `json:"-"`
+	Protocol         string              `json:"protocol"`
+	Stream           bool                `json:"stream"`
+	Headers          map[string]string   `json:"headers"`
+	Body             map[string]any      `json:"body"`
+	Text             string              `json:"text"`
+	RawBytes         int64               `json:"raw_bytes"`
+	OutputTokens     int64               `json:"output_tokens"`
+	SessionKey       string              `json:"session_key"`
+	SessionKeySource string              `json:"session_key_source,omitempty"`
+	Requirements     RequestRequirements `json:"requirements"`
+	Now              time.Time           `json:"-"`
 }
 
 // Options contains independent strategy configuration. Nil pointers use defaults.
@@ -256,6 +341,11 @@ type Options struct {
 	Affinity *AffinityConfig `json:"affinity,omitempty"`
 	Cost     *CostConfig     `json:"cost,omitempty"`
 	Rule     *RuleConfig     `json:"rule,omitempty"`
+
+	// PinnedUpstreamID is a read-only pin lookup result supplied by the caller;
+	// when present among the candidates it is placed first without disabling
+	// normal failover. It never bypasses health/cooldown/tried filtering.
+	PinnedUpstreamID string `json:"-"`
 
 	// Explain enables observation-only scoring metadata. It never participates
 	// in candidate ordering and false does not allocate a Scores map.
