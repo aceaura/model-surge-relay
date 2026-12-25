@@ -170,6 +170,8 @@ DELETE /admin/upstreams/{id}
 
 PUT 接收完整 Upstream 写 DTO，必须手动提交非空 `api_key`；不支持缺省保留或显式空串清除。DELETE 返回 204，并级联删除所有策略成员绑定和该上游运行态，不删除 Policy 或 Downstream 本体。
 
+**更换 API Key 自动清健康旧账**：PUT 在单事务内对比新旧 API Key 的 SHA-256 指纹（`credential_fingerprint` 只存 64 位小写 hex，绝不落明文），指纹变化（或库内已存指纹与新 Key 指纹不一致）时自动将该上游 `upstream_runtime` 已有行的 `cooling_until`、`probe_until` 置空、`consecutive_failures`/`cooldown_level`/`cooldown_base_seconds` 归零、`cooldown_reason` 置 `''`、`success_ewma` 置 `NULL`，并写入新指纹；**保留累计 token/请求用量、TTFT/吞吐样本与 `updated_at`**（`has_record` 不变）。原本没有运行态行的上游换 Key **不会新建 `upstream_runtime` 行**（`has_record` 仍为 `false`）。仅改名称/参数等不换 Key 的 PUT 以及 `PATCH /enabled` 启停均**不会**清除冷却或阶梯。换 Key 成功后控制面同步清理本实例本地镜像冷却与探针租约，并把断网队列里尚未重放的旧失败标记为仅计用量；换 Key 前已发出的旧凭证在途请求（含迟到成功与迟到失败）按尝试开始时捕获的指纹判定为过期凭证，只累加已响应观测用量，绝不清除新凭证冷却、不触发新凭证冷却/升档、不覆盖新指纹，也不误删新凭证探针租约。
+
 ### 独立启停
 
 ```http
@@ -575,6 +577,21 @@ GET /admin/runtime
 | `success_rate` | number\|null | 当前成功率 EWMA（`upstream_runtime.success_ewma`，α=0.2，clamp `[0.01,1]`）；未采样为 `null` |
 | `half_open` | bool | 冷却已到期、允许单探针试探且当前未被探针租约占住时为 `true` |
 | `probe_until` | time\|null | 当前半开探针租约到期时间（未占用或已过期为 `null`/过期值） |
+| `cooldown_level` | int | 当前冷却阶梯档位（非负，默认 `0`；`0` 为基础档，>0 依次表示同因连续冷却升档） |
+| `cooldown_reason` | string\|缺省 | 当前受控冷却原因（`rate_limit`/`permission`/`upstream_5xx`/`transport`/`stream_idle`/`manual`）；无受控原因时省略（空串不输出） |
+| `cooldown_base_seconds` | int\|缺省 | 最近一次写入冷却时的基础冷却秒数（权限冷却为 `[5s,30s]` 限幅后的秒数） |
+| `credential_fingerprint` | string\|缺省 | 当前健康记录关联的 API Key SHA-256 小写 hex 指纹（64 字符，非明文；无指纹时省略） |
+
+**冷却阶梯、原因维度与确定性重放规则**：
+- **原因白名单**：只有上述 6 个受控枚举会写入 `cooldown_reason`；上游错误 body、错误文本或未知字符串一律归一为 `""`，绝不落库也不回显到 UI。失败到原因的映射：401/403 → `permission`；429 → `rate_limit`；传输错误或状态 0 → `transport`；408 与 5xx → `upstream_5xx`；已提交 2xx 流中断 → `transport`、流空闲超时 → `stream_idle`；非重试普通 4xx（如 400/404/422）健康中立，`cooldown_reason` 不变。非 `permission` 原因在达到 `cooldown_threshold` 触发冷却（或可信 `Retry-After` 触发冷却）时写入；`permission` 在达到 `max(cooldown_threshold, 2)` 次权限失败（或可信 `Retry-After`）触发权限冷却时写入。
+- **阶梯倍率与抖动**：档位 `level <= 0`（基础档）冷却严格等于 `cooldown_duration`（**零抖动**，与历史行为精确一致）；`level > 0` 按 `base × 2^min(level, 5)` 计算（level 上限 8），基础时长先封顶 15 分钟，再叠加由 `upstream_id + level + op.at.UTC().Unix()` 经 SHA-256 派生的确定性 `[0, 20%)` 正抖动，最终再按 15 分钟封顶（因此高倍率被截断到 15m 的档位最终时长为精确 15m）。同一 `(upstream_id, level, base, at)` 输入永远得到同一时长，本地 overlay 与 PG 重放结果一致。
+- **在途、并发与探针规则**：
+  - 半开探针失败按**原档位 hold**（`cooldown_level` 不变、不升档；`reason` 非空时更新为受控原因），冷却时长按当前档位计算并与既有 `cooling_until`/可信 `Retry-After` 取较晚者。
+  - 携带 `started_at`（尝试开始时间）的失败：若 `started_at` 早于上一次冷却截止时间 `prev_cooling_until`，视为冷却前已发出的在途请求——仍在冷却期内则保持原 `cooling_until` **不重启、不顺延、不升档**；冷却已过期才迟到则**不重新触发冷却、不升档**（仅累加连续失败数与用量）。
+  - 未携带 `started_at` 的旧调用兼容原行为：冷却期内失败不顺延档位（level 不变）但可 `later` 顺延截止时间；冷却过期后再次触发冷却时，**仅当 `cooldown_reason` 与本次原因相同（同因）才升 1 档**（封顶 `maxCooldownLevel=8`），原因不同则重置回 `level=0` 基础档并记录新原因。
+  - **权限冷却独立不混升档（非探针普通流量）**：401/403 非探针失败独立阈值 `max(threshold, 2)` 与时长 `[5s, 30s]` 限幅不变；一旦触发权限冷却（达阈值或可信 `Retry-After`），强制 `cooldown_level = 0`、`cooldown_reason = "permission"`，不进入 5xx/429 阶梯。**半开探针分支优先级高于权限分支**（`switch` 先判 `op.isProbe`）：半开探针返回 401/403 时按探针原档 hold 规则处理（`cooldown_level` 保持原档、`CooldownBaseSeconds` 为原冷却基数秒数、冷却时长按当前档位计算），同时 `cooldown_reason` 更新为受控的 `permission`——保持「探针失败无视权限计数门槛立即重冷却」语义。
+  - **可信 `Retry-After` 精确不放大**：满足 `now < t <= now+24h` 的 `Retry-After` 直接按提示时间冷却（与既有 `cooling_until` 取较晚者），不被阶梯倍率放大、不抬升 `cooldown_level`。
+- **清除与降级一致性**：完整 2xx 成功（非旧凭证迟到成功）清除冷却、连续失败数、半开租约并把 `cooldown_level`/`cooldown_reason`/`cooldown_base_seconds` 清零，**保留 `credential_fingerprint`** 与累计用量；无指纹的旧式成功调用保留已有指纹。`DELETE /admin/runtime/{upstream_id}` 同样清零阶梯但保留指纹。本地降级 overlay（内存态）与 PG 在线事务（`applyOpInTx`）及 PG 恢复后的 `localOp` 重放共用同一个 `applyOpToState` 纯函数，所有阶梯、原因、指纹、用量与窗口增量逐字段一致；`credential_fingerprint` 不匹配或 `suppressHealth` 的旧凭证操作在本地与重放两侧行为完全一致。前端「上游 → 健康」页展示「档位 / 原因」列（基础档/第 N 档 + 中文原因标签：限流/权限拒绝/上游 5xx/传输失败/流空闲超时/手动冷却）。
 
 `has_record=false` 时 UI 显示“无记录”。完整 2xx 成功清失败计数、关闭冷却与探针租约；可信 Retry-After 可立即冷却。共享 Upstream 的健康与用量在所有绑定间共享。`inflight` 是当前进程在途数；`ttft_ms` 和 `throughput_tps` 来自真实完整成功样本的 EWMA（失败样本不更新时延/吞吐 EWMA），未采样时为 null；`window_usage` 是当前 UTC 分钟窗口，日窗口另由调度读取。配额 token 窗口只计输入+输出（不含 cache-read 重复累加），流式未返回 `usage` 时按已读响应字节 `/4` 兜底估算 token。
 
@@ -584,7 +601,7 @@ GET /admin/runtime
 DELETE /admin/runtime/{upstream_id}
 ```
 
-返回 204。清除冷却、半开探针租约（`probe_until`）、连续失败计数与成功率 EWMA（`success_ewma` 归 `NULL`），同时清除进程内本地降级冷却 overlay；保留累计用量、TTFT/吞吐样本和配额窗口。
+返回 204。清除冷却、半开探针租约（`probe_until`）、连续失败计数与成功率 EWMA（`success_ewma` 归 `NULL`），同时把 `cooldown_level`/`cooldown_reason`/`cooldown_base_seconds` 清零并清除进程内本地降级冷却 overlay；**保留 `credential_fingerprint`**、累计用量、TTFT/吞吐样本和配额窗口，不为原本无运行态行的上游新建 `upstream_runtime` 行。
 
 ## 健康检查与 Prometheus 指标
 

@@ -1131,6 +1131,14 @@ class _PolicyFormState extends State<PolicyForm> {
             ),
           ),
         ),
+        if (_mode == 'failover' || _mode == 'sticky_failover') ...[
+          const SizedBox(height: 8),
+          Text(
+            '恢复回切：failover 严格按成员顺序选首个健康上游，排前上游冷却恢复后自动回切；sticky_failover 保持切换后的成功上游为首选，原主上游恢复后不自动回切（需自动回切请选 failover 并将主上游排第一）。',
+            key: const Key('policy-failover-recovery-hint'),
+            style: TextStyle(fontSize: 12, color: context.tokens.dim),
+          ),
+        ],
         const SizedBox(height: 16),
         LabeledField(
           label: '切换退避基数（毫秒，0 为立即切换）',

@@ -798,22 +798,26 @@ type AttemptMetrics struct {
 }
 
 type Runtime struct {
-	UpstreamID           string
-	CoolingUntil         *time.Time
-	ConsecutiveFailures  int
-	Usage                Usage
-	Inflight             int64
-	TTFTEWMA             *time.Duration
-	ThroughputEWMA       *float64
-	LastTTFT             *time.Duration
-	LastThroughputTPS    *float64
-	LatencySamples       int64
-	ThroughputSamples    int64
-	PerformanceUpdatedAt *time.Time
-	WindowUsage          *Usage
-	UpdatedAt            time.Time
-	SuccessEWMA          *float64
-	ProbeUntil           *time.Time
+	UpstreamID            string
+	CoolingUntil          *time.Time
+	ConsecutiveFailures   int
+	Usage                 Usage
+	Inflight              int64
+	TTFTEWMA              *time.Duration
+	ThroughputEWMA        *float64
+	LastTTFT              *time.Duration
+	LastThroughputTPS     *float64
+	LatencySamples        int64
+	ThroughputSamples     int64
+	PerformanceUpdatedAt  *time.Time
+	WindowUsage           *Usage
+	UpdatedAt             time.Time
+	SuccessEWMA           *float64
+	ProbeUntil            *time.Time
+	CooldownLevel         int
+	CooldownReason        string
+	CooldownBaseSeconds   int
+	CredentialFingerprint string
 	// HalfOpen marks an upstream whose cooldown has expired and whose probe
 	// lease is free; selecting it requires ClaimHalfOpenProbe before executing.
 	HalfOpen bool
@@ -822,24 +826,28 @@ type Runtime struct {
 // RuntimeView is upstream-centric because health and usage are shared by every
 // policy binding. Policy arrays contain all currently bound policies.
 type RuntimeView struct {
-	UpstreamID          string     `json:"upstream_id"`
-	UpstreamName        string     `json:"upstream_name"`
-	PolicyIDs           []string   `json:"policy_ids"`
-	PolicyNames         []string   `json:"policy_names"`
-	Enabled             bool       `json:"enabled"`
-	HasRecord           bool       `json:"has_record"`
-	Cooling             bool       `json:"cooling"`
-	CoolingUntil        *time.Time `json:"cooling_until,omitempty"`
-	ConsecutiveFailures int        `json:"consecutive_failures"`
-	Usage               Usage      `json:"usage"`
-	Inflight            int64      `json:"inflight,omitempty"`
-	TTFTMS              *float64   `json:"ttft_ms,omitempty"`
-	ThroughputTPS       *float64   `json:"throughput_tps,omitempty"`
-	WindowUsage         *Usage     `json:"window_usage,omitempty"`
-	UpdatedAt           *time.Time `json:"updated_at,omitempty"`
-	SuccessRate         *float64   `json:"success_rate,omitempty"`
-	HalfOpen            bool       `json:"half_open,omitempty"`
-	ProbeUntil          *time.Time `json:"probe_until,omitempty"`
+	UpstreamID            string     `json:"upstream_id"`
+	UpstreamName          string     `json:"upstream_name"`
+	PolicyIDs             []string   `json:"policy_ids"`
+	PolicyNames           []string   `json:"policy_names"`
+	Enabled               bool       `json:"enabled"`
+	HasRecord             bool       `json:"has_record"`
+	Cooling               bool       `json:"cooling"`
+	CoolingUntil          *time.Time `json:"cooling_until,omitempty"`
+	ConsecutiveFailures   int        `json:"consecutive_failures"`
+	Usage                 Usage      `json:"usage"`
+	Inflight              int64      `json:"inflight,omitempty"`
+	TTFTMS                *float64   `json:"ttft_ms,omitempty"`
+	ThroughputTPS         *float64   `json:"throughput_tps,omitempty"`
+	WindowUsage           *Usage     `json:"window_usage,omitempty"`
+	UpdatedAt             *time.Time `json:"updated_at,omitempty"`
+	SuccessRate           *float64   `json:"success_rate,omitempty"`
+	HalfOpen              bool       `json:"half_open,omitempty"`
+	ProbeUntil            *time.Time `json:"probe_until,omitempty"`
+	CooldownLevel         int        `json:"cooldown_level"`
+	CooldownReason        string     `json:"cooldown_reason,omitempty"`
+	CooldownBaseSeconds   int        `json:"cooldown_base_seconds,omitempty"`
+	CredentialFingerprint string     `json:"credential_fingerprint,omitempty"`
 }
 
 // NewID returns a random RFC 4122 version 4 UUID without another dependency.

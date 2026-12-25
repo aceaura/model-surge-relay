@@ -425,6 +425,7 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		entry.Attempts++
 		entry.UpstreamID = upstream.ID
 		attemptStarted := time.Now()
+		credentialFP := domain.CredentialFingerprint(upstream.APIKey)
 		attemptSeq := recorder.AttemptStart(selected, chosen, attemptStarted)
 		if observation, ok := r.Context().Value(chatObservationKey{}).(*chatObservation); ok && observation != nil {
 			plan := planForUpstream(upstream, adapter.Protocol(), facts.Requirements, facts.Body)
@@ -490,7 +491,12 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 
 		case result.FailureKind == proxy.FailureResponseInterrupted || result.FailureKind == proxy.FailureStreamIdleTimeout:
 			// 已提交的断流/空闲超时：绝不切换上游，按上游失败记账并进入 upstream_error。
-			coolingUntil, _ := s.Runtime.RecordCommittedFailure(recordCtx, upstream.ID, result.Usage, result.Metrics, result.RetryAfter, false)
+			failureReason := runtime.CooldownReasonTransport
+			if result.FailureKind == proxy.FailureStreamIdleTimeout {
+				failureReason = runtime.CooldownReasonStreamIdle
+			}
+			coolingUntil, _ := s.Runtime.RecordCommittedFailureWithContext(recordCtx, upstream.ID, result.Usage, result.Metrics, result.RetryAfter,
+				runtime.FailureContext{Reason: failureReason, StartedAt: attemptStarted, CredentialFP: credentialFP})
 			cancelRecord()
 			totalUsage = result.Usage
 			kind := proxy.FailureResponseInterrupted
@@ -531,7 +537,8 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 				entry.Error = ""
 				recorder.Terminate(trace.TerminalCompleted, nil)
 			case result.Status == http.StatusUnauthorized || result.Status == http.StatusForbidden:
-				coolingUntil, _ := s.Runtime.RecordCommittedFailure(recordCtx, upstream.ID, result.Usage, result.Metrics, result.RetryAfter, true)
+				coolingUntil, _ := s.Runtime.RecordCommittedFailureWithContext(recordCtx, upstream.ID, result.Usage, result.Metrics, result.RetryAfter,
+					runtime.FailureContext{Reason: runtime.CooldownReasonPermission, StartedAt: attemptStarted, CredentialFP: credentialFP})
 				outcome.ErrorKind = "response"
 				outcome.Cooled = coolingUntil != nil
 				outcome.RetryDecision = trace.DecisionStop
@@ -542,7 +549,8 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 				entry.Error = ""
 				recorder.Terminate(trace.TerminalUpstreamError, nil)
 			case result.Status == http.StatusTooManyRequests || result.Status >= 500 || result.Status == http.StatusRequestTimeout:
-				coolingUntil, _ := s.Runtime.RecordCommittedFailure(recordCtx, upstream.ID, result.Usage, result.Metrics, result.RetryAfter, false)
+				coolingUntil, _ := s.Runtime.RecordCommittedFailureWithContext(recordCtx, upstream.ID, result.Usage, result.Metrics, result.RetryAfter,
+					runtime.FailureContext{Reason: runtime.CooldownReasonForStatus(result.Status, false), StartedAt: attemptStarted, CredentialFP: credentialFP})
 				outcome.ErrorKind = "response"
 				outcome.Cooled = coolingUntil != nil
 				outcome.RetryDecision = trace.DecisionStop
@@ -568,13 +576,13 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 
 		// 未提交失败：冷却/健康记账与 retry_on 解耦，无论是否切换都先记失败。
 		responded := result.Status != 0
-		permissionClass := result.Status == http.StatusUnauthorized || result.Status == http.StatusForbidden
 		retryAllowed := (result.Transport && retryPolicy.Transport) || (responded && retryPolicy.RetryStatus(result.Status))
 		var retryAfter *time.Time
 		if responded {
 			retryAfter = result.RetryAfter
 		}
-		coolingUntil, _ := s.Runtime.RecordFailureClass(recordCtx, upstream.ID, result.Usage, result.Metrics, retryAfter, responded, permissionClass)
+		coolingUntil, _ := s.Runtime.RecordFailureWithContext(recordCtx, upstream.ID, result.Usage, result.Metrics, retryAfter, responded,
+			runtime.FailureContext{Reason: runtime.CooldownReasonForStatus(result.Status, result.Transport || !responded), StartedAt: attemptStarted, CredentialFP: credentialFP})
 		cancelRecord()
 		outcome.Cooled = coolingUntil != nil
 		outcome.ErrorKind = "response"

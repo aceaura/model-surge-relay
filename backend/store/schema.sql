@@ -73,6 +73,10 @@ CREATE TABLE IF NOT EXISTS upstream_runtime (
     latency_samples      BIGINT NOT NULL DEFAULT 0,
     throughput_samples   BIGINT NOT NULL DEFAULT 0,
     performance_updated_at TIMESTAMPTZ,
+    cooldown_level       INTEGER NOT NULL DEFAULT 0,
+    cooldown_reason      TEXT NOT NULL DEFAULT '',
+    cooldown_base_seconds INTEGER NOT NULL DEFAULT 0,
+    credential_fingerprint TEXT NOT NULL DEFAULT '',
     updated_at           TIMESTAMPTZ NOT NULL
 );
 
@@ -83,6 +87,10 @@ ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS last_throughput_tps DOUBLE
 ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS latency_samples BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS throughput_samples BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS performance_updated_at TIMESTAMPTZ;
+ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS cooldown_level INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS cooldown_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS cooldown_base_seconds INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS credential_fingerprint TEXT NOT NULL DEFAULT '';
 
 -- Windowed usage starts empty on upgrade. Historical cumulative counters are
 -- intentionally not backfilled because their window boundaries are unknowable.

@@ -9,6 +9,18 @@ import '../ui/feedback.dart';
 import '../ui/styled_dropdown.dart';
 import '../ui/summary_band.dart';
 
+String cooldownReasonLabel(String reason) => switch (reason) {
+  'rate_limit' => '限流',
+  'permission' => '权限拒绝',
+  'upstream_5xx' => '上游 5xx',
+  'transport' => '传输失败',
+  'stream_idle' => '流空闲超时',
+  'manual' => '手动冷却',
+  _ => '—',
+};
+
+String cooldownLevelLabel(int level) => level <= 0 ? '基础档' : '第 $level 档';
+
 class UpstreamHealthTab extends StatefulWidget {
   const UpstreamHealthTab({
     super.key,
@@ -255,6 +267,11 @@ class _UpstreamHealthTabState extends State<UpstreamHealthTab> {
                   '$count 个 Upstream',
                   style: TextStyle(fontSize: 12, color: t.faint),
                 ),
+                Text(
+                  '同因连续失败升档（封顶 15 分钟），成功或更换 API Key 自动清零',
+                  key: const Key('upstream-health-ladder-note'),
+                  style: TextStyle(fontSize: 12, color: t.dim),
+                ),
               ],
             ),
           ),
@@ -400,6 +417,7 @@ class _UpstreamHealthTabState extends State<UpstreamHealthTab> {
         DataColumn(label: Text('状态')),
         DataColumn(label: Text('冷却截止')),
         DataColumn(label: Text('连续失败'), numeric: true),
+        DataColumn(label: Text('档位 / 原因')),
         DataColumn(label: Text('输入 tokens'), numeric: true),
         DataColumn(label: Text('输出 tokens'), numeric: true),
         DataColumn(label: Text('缓存读取 tokens'), numeric: true),
@@ -451,6 +469,31 @@ class _UpstreamHealthTabState extends State<UpstreamHealthTab> {
                 ),
               ),
               DataCell(Text('${state.consecutiveFailures}')),
+              DataCell(
+                SizedBox(
+                  width: 104,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        cooldownLevelLabel(state.cooldownLevel),
+                        key: Key('runtime-cooldown-level-${state.upstreamId}'),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: state.cooldownLevel > 0 ? t.warnInk : t.ink,
+                        ),
+                      ),
+                      Text(
+                        cooldownReasonLabel(state.cooldownReason),
+                        key: Key('runtime-cooldown-reason-${state.upstreamId}'),
+                        style: TextStyle(fontSize: 11, color: t.dim),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
               DataCell(Text('${state.usage.inputTokens}')),
               DataCell(Text('${state.usage.outputTokens}')),
               DataCell(Text('${state.usage.cacheReadTokens}')),

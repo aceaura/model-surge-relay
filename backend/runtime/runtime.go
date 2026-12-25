@@ -36,17 +36,18 @@ type Manager struct {
 	inflight       map[string]int64
 	reservedTokens map[string]int64
 
-	flushMu         sync.Mutex
-	localMu         sync.Mutex
-	probeLeases     map[string]time.Time
-	activeProbes    map[string]time.Time
-	unflushed       map[string][]localOp
-	localStates     map[string]domain.Runtime
-	localWindows    map[string]UsageWindows
-	localWindowsMin time.Time
-	localWindowsDay time.Time
-	lastUpstreams   []domain.Upstream
-	lastLocations   map[string][]domain.Policy
+	flushMu          sync.Mutex
+	localMu          sync.Mutex
+	probeLeases      map[string]time.Time
+	activeProbes     map[string]time.Time
+	unflushed        map[string][]localOp
+	localStates      map[string]domain.Runtime
+	credFingerprints map[string]string
+	localWindows     map[string]UsageWindows
+	localWindowsMin  time.Time
+	localWindowsDay  time.Time
+	lastUpstreams    []domain.Upstream
+	lastLocations    map[string][]domain.Policy
 }
 
 // New accepts either the current CooldownFunc or the legacy threshold and
@@ -195,19 +196,24 @@ func ensureState(ctx context.Context, tx pgx.Tx, upstreamID string, now time.Tim
 	return err
 }
 
+var errNoRuntimeRow = errors.New("ensure upstream runtime row")
+
 func stateForUpdate(ctx context.Context, tx pgx.Tx, upstreamID string) (domain.Runtime, error) {
 	state := domain.Runtime{UpstreamID: upstreamID}
 	var ttftEWMAms, lastTTFTms *float64
 	err := tx.QueryRow(ctx, `SELECT cooling_until, consecutive_failures, input_tokens,
 		output_tokens, cache_read_tokens, request_count, ttft_ewma_ms, throughput_ewma_tps,
 		last_ttft_ms, last_throughput_tps, latency_samples, throughput_samples,
-		performance_updated_at, updated_at, success_ewma, probe_until FROM upstream_runtime WHERE upstream_id = $1 FOR UPDATE`, upstreamID).
+		performance_updated_at, updated_at, success_ewma, probe_until,
+		cooldown_level, cooldown_reason, cooldown_base_seconds, credential_fingerprint
+		FROM upstream_runtime WHERE upstream_id = $1 FOR UPDATE`, upstreamID).
 		Scan(&state.CoolingUntil, &state.ConsecutiveFailures, &state.Usage.InputTokens, &state.Usage.OutputTokens,
 			&state.Usage.CacheReadTokens, &state.Usage.RequestCount, &ttftEWMAms, &state.ThroughputEWMA,
 			&lastTTFTms, &state.LastThroughputTPS, &state.LatencySamples, &state.ThroughputSamples,
-			&state.PerformanceUpdatedAt, &state.UpdatedAt, &state.SuccessEWMA, &state.ProbeUntil)
+			&state.PerformanceUpdatedAt, &state.UpdatedAt, &state.SuccessEWMA, &state.ProbeUntil,
+			&state.CooldownLevel, &state.CooldownReason, &state.CooldownBaseSeconds, &state.CredentialFingerprint)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.Runtime{}, errors.New("ensure upstream runtime row")
+		return domain.Runtime{}, errNoRuntimeRow
 	}
 	if err != nil {
 		return domain.Runtime{}, err
@@ -227,11 +233,14 @@ func saveState(ctx context.Context, tx pgx.Tx, state domain.Runtime) error {
 		cache_read_tokens = $6, request_count = $7, ttft_ewma_ms = $8,
 		throughput_ewma_tps = $9, last_ttft_ms = $10, last_throughput_tps = $11,
 		latency_samples = $12, throughput_samples = $13, performance_updated_at = $14,
-		updated_at = $15, success_ewma = $16, probe_until = $17 WHERE upstream_id = $1`,
+		updated_at = $15, success_ewma = $16, probe_until = $17,
+		cooldown_level = $18, cooldown_reason = $19, cooldown_base_seconds = $20,
+		credential_fingerprint = $21 WHERE upstream_id = $1`,
 		state.UpstreamID, state.CoolingUntil, state.ConsecutiveFailures, state.Usage.InputTokens, state.Usage.OutputTokens,
 		state.Usage.CacheReadTokens, state.Usage.RequestCount, millisecondsFromDuration(state.TTFTEWMA), state.ThroughputEWMA,
 		millisecondsFromDuration(state.LastTTFT), state.LastThroughputTPS, state.LatencySamples, state.ThroughputSamples,
-		state.PerformanceUpdatedAt, state.UpdatedAt, state.SuccessEWMA, state.ProbeUntil)
+		state.PerformanceUpdatedAt, state.UpdatedAt, state.SuccessEWMA, state.ProbeUntil,
+		state.CooldownLevel, state.CooldownReason, state.CooldownBaseSeconds, state.CredentialFingerprint)
 	return err
 }
 
@@ -415,6 +424,10 @@ func (m *Manager) List(ctx context.Context) ([]domain.RuntimeView, error) {
 			view.SuccessRate = cloneFloat(state.SuccessEWMA)
 			view.HalfOpen = state.HalfOpen
 			view.ProbeUntil = cloneTime(state.ProbeUntil)
+			view.CooldownLevel = state.CooldownLevel
+			view.CooldownReason = state.CooldownReason
+			view.CooldownBaseSeconds = state.CooldownBaseSeconds
+			view.CredentialFingerprint = state.CredentialFingerprint
 		}
 		views = append(views, view)
 	}

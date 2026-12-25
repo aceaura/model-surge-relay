@@ -1943,6 +1943,10 @@ class RuntimeState {
     this.policyNames = const [],
     this.coolingUntil,
     this.consecutiveFailures = 0,
+    this.cooldownLevel = 0,
+    this.cooldownReason = '',
+    this.cooldownBaseSeconds = 0,
+    this.credentialFingerprint = '',
     this.usage = const Usage(),
     this.inflight,
     this.ttftMs,
@@ -1960,6 +1964,10 @@ class RuntimeState {
   final bool cooling;
   final DateTime? coolingUntil;
   final int consecutiveFailures;
+  final int cooldownLevel;
+  final String cooldownReason;
+  final int cooldownBaseSeconds;
+  final String credentialFingerprint;
   final Usage usage;
   final int? inflight;
   final double? ttftMs;
@@ -1977,6 +1985,10 @@ class RuntimeState {
     cooling: _bool(json['cooling']),
     coolingUntil: _time(json['cooling_until']),
     consecutiveFailures: _int(json['consecutive_failures']),
+    cooldownLevel: _intOr(json['cooldown_level'], 0),
+    cooldownReason: _str(json['cooldown_reason']),
+    cooldownBaseSeconds: _intOr(json['cooldown_base_seconds'], 0),
+    credentialFingerprint: _str(json['credential_fingerprint']),
     usage: json['usage'] is Map<String, dynamic>
         ? Usage.fromJson(json['usage'] as Map<String, dynamic>)
         : const Usage(),

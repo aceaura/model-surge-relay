@@ -308,11 +308,51 @@ func (s *Store) UpdateUpstream(ctx context.Context, id string, input domain.Upst
 	effortBudgets, _ := json.Marshal(input.EffortBudgets)
 	capabilities, _ := json.Marshal(input.Capabilities)
 	strip, _ := json.Marshal(nonNilStrip(input.Strip))
-	upstream, err := scanUpstream(s.pool.QueryRow(ctx, `UPDATE upstreams SET name = $1, protocol = $2, base_url = $3,
+
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return domain.Upstream{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var oldAPIKey string
+	if err := tx.QueryRow(ctx, `SELECT api_key FROM upstreams WHERE id = $1 FOR UPDATE`, id).Scan(&oldAPIKey); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.Upstream{}, apperr.New(apperr.NotFound, "upstream not found")
+		}
+		return domain.Upstream{}, err
+	}
+	newAPIKey := *input.APIKey
+	oldFP := domain.CredentialFingerprint(oldAPIKey)
+	newFP := domain.CredentialFingerprint(newAPIKey)
+	storedFP := ""
+	var runtimeID string
+	err = tx.QueryRow(ctx, `SELECT upstream_id, credential_fingerprint FROM upstream_runtime WHERE upstream_id = $1`, id).
+		Scan(&runtimeID, &storedFP)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return domain.Upstream{}, err
+	}
+	credentialChanged := oldFP != newFP || (storedFP != "" && storedFP != newFP)
+	switch {
+	case credentialChanged:
+		// Never insert a runtime row here so untouched upstreams keep HasRecord=false.
+		if _, err := tx.Exec(ctx, `UPDATE upstream_runtime SET cooling_until = NULL, probe_until = NULL,
+			consecutive_failures = 0, success_ewma = NULL, cooldown_level = 0, cooldown_reason = '',
+			cooldown_base_seconds = 0, credential_fingerprint = $2 WHERE upstream_id = $1`, id, newFP); err != nil {
+			return domain.Upstream{}, err
+		}
+	case storedFP == "" && runtimeID != "":
+		if _, err := tx.Exec(ctx, `UPDATE upstream_runtime SET credential_fingerprint = $2
+			WHERE upstream_id = $1 AND credential_fingerprint = ''`, id, newFP); err != nil {
+			return domain.Upstream{}, err
+		}
+	}
+
+	upstream, err := scanUpstream(tx.QueryRow(ctx, `UPDATE upstreams SET name = $1, protocol = $2, base_url = $3,
 		api_key = $4, native_model = $5, logo = $6::jsonb, routing = $7::jsonb, headers_json = $8::jsonb, defaults = $9::jsonb,
 		overrides = $10::jsonb, efforts = $11::jsonb, effort_format = $12, effort_in = $13, effort_off = $14,
 		effort_budgets = $15::jsonb, effort_enabled = $16, capabilities = $17::jsonb, strip = $18::jsonb, enabled = $19, updated_at = $20 WHERE id = $21
-		RETURNING `+upstreamColumns, strings.TrimSpace(input.Name), input.Protocol, cleanBaseURL(input.BaseURL), *input.APIKey,
+		RETURNING `+upstreamColumns, strings.TrimSpace(input.Name), input.Protocol, cleanBaseURL(input.BaseURL), newAPIKey,
 		strings.TrimSpace(input.NativeModel), string(logo), string(routing), string(headers), string(defaults), string(overrides),
 		string(efforts), input.EffortFormat, input.EffortIn, input.EffortOff, string(effortBudgets), input.EffortEnabled,
 		string(capabilities), string(strip), input.Enabled, now, id))
@@ -320,6 +360,9 @@ func (s *Store) UpdateUpstream(ctx context.Context, id string, input domain.Upst
 		return domain.Upstream{}, apperr.New(apperr.NotFound, "upstream not found")
 	}
 	if err != nil {
+		return domain.Upstream{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return domain.Upstream{}, err
 	}
 	s.invalidateRoutes(ctx)

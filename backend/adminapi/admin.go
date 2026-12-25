@@ -146,10 +146,25 @@ func (s *Server) updateUpstream(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &input) {
 		return
 	}
-	upstream, err := s.Store.UpdateUpstream(r.Context(), r.PathValue("id"), input)
+	id := r.PathValue("id")
+	prevKnown := false
+	prevFP := ""
+	if s.Runtime != nil {
+		if prev, err := s.Store.GetUpstream(r.Context(), id); err == nil {
+			prevKnown = true
+			prevFP = domain.CredentialFingerprint(prev.APIKey)
+		}
+	}
+	upstream, err := s.Store.UpdateUpstream(r.Context(), id, input)
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	if s.Runtime != nil {
+		newFP := domain.CredentialFingerprint(upstream.APIKey)
+		if !prevKnown || prevFP != newFP {
+			s.Runtime.NoteCredentialChanged(upstream.ID, newFP)
+		}
 	}
 	writeJSON(w, http.StatusOK, upstream.Read())
 }

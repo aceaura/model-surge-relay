@@ -44,6 +44,10 @@ type localOp struct {
 	responded       bool
 	permissionClass bool
 	isProbe         bool
+	reason          string
+	startedAt       time.Time
+	credentialFP    string
+	suppressHealth  bool
 }
 
 func (m *Manager) initLocalLocked() {
@@ -58,6 +62,9 @@ func (m *Manager) initLocalLocked() {
 	}
 	if m.localStates == nil {
 		m.localStates = make(map[string]domain.Runtime)
+	}
+	if m.credFingerprints == nil {
+		m.credFingerprints = make(map[string]string)
 	}
 	if m.localWindows == nil {
 		m.localWindows = make(map[string]UsageWindows)
@@ -114,6 +121,11 @@ func effectiveCooldown(cooldown time.Duration) time.Duration {
 func (m *Manager) applyOpToState(state *domain.Runtime, op localOp, threshold int, cooldown time.Duration) (winUsage domain.Usage, winReq int64, touchWin bool) {
 	now := op.at.UTC().Truncate(time.Microsecond)
 	cooldown = effectiveCooldown(cooldown)
+	reason := NormalizeCooldownReason(op.reason)
+	isPermission := op.permissionClass || reason == CooldownReasonPermission
+	if isPermission {
+		reason = CooldownReasonPermission
+	}
 
 	switch op.kind {
 	case opSuccess, opFinal, opUsageOnly:
@@ -123,10 +135,21 @@ func (m *Manager) applyOpToState(state *domain.Runtime, op localOp, threshold in
 		state.Usage.CacheReadTokens += u.CacheReadTokens
 		state.Usage.RequestCount++
 		state.UpdatedAt = now
+		if op.kind == opSuccess && isStaleCredentialOp(state, op) {
+			// Success from an attempt started under the previous credential must
+			// not clear the new credential's cooldown or overwrite its fingerprint.
+			return u, 1, true
+		}
 		if op.kind == opSuccess {
 			state.CoolingUntil = nil
 			state.ConsecutiveFailures = 0
 			state.ProbeUntil = nil
+			state.CooldownLevel = 0
+			state.CooldownReason = ""
+			state.CooldownBaseSeconds = 0
+			if op.credentialFP != "" {
+				state.CredentialFingerprint = op.credentialFP
+			}
 			applyPerformance(state, op.metrics, now)
 			state.SuccessEWMA = nextSuccessEWMA(state.SuccessEWMA, true)
 			anchor := now
@@ -146,6 +169,25 @@ func (m *Manager) applyOpToState(state *domain.Runtime, op localOp, threshold in
 		return u, u.RequestCount, true
 
 	case opFailure, opCommittedFailure:
+		responded := op.responded || op.kind == opCommittedFailure
+		staleCredential := isStaleCredentialOp(state, op)
+		if staleCredential {
+			if responded {
+				u := estimateUsage(op.usage, op.metrics)
+				state.Usage.InputTokens += u.InputTokens
+				state.Usage.OutputTokens += u.OutputTokens
+				state.Usage.CacheReadTokens += u.CacheReadTokens
+				state.Usage.RequestCount++
+				return u, 1, true
+			}
+			return domain.Usage{}, 0, false
+		}
+		if op.credentialFP != "" && state.CredentialFingerprint == "" {
+			state.CredentialFingerprint = op.credentialFP
+		}
+
+		prevCoolingUntil := cloneTime(state.CoolingUntil)
+		wasCooling := prevCoolingUntil != nil && now.Before(*prevCoolingUntil)
 		state.ConsecutiveFailures++
 		state.SuccessEWMA = nextSuccessEWMA(state.SuccessEWMA, false)
 		state.PerformanceUpdatedAt = &now
@@ -158,12 +200,21 @@ func (m *Manager) applyOpToState(state *domain.Runtime, op localOp, threshold in
 		retryAfterOK := trustedRetryAfter(now, op.retryAfter)
 		switch {
 		case op.isProbe:
-			until := now.Add(cooldown)
+			level := state.CooldownLevel
+			if level < 0 {
+				level = 0
+			}
+			until := now.Add(ladderCooldownDuration(cooldown, level, state.UpstreamID, now))
 			state.CoolingUntil = later(state.CoolingUntil, &until)
 			if retryAfterOK {
 				state.CoolingUntil = later(state.CoolingUntil, op.retryAfter)
 			}
-		case op.permissionClass:
+			state.CooldownLevel = level
+			if reason != "" {
+				state.CooldownReason = reason
+			}
+			state.CooldownBaseSeconds = int(cooldown / time.Second)
+		case isPermission:
 			d := cooldown
 			if d > 30*time.Second {
 				d = 30 * time.Second
@@ -182,16 +233,48 @@ func (m *Manager) applyOpToState(state *domain.Runtime, op localOp, threshold in
 			if retryAfterOK {
 				state.CoolingUntil = later(state.CoolingUntil, op.retryAfter)
 			}
+			if state.ConsecutiveFailures >= th || retryAfterOK {
+				state.CooldownLevel = 0
+				state.CooldownReason = CooldownReasonPermission
+				state.CooldownBaseSeconds = int(d / time.Second)
+			}
 		default:
 			if retryAfterOK {
 				state.CoolingUntil = later(state.CoolingUntil, op.retryAfter)
+				if reason != "" {
+					state.CooldownReason = reason
+				}
+				state.CooldownBaseSeconds = int(cooldown / time.Second)
 			} else if threshold > 0 && state.ConsecutiveFailures >= threshold {
-				until := now.Add(cooldown)
-				state.CoolingUntil = later(state.CoolingUntil, &until)
+				lateInflight := !op.startedAt.IsZero() && prevCoolingUntil != nil && op.startedAt.Before(*prevCoolingUntil)
+				switch {
+				case lateInflight:
+					if wasCooling {
+						state.CoolingUntil = later(state.CoolingUntil, prevCoolingUntil)
+					}
+				case wasCooling:
+					d := ladderCooldownDuration(cooldown, state.CooldownLevel, state.UpstreamID, now)
+					until := now.Add(d)
+					state.CoolingUntil = later(state.CoolingUntil, &until)
+					state.CooldownBaseSeconds = int(cooldown / time.Second)
+				default:
+					nextLevel := 0
+					if prevCoolingUntil != nil && state.CooldownReason == reason {
+						nextLevel = state.CooldownLevel + 1
+						if nextLevel > maxCooldownLevel {
+							nextLevel = maxCooldownLevel
+						}
+					}
+					state.CooldownLevel = nextLevel
+					state.CooldownReason = reason
+					state.CooldownBaseSeconds = int(cooldown / time.Second)
+					d := ladderCooldownDuration(cooldown, nextLevel, state.UpstreamID, now)
+					until := now.Add(d)
+					state.CoolingUntil = later(state.CoolingUntil, &until)
+				}
 			}
 		}
 
-		responded := op.responded || op.kind == opCommittedFailure
 		if responded {
 			u := estimateUsage(op.usage, op.metrics)
 			state.Usage.InputTokens += u.InputTokens
@@ -207,6 +290,9 @@ func (m *Manager) applyOpToState(state *domain.Runtime, op localOp, threshold in
 		state.ProbeUntil = nil
 		state.ConsecutiveFailures = 0
 		state.SuccessEWMA = nil
+		state.CooldownLevel = 0
+		state.CooldownReason = ""
+		state.CooldownBaseSeconds = 0
 		if !state.UpdatedAt.IsZero() {
 			state.UpdatedAt = now
 		}
@@ -215,12 +301,41 @@ func (m *Manager) applyOpToState(state *domain.Runtime, op localOp, threshold in
 	return domain.Usage{}, 0, false
 }
 
+func isStaleCredentialOp(state *domain.Runtime, op localOp) bool {
+	if op.suppressHealth {
+		return true
+	}
+	return op.credentialFP != "" && state.CredentialFingerprint != "" && op.credentialFP != state.CredentialFingerprint
+}
+
+func (m *Manager) seedKnownCredentialFP(upstreamID string, state *domain.Runtime) {
+	if state.CredentialFingerprint != "" {
+		return
+	}
+	m.localMu.Lock()
+	m.initLocalLocked()
+	known := m.credFingerprints[upstreamID]
+	m.localMu.Unlock()
+	if known != "" {
+		state.CredentialFingerprint = known
+	}
+}
+
 func (m *Manager) applyOpInTx(ctx context.Context, tx pgx.Tx, upstreamID string, op localOp, threshold int, cooldown time.Duration) (domain.Runtime, bool, error) {
 	if op.kind == opResetHealth {
-		_, err := tx.Exec(ctx, `UPDATE upstream_runtime SET cooling_until = NULL,
-			probe_until = NULL, consecutive_failures = 0, success_ewma = NULL,
-			updated_at = $1 WHERE upstream_id = $2`, op.at, upstreamID)
-		return domain.Runtime{UpstreamID: upstreamID}, false, err
+		state, err := stateForUpdate(ctx, tx, upstreamID)
+		if errors.Is(err, errNoRuntimeRow) {
+			return domain.Runtime{UpstreamID: upstreamID}, false, nil
+		}
+		if err != nil {
+			return domain.Runtime{}, false, err
+		}
+		m.seedKnownCredentialFP(upstreamID, &state)
+		m.applyOpToState(&state, op, threshold, cooldown)
+		if err := saveState(ctx, tx, state); err != nil {
+			return domain.Runtime{}, false, err
+		}
+		return state, false, nil
 	}
 	if err := ensureState(ctx, tx, upstreamID, op.at); err != nil {
 		return domain.Runtime{}, false, err
@@ -229,9 +344,11 @@ func (m *Manager) applyOpInTx(ctx context.Context, tx pgx.Tx, upstreamID string,
 	if err != nil {
 		return domain.Runtime{}, false, err
 	}
+	m.seedKnownCredentialFP(upstreamID, &state)
 	if (op.kind == opFailure || op.kind == opCommittedFailure) && state.ProbeUntil != nil && state.ProbeUntil.After(op.at) {
 		op.isProbe = true
 	}
+	staleBefore := isStaleCredentialOp(&state, op)
 	winUsage, winReq, touchWin := m.applyOpToState(&state, op, threshold, cooldown)
 	if err := saveState(ctx, tx, state); err != nil {
 		return domain.Runtime{}, false, err
@@ -241,7 +358,7 @@ func (m *Manager) applyOpInTx(ctx context.Context, tx pgx.Tx, upstreamID string,
 			return domain.Runtime{}, false, err
 		}
 	}
-	return state, op.isProbe, nil
+	return state, op.isProbe && !staleBefore, nil
 }
 
 func (m *Manager) execOpsPG(ctx context.Context, upstreamID string, ops []localOp, threshold int, cooldown time.Duration) (domain.Runtime, bool, error) {
@@ -309,13 +426,17 @@ func (m *Manager) runWriteOp(ctx context.Context, upstreamID string, op localOp)
 
 	m.localMu.Lock()
 	m.initLocalLocked()
-	if op.isProbe || committedPrb {
-		delete(m.activeProbes, upstreamID)
-		delete(m.probeLeases, upstreamID)
-	}
-	if op.kind == opSuccess {
-		delete(m.activeProbes, upstreamID)
-		delete(m.probeLeases, upstreamID)
+	if pgErr == nil {
+		if (op.isProbe || committedPrb || op.kind == opSuccess) && !isStaleCredentialOp(&committed, op) {
+			delete(m.activeProbes, upstreamID)
+			delete(m.probeLeases, upstreamID)
+		}
+	} else {
+		localSt := m.localStates[upstreamID]
+		if !isStaleCredentialOp(&localSt, op) && (op.isProbe || op.kind == opSuccess) {
+			delete(m.activeProbes, upstreamID)
+			delete(m.probeLeases, upstreamID)
+		}
 	}
 
 	if pgErr == nil {
@@ -324,6 +445,7 @@ func (m *Manager) runWriteOp(ctx context.Context, upstreamID string, op localOp)
 		switch op.kind {
 		case opResetHealth:
 			st := m.localStates[upstreamID]
+			st.UpstreamID = upstreamID
 			m.applyOpToState(&st, op, threshold, cooldown)
 			m.localStates[upstreamID] = st
 		default:
@@ -501,7 +623,8 @@ func (m *Manager) readRuntimePG(ctx context.Context) (map[string]domain.Runtime,
 	rows, err := m.Store.Pool().Query(ctx, `SELECT upstream_id, cooling_until, consecutive_failures,
 		input_tokens, output_tokens, cache_read_tokens, request_count, ttft_ewma_ms,
 		throughput_ewma_tps, last_ttft_ms, last_throughput_tps, latency_samples,
-		throughput_samples, performance_updated_at, updated_at, success_ewma, probe_until
+		throughput_samples, performance_updated_at, updated_at, success_ewma, probe_until,
+		cooldown_level, cooldown_reason, cooldown_base_seconds, credential_fingerprint
 		FROM upstream_runtime`)
 	if err != nil {
 		return nil, err
@@ -514,7 +637,8 @@ func (m *Manager) readRuntimePG(ctx context.Context) (map[string]domain.Runtime,
 		if err := rows.Scan(&state.UpstreamID, &state.CoolingUntil, &state.ConsecutiveFailures, &state.Usage.InputTokens,
 			&state.Usage.OutputTokens, &state.Usage.CacheReadTokens, &state.Usage.RequestCount, &ttftEWMAms,
 			&state.ThroughputEWMA, &lastTTFTms, &state.LastThroughputTPS, &state.LatencySamples,
-			&state.ThroughputSamples, &state.PerformanceUpdatedAt, &state.UpdatedAt, &state.SuccessEWMA, &state.ProbeUntil); err != nil {
+			&state.ThroughputSamples, &state.PerformanceUpdatedAt, &state.UpdatedAt, &state.SuccessEWMA, &state.ProbeUntil,
+			&state.CooldownLevel, &state.CooldownReason, &state.CooldownBaseSeconds, &state.CredentialFingerprint); err != nil {
 			return nil, err
 		}
 		state.TTFTEWMA = durationFromMilliseconds(ttftEWMAms)
@@ -853,20 +977,80 @@ func (m *Manager) ClaimHalfOpenProbe(ctx context.Context, upstreamID string) (bo
 	return true, nil
 }
 
+// FailureContext carries attempt provenance for cooldown attribution. All
+// timestamps and fingerprints are captured at request/attempt start so queued
+// ops replay deterministically across PG outages and credential changes.
+type FailureContext struct {
+	Reason       string
+	StartedAt    time.Time
+	CredentialFP string
+}
+
+func legacyFailureContext(permissionClass bool) FailureContext {
+	if permissionClass {
+		return FailureContext{Reason: CooldownReasonPermission}
+	}
+	return FailureContext{}
+}
+
 func (m *Manager) RecordCommittedFailure(ctx context.Context, upstreamID string, usage domain.Usage, metrics domain.AttemptMetrics, retryAfter *time.Time, permissionClass bool) (coolingUntil *time.Time, err error) {
+	return m.RecordCommittedFailureWithContext(ctx, upstreamID, usage, metrics, retryAfter, legacyFailureContext(permissionClass))
+}
+
+func (m *Manager) RecordCommittedFailureWithContext(ctx context.Context, upstreamID string, usage domain.Usage, metrics domain.AttemptMetrics, retryAfter *time.Time, fctx FailureContext) (coolingUntil *time.Time, err error) {
 	return m.runWriteOp(ctx, upstreamID, localOp{
 		kind: opCommittedFailure, at: m.now(), usage: usage, metrics: metrics,
-		retryAfter: retryAfter, responded: true, permissionClass: permissionClass,
+		retryAfter: retryAfter, responded: true, permissionClass: fctx.Reason == CooldownReasonPermission,
+		reason: fctx.Reason, startedAt: fctx.StartedAt, credentialFP: fctx.CredentialFP,
 	})
 }
 
 // RecordFailureClass records a failed attempt (committed or withheld) with
 // explicit token-estimating metrics and permission-class cooldown separation.
 func (m *Manager) RecordFailureClass(ctx context.Context, upstreamID string, usage domain.Usage, metrics domain.AttemptMetrics, retryAfter *time.Time, responded bool, permissionClass bool) (coolingUntil *time.Time, err error) {
+	return m.RecordFailureWithContext(ctx, upstreamID, usage, metrics, retryAfter, responded, legacyFailureContext(permissionClass))
+}
+
+func (m *Manager) RecordFailureWithContext(ctx context.Context, upstreamID string, usage domain.Usage, metrics domain.AttemptMetrics, retryAfter *time.Time, responded bool, fctx FailureContext) (coolingUntil *time.Time, err error) {
 	return m.runWriteOp(ctx, upstreamID, localOp{
 		kind: opFailure, at: m.now(), usage: usage, metrics: metrics,
-		retryAfter: retryAfter, responded: responded, permissionClass: permissionClass,
+		retryAfter: retryAfter, responded: responded, permissionClass: fctx.Reason == CooldownReasonPermission,
+		reason: fctx.Reason, startedAt: fctx.StartedAt, credentialFP: fctx.CredentialFP,
 	})
+}
+
+// NoteCredentialChanged drops local probe leases and mirrored cooldown state
+// after the upstream credential fingerprint changed, and marks queued failure
+// ops so replay only accounts their observed usage without re-cooling the new key.
+func (m *Manager) NoteCredentialChanged(upstreamID string, fingerprint string) {
+	m.localMu.Lock()
+	defer m.localMu.Unlock()
+	m.initLocalLocked()
+	delete(m.probeLeases, upstreamID)
+	delete(m.activeProbes, upstreamID)
+	if fingerprint != "" {
+		m.credFingerprints[upstreamID] = fingerprint
+	}
+	st := m.localStates[upstreamID]
+	st.UpstreamID = upstreamID
+	st.CoolingUntil = nil
+	st.ProbeUntil = nil
+	st.ConsecutiveFailures = 0
+	st.SuccessEWMA = nil
+	st.CooldownLevel = 0
+	st.CooldownReason = ""
+	st.CooldownBaseSeconds = 0
+	st.CredentialFingerprint = fingerprint
+	m.localStates[upstreamID] = st
+	ops := m.unflushed[upstreamID]
+	for i := range ops {
+		if ops[i].kind == opFailure || ops[i].kind == opCommittedFailure {
+			ops[i].suppressHealth = true
+		}
+	}
+	if len(ops) > 0 {
+		m.unflushed[upstreamID] = ops
+	}
 }
 
 func (m *Manager) RecordUsageOnly(ctx context.Context, upstreamID string, usage domain.Usage, metrics domain.AttemptMetrics) error {
