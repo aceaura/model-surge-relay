@@ -218,52 +218,144 @@ class _RequestSummary extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.tokens;
     final success = detail.statusClass == 'success';
+    final passthrough =
+        isClientPassthroughStatus(detail.status, detail.statusClass) ||
+        detail.statusClass == 'client_error';
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
       color: t.bg,
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _Pill(
-            label: success
-                ? statusClassLabelZh('success')
-                : (statusClassLabelZh(detail.statusClass).isNotEmpty
-                      ? statusClassLabelZh(detail.statusClass)
-                      : (detail.status >= 200 && detail.status < 300
-                            ? '成功'
-                            : statusClassLabelZh('upstream_error'))),
-            color: success
-                ? t.success
-                : (detail.statusClass == 'client_error' ||
-                          detail.statusClass == 'rejected'
-                      ? t.warnInk
-                      : t.danger),
-            background: success
-                ? t.successSoft
-                : (detail.statusClass == 'client_error' ||
-                          detail.statusClass == 'rejected'
-                      ? t.warnSoft
-                      : t.dangerSoft),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _Pill(
+                label: success
+                    ? statusClassLabelZh('success')
+                    : detail.statusClass == 'client_error'
+                    ? clientErrorSemanticLabelZh(
+                        detail.status,
+                        errorCode: detail.errorCode,
+                      )
+                    : (statusClassLabelZh(detail.statusClass).isNotEmpty
+                          ? statusClassLabelZh(detail.statusClass)
+                          : (detail.status >= 200 && detail.status < 300
+                                ? '成功'
+                                : statusClassLabelZh('upstream_error'))),
+                color: success
+                    ? t.success
+                    : (detail.statusClass == 'client_error' ||
+                              detail.statusClass == 'rejected'
+                          ? t.warnInk
+                          : t.danger),
+                background: success
+                    ? t.successSoft
+                    : (detail.statusClass == 'client_error' ||
+                              detail.statusClass == 'rejected'
+                          ? t.warnSoft
+                          : t.dangerSoft),
+              ),
+              Text('HTTP ${detail.status}', style: TextStyle(color: t.dim)),
+              if (errorCodeLabelZh(detail.errorCode).isNotEmpty)
+                Tooltip(
+                  message: detail.errorCode!,
+                  child: Text(
+                    errorCodeLabelZh(detail.errorCode),
+                    style: TextStyle(
+                      color: t.danger,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              Text('${detail.durationMs} ms', style: TextStyle(color: t.dim)),
+              Text(
+                '输入 ${detail.inputTokens} / 输出 ${detail.outputTokens} tokens',
+                style: TextStyle(color: t.dim),
+              ),
+              if (detail.upstreamName?.isNotEmpty ?? false)
+                Text(
+                  '最终上游 ${detail.upstreamName}',
+                  style: TextStyle(color: t.ink),
+                ),
+            ],
           ),
-          Text('HTTP ${detail.status}', style: TextStyle(color: t.dim)),
-          if (errorCodeLabelZh(detail.errorCode).isNotEmpty)
-            Tooltip(
-              message: detail.errorCode!,
-              child: Text(
-                errorCodeLabelZh(detail.errorCode),
-                style: TextStyle(color: t.danger, fontWeight: FontWeight.w600),
+          if (passthrough)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: ClientErrorNotice(
+                status: detail.status,
+                errorCode: detail.errorCode,
+                errorMessage: detail.errorMessage,
               ),
             ),
-          Text('${detail.durationMs} ms', style: TextStyle(color: t.dim)),
-          Text(
-            '输入 ${detail.inputTokens} / 输出 ${detail.outputTokens} tokens',
-            style: TextStyle(color: t.dim),
+        ],
+      ),
+    );
+  }
+}
+
+/// 普通 4xx 透传语义说明卡（纯展示层，不改变 status_class、冷却或重试行为）。
+class ClientErrorNotice extends StatelessWidget {
+  const ClientErrorNotice({
+    super.key,
+    required this.status,
+    this.errorCode,
+    this.errorMessage,
+  });
+
+  final int status;
+  final String? errorCode;
+  final String? errorMessage;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final message = errorMessage?.trim() ?? '';
+    return Container(
+      key: const Key('request-log-client-error-notice'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: t.warnSoft,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: t.warnInk.withValues(alpha: .25)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.info_outline, size: 16, color: t.warnInk),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'HTTP $status · ${clientErrorSemanticLabelZh(status, errorCode: errorCode)}',
+                  style: TextStyle(
+                    color: t.warnInk,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  clientErrorExplanationZh(status, errorCode: errorCode),
+                  style: TextStyle(color: t.ink, fontSize: 12, height: 1.45),
+                ),
+                if (message.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    '上游返回信息：$message',
+                    style: TextStyle(color: t.dim, fontSize: 11.5),
+                  ),
+                ],
+              ],
+            ),
           ),
-          if (detail.upstreamName?.isNotEmpty ?? false)
-            Text('最终上游 ${detail.upstreamName}', style: TextStyle(color: t.ink)),
         ],
       ),
     );
@@ -494,6 +586,8 @@ class _AttemptDetail extends StatelessWidget {
           facts: [
             ('开始时间', _stamp(outcome.startedAt)),
             ('HTTP 状态', '${outcome.status}'),
+            if (isClientPassthroughStatus(outcome.status, ''))
+              ('客户端语义', clientErrorSemanticLabelZh(outcome.status)),
             ('首字节', _milliseconds(outcome.ttfbMs)),
             ('总耗时', '${outcome.durationMs} ms'),
             ('错误类别', outcome.errorKind ?? '—'),
@@ -573,14 +667,25 @@ class _FinalResult extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final terminal = detail.trace.terminal;
+    final passthrough =
+        isClientPassthroughStatus(detail.status, detail.statusClass) ||
+        detail.statusClass == 'client_error';
+    final reasonText = passthrough && terminal.reason == 'completed'
+        ? '透传上游客户端错误（流程结束）'
+        : terminal.reason.isEmpty
+        ? '—'
+        : terminalReasonLabelZh(terminal.reason);
     return _FactWrap(
       facts: [
-        (
-          '终止原因',
-          terminal.reason.isEmpty
-              ? '—'
-              : terminalReasonLabelZh(terminal.reason),
-        ),
+        ('终止原因', reasonText),
+        if (passthrough)
+          (
+            '客户端错误语义',
+            clientErrorSemanticLabelZh(
+              detail.status,
+              errorCode: terminal.errorCode ?? detail.errorCode,
+            ),
+          ),
         ('HTTP 状态', '${terminal.status}'),
         ('错误码', _errorCodeText(terminal.errorCode ?? detail.errorCode)),
         ('错误信息', detail.errorMessage ?? '—'),

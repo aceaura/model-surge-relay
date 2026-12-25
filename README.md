@@ -124,13 +124,15 @@ API Key 在创建、编辑和拷贝上游时均为必填项，必须手动输入
   {"ready":true,"process":true,"database":true,"cache":true,"configuration":true,"status":"ok"}
   ```
 
-- `GET /metrics`（仅管理监听口，免鉴权）：Prometheus 文本格式，暴露进程存活、PG 可达性、策略近 15 分钟窗口请求数/成功率/重试率（`attempts > 1`）/换钉次数/TTFT P50/P95/估算成本、上游尝试成功率/冷却触发次数/换入次数/估算成本、当前分钟与日窗口配额利用率，以及异步日志队列 `msr_reqlog_queue_depth`、`msr_reqlog_dropped_total`、`msr_reqlog_failed_batches_total`。成本按声明 micros 价估算（缓存读价为 0 回退输入价），按 `currency` 标签区分不混币；PG 聚合结果已内置 5s 进程内缓存（PG 不可达时 1s 降级缓存）与互斥单飞防高频抓取雪崩，不再降短至 1–2s 以免提高 PG 聚合频率；PG 故障时 `/metrics` 仍返回 200 且 `msr_postgres_up 0`。
+- `GET /metrics`（仅管理监听口，免鉴权）：Prometheus 文本格式，暴露进程存活、PG 可达性、策略近 15 分钟窗口请求数/成功率/重试率（`attempts > 1`）/换钉次数/TTFT P50/P95/估算成本、上游尝试成功率/冷却触发次数/换入次数/估算成本、当前分钟与日窗口配额利用率，以及异步日志队列 `msr_reqlog_queue_depth`、`msr_reqlog_dropped_total`、`msr_reqlog_failed_batches_total`。成本按声明 micros 价估算（缓存读价为 0 回退输入价），按 `currency` 标签区分不混币；同时暴露 `msr_policy_cache_savings_micros` 与 `msr_upstream_cache_savings_micros`（`clamp(cache_read,0,input) × max(0, input_price − effective_cache_price)`，缓存价 0 回退输入价时节省为 0，负差不计）估算缓存命中节省，同样按 `currency` 分标签不混币；PG 聚合结果已内置 5s 进程内缓存（PG 不可达时 1s 降级缓存）与互斥单飞防高频抓取雪崩，不再降短至 1–2s 以免提高 PG 聚合频率；PG 故障时 `/metrics` 仍返回 200 且 `msr_postgres_up 0`。
 
-服务日志不记录请求 body、API Key、Authorization 或缓存值，仅记录 request_id、公开 Downstream 名、协议、Upstream ID、尝试次数、状态和耗时。请求日志异步批量写入 PostgreSQL，记录路由候选、评分、排除原因和每次真实尝试（含上游名称与 `retry_reason`）；默认保留 7 天。请求/响应内容采集默认关闭，开启后也只保存脱敏、限长摘要。`status_class` 五值口径：`success`（完整成功）、`client_error`（非 401/403 的 4xx）、`upstream_error`（429/5xx/503 `no_available_upstream` 以及 `response_interrupted`/`stream_idle_timeout`，含 HTTP 200 的断流）、`rejected`（401/403 与下游自身限速 429 `rate_limit_exceeded`）、`canceled`（`status=0` 客户端取消）。
+服务日志不记录请求 body、API Key、Authorization 或缓存值，仅记录 request_id、公开 Downstream 名、协议、Upstream ID、尝试次数、状态和耗时。请求日志异步批量写入 PostgreSQL，记录路由候选、评分、排除原因和每次真实尝试（含上游名称与 `retry_reason`）；默认保留 7 天。请求/响应内容采集默认关闭，开启后也只保存脱敏、限长摘要。`status_class` 五值口径：`success`（完整成功）、`client_error`（非 401/403/429 的 4xx）、`upstream_error`（429/5xx/503 `no_available_upstream` 以及 `response_interrupted`/`stream_idle_timeout`，含 HTTP 200 的断流）、`rejected`（401/403 与下游自身限速 429 `rate_limit_exceeded`）、`canceled`（`status=0` 客户端取消）。
+
+普通 4xx 透传（`client_error`）在**纯 UI 展示层**细分中文语义：列表状态列显示「请求参数/格式错误」「模型或接口路径不存在」「请求处理超时」「参数语义校验未通过」等具体短标签（悬停显示原因与去向说明），详情抽屉显示语义说明卡与「客户端错误语义」项，终止原因展示「透传上游客户端错误（流程结束）」而非笼统的「正常完成」，并明确告知「网关已将上游响应原样透传给客户端，未切换其他上游重试、未冷却上游、未惩罚失败率（仅记录已发生用量）」。401/403（`rejected`）与 429（`rejected`/`upstream_error`）不混入透传口径。该展示增强不改变后端 `status_class` 五值枚举、`error_kind`、冷却规则、`RecordUsageOnly` 健康中立行为或任何转发决策。
 
 ## 管理 UI
 
-`frontend/` 是独立 Flutter Windows 应用，管理区依次为「上游」「分组」「下游」，系统区依次为「对话」「用量」「日志」「设置」。上游编辑分“原生能力声明”和“推理参数转换”，分组编辑非阻塞显示混合能力提示；对话支持自动或显式推理档、显式组合冲突提示，以及回形针/Ctrl+V 图片、预览、历史图片持久化回看，并始终走与公共请求相同的能力过滤与真实网关调度。用量页提供汇总、趋势、按上游/分组/下游分布及「分组效果横比」表（重试率、换钉率、TTFT P50/P95、估算成本、缓存命中率）。日志列表与详情按 `status_class` 着色（200 但 `upstream_error` 标红/橙），尝试行显示上游名称与中文原因码。分组页支持草稿 dry-run、改前/改后并排对比、版本历史与一键回滚、导出/导入、成员 `enabled` 缺省启用与停用引用冲突提示；下游页支持单策略选择、RPM/并发上限与 dry-run；设置页提供流空闲超时、日志写入队列统计与丢弃告警。界面沿用与 Relay LOGO 一致的**蓝紫品牌主题**、分组侧栏、摘要搜索带、紧凑双行 HoverCard 卡片与内联分区表单。
+`frontend/` 是独立 Flutter Windows 应用，管理区依次为「上游」「分组」「下游」，系统区依次为「对话」「用量」「日志」「设置」。上游编辑分“原生能力声明”和“推理参数转换”，分组编辑非阻塞显示混合能力提示；对话支持自动或显式推理档、显式组合冲突提示，以及回形针/Ctrl+V 图片、预览、历史图片持久化回看，并始终走与公共请求相同的能力过滤与真实网关调度。用量页提供汇总、趋势、按上游/分组/下游分布及「分组效果横比」表（重试率、换钉率、TTFT P50/P95、估算成本、缓存节省、缓存命中率；成本与缓存节省均按 `costs` 逐币种分行展示，多币种绝不混加，顶层 `estimated_cost_micros`/`currency` 仅在单一币种桶时作兼容投影）。日志列表与详情按 `status_class` 着色（200 但 `upstream_error` 标红/橙），尝试行显示上游名称与中文原因码。分组页支持草稿 dry-run、改前/改后并排对比、版本历史与一键回滚、导出/导入、成员 `enabled` 缺省启用与停用引用冲突提示；下游页支持单策略选择、RPM/并发上限与 dry-run；设置页提供流空闲超时、日志写入队列统计与丢弃告警。界面沿用与 Relay LOGO 一致的**蓝紫品牌主题**、分组侧栏、摘要搜索带、紧凑双行 HoverCard 卡片与内联分区表单。
 
 ```bash
 cd frontend

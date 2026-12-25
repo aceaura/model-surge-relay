@@ -2215,6 +2215,37 @@ class SettingsResponse {
   };
 }
 
+class PolicyCurrencyCost {
+  const PolicyCurrencyCost({
+    this.currency = '',
+    this.estimatedCostMicros = 0,
+    this.estimatedCacheSavingsMicros = 0,
+    this.cacheReadTokens = 0,
+  });
+
+  final String currency;
+  final double estimatedCostMicros;
+  final double estimatedCacheSavingsMicros;
+  final int cacheReadTokens;
+
+  factory PolicyCurrencyCost.fromJson(Map<String, dynamic> json) =>
+      PolicyCurrencyCost(
+        currency: _str(json['currency']),
+        estimatedCostMicros:
+            _nullableDouble(json['estimated_cost_micros']) ?? 0,
+        estimatedCacheSavingsMicros:
+            _nullableDouble(json['estimated_cache_savings_micros']) ?? 0,
+        cacheReadTokens: _int(json['cache_read_tokens']),
+      );
+
+  Map<String, dynamic> toJson() => {
+    'currency': currency,
+    'estimated_cost_micros': estimatedCostMicros,
+    'estimated_cache_savings_micros': estimatedCacheSavingsMicros,
+    'cache_read_tokens': cacheReadTokens,
+  };
+}
+
 class PolicyComparisonRow {
   const PolicyComparisonRow({
     this.policyId = '',
@@ -2228,6 +2259,7 @@ class PolicyComparisonRow {
     this.ttfbP95Ms,
     this.estimatedCostMicros = 0,
     this.currency = '',
+    this.costs = const [],
     this.cacheHitRate,
     this.inputTokens = 0,
     this.outputTokens = 0,
@@ -2245,30 +2277,47 @@ class PolicyComparisonRow {
   final double? ttfbP95Ms;
   final double estimatedCostMicros;
   final String currency;
+  final List<PolicyCurrencyCost> costs;
   final double? cacheHitRate;
   final int inputTokens;
   final int outputTokens;
   final int cacheReadTokens;
 
-  factory PolicyComparisonRow.fromJson(Map<String, dynamic> json) =>
-      PolicyComparisonRow(
-        policyId: _str(json['policy_id']),
-        policyName: _str(json['policy_name']),
-        mode: _str(json['mode']),
-        requests: _int(json['requests']),
-        successRate: _nullableDouble(json['success_rate']),
-        retryRate: _nullableDouble(json['retry_rate']),
-        switchRate: _nullableDouble(json['switch_rate']),
-        ttfbP50Ms: _nullableDouble(json['ttfb_p50_ms']),
-        ttfbP95Ms: _nullableDouble(json['ttfb_p95_ms']),
-        estimatedCostMicros:
-            _nullableDouble(json['estimated_cost_micros']) ?? 0,
-        currency: _str(json['currency']),
-        cacheHitRate: _nullableDouble(json['cache_hit_rate']),
-        inputTokens: _int(json['input_tokens']),
-        outputTokens: _int(json['output_tokens']),
-        cacheReadTokens: _int(json['cache_read_tokens']),
-      );
+  factory PolicyComparisonRow.fromJson(Map<String, dynamic> json) {
+    final costMicros = _nullableDouble(json['estimated_cost_micros']) ?? 0;
+    final currency = _str(json['currency']);
+    final rawCosts = json['costs'];
+    final List<PolicyCurrencyCost> costs;
+    if (rawCosts is List) {
+      costs = [
+        for (final item in rawCosts) PolicyCurrencyCost.fromJson(_object(item)),
+      ];
+    } else if (currency.isNotEmpty || costMicros != 0) {
+      costs = [
+        PolicyCurrencyCost(currency: currency, estimatedCostMicros: costMicros),
+      ];
+    } else {
+      costs = const [];
+    }
+    return PolicyComparisonRow(
+      policyId: _str(json['policy_id']),
+      policyName: _str(json['policy_name']),
+      mode: _str(json['mode']),
+      requests: _int(json['requests']),
+      successRate: _nullableDouble(json['success_rate']),
+      retryRate: _nullableDouble(json['retry_rate']),
+      switchRate: _nullableDouble(json['switch_rate']),
+      ttfbP50Ms: _nullableDouble(json['ttfb_p50_ms']),
+      ttfbP95Ms: _nullableDouble(json['ttfb_p95_ms']),
+      estimatedCostMicros: costMicros,
+      currency: currency,
+      costs: costs,
+      cacheHitRate: _nullableDouble(json['cache_hit_rate']),
+      inputTokens: _int(json['input_tokens']),
+      outputTokens: _int(json['output_tokens']),
+      cacheReadTokens: _int(json['cache_read_tokens']),
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'policy_id': policyId,
@@ -2282,6 +2331,7 @@ class PolicyComparisonRow {
     'ttfb_p95_ms': ttfbP95Ms,
     'estimated_cost_micros': estimatedCostMicros,
     'currency': currency,
+    'costs': [for (final item in costs) item.toJson()],
     'cache_hit_rate': cacheHitRate,
     'input_tokens': inputTokens,
     'output_tokens': outputTokens,
@@ -2404,27 +2454,28 @@ class PolicyReplaySample {
   final bool orderChanged;
   final String? replayError;
 
-  factory PolicyReplaySample.fromJson(Map<String, dynamic> json) =>
-      PolicyReplaySample(
-        requestId: json['request_id'] as String? ?? '',
-        createdAt: json['created_at'] as String? ?? '',
-        protocol: json['protocol'] as String? ?? '',
-        downstreamId: json['downstream_id'] as String? ?? '',
-        historyPolicyId: json['history_policy_id'] as String? ?? '',
-        historyFirstUpstreamId: json['history_first_upstream_id'] as String? ?? '',
-        historyFirstUpstreamName:
-            json['history_first_upstream_name'] as String? ?? '',
-        historyCandidateIds: _strings(json['history_candidate_ids']),
-        historyCandidateNames: _strings(json['history_candidate_names']),
-        replayFirstUpstreamId: json['replay_first_upstream_id'] as String? ?? '',
-        replayFirstUpstreamName:
-            json['replay_first_upstream_name'] as String? ?? '',
-        replayCandidateIds: _strings(json['replay_candidate_ids']),
-        replayCandidateNames: _strings(json['replay_candidate_names']),
-        firstChanged: json['first_changed'] == true,
-        orderChanged: json['order_changed'] == true,
-        replayError: json['replay_error'] as String?,
-      );
+  factory PolicyReplaySample.fromJson(
+    Map<String, dynamic> json,
+  ) => PolicyReplaySample(
+    requestId: json['request_id'] as String? ?? '',
+    createdAt: json['created_at'] as String? ?? '',
+    protocol: json['protocol'] as String? ?? '',
+    downstreamId: json['downstream_id'] as String? ?? '',
+    historyPolicyId: json['history_policy_id'] as String? ?? '',
+    historyFirstUpstreamId: json['history_first_upstream_id'] as String? ?? '',
+    historyFirstUpstreamName:
+        json['history_first_upstream_name'] as String? ?? '',
+    historyCandidateIds: _strings(json['history_candidate_ids']),
+    historyCandidateNames: _strings(json['history_candidate_names']),
+    replayFirstUpstreamId: json['replay_first_upstream_id'] as String? ?? '',
+    replayFirstUpstreamName:
+        json['replay_first_upstream_name'] as String? ?? '',
+    replayCandidateIds: _strings(json['replay_candidate_ids']),
+    replayCandidateNames: _strings(json['replay_candidate_names']),
+    firstChanged: json['first_changed'] == true,
+    orderChanged: json['order_changed'] == true,
+    replayError: json['replay_error'] as String?,
+  );
 }
 
 class PolicyReplayResult {

@@ -619,19 +619,42 @@ class _RequestLogsTabState extends State<_RequestLogsTab> {
   Widget _status(RequestLogSummary log) {
     final t = context.tokens;
     final errorColor = Theme.of(context).colorScheme.error;
+    final passthrough =
+        isClientPassthroughStatus(log.status, log.statusClass) ||
+        log.statusClass == 'client_error';
+    final clientLabel = clientErrorSemanticLabelZh(
+      log.status,
+      errorCode: log.errorCode,
+    );
     final (label, color) = switch (log.statusClass) {
       'success' => (statusClassLabelZh('success'), t.success),
-      'client_error' => (statusClassLabelZh('client_error'), t.warnInk),
+      'client_error' => (clientLabel, t.warnInk),
       'rejected' => (statusClassLabelZh('rejected'), t.warnInk),
       'canceled' => (statusClassLabelZh('canceled'), t.dim),
       'upstream_error' => (statusClassLabelZh('upstream_error'), errorColor),
       _ when log.statusClass.isNotEmpty => (log.statusClass, errorColor),
       _ when log.status >= 200 && log.status < 300 => ('成功', t.success),
-      _ when log.status >= 400 && log.status < 500 => ('客户端错误', t.warnInk),
+      _
+          when log.status >= 400 &&
+              log.status < 500 &&
+              log.status != 401 &&
+              log.status != 403 &&
+              log.status != 429 =>
+        (clientLabel, t.warnInk),
+      _ when log.status >= 400 && log.status < 500 => (
+        statusClassLabelZh('rejected'),
+        t.warnInk,
+      ),
       _ => (statusClassLabelZh('upstream_error'), errorColor),
     };
+    final errorMessage = log.errorMessage?.trim() ?? '';
+    final tooltipMessage = passthrough
+        ? (errorMessage.isEmpty
+              ? clientErrorExplanationZh(log.status, errorCode: log.errorCode)
+              : '${clientErrorExplanationZh(log.status, errorCode: log.errorCode)}\n上游返回信息：$errorMessage')
+        : (log.errorMessage ?? log.errorCode ?? 'HTTP ${log.status}');
     return Tooltip(
-      message: log.errorMessage ?? log.errorCode ?? 'HTTP ${log.status}',
+      message: tooltipMessage,
       child: Text(
         log.statusClass == 'upstream_error'
             ? '$label (${log.status})'

@@ -231,6 +231,7 @@ func (c *collector) renderPolicyMetrics(writeMetric func(string, string, string,
 
 	type costKey struct{ policyID, currency string }
 	costs := map[costKey]float64{}
+	savings := map[costKey]float64{}
 	for _, part := range snap.policyCostParts {
 		meta, ok := snap.upstreams[part.upstreamID]
 		if !ok || meta.pricing.currency == "" {
@@ -238,6 +239,7 @@ func (c *collector) renderPolicyMetrics(writeMetric func(string, string, string,
 		}
 		key := costKey{policyID: part.policyID, currency: meta.pricing.currency}
 		costs[key] += estimateCostMicros(meta.pricing, part.requests, part.input, part.output, part.cacheRead)
+		savings[key] += estimateCacheSavingsMicros(meta.pricing, part.input, part.cacheRead)
 	}
 	keys := make([]costKey, 0, len(costs))
 	for key := range costs {
@@ -249,16 +251,18 @@ func (c *collector) renderPolicyMetrics(writeMetric func(string, string, string,
 		}
 		return keys[i].currency < keys[j].currency
 	})
-	var costLines []string
+	var costLines, savingsLines []string
 	for _, key := range keys {
 		labels := map[string]string{"policy_id": key.policyID, "currency": key.currency, "window": seriesWindow}
 		costLines = append(costLines, gauge("msr_policy_estimated_cost_micros", labels, costs[key]))
+		savingsLines = append(savingsLines, gauge("msr_policy_cache_savings_micros", labels, savings[key]))
 	}
 	writeMetric("msr_policy_estimated_cost_micros", "gauge", "Estimated declared-price cost in micros per currency (cache price 0 falls back to input price; excludes unpriced upstreams) in trailing 15m window.", costLines)
+	writeMetric("msr_policy_cache_savings_micros", "gauge", "Estimated cache savings in micros per currency (max(0, input-cache_price) * cache_read_tokens, cache price 0 falls back to input price yielding 0; declared prices, not vendor bills) in trailing 15m window.", savingsLines)
 }
 
 func (c *collector) renderUpstreamWindowMetrics(writeMetric func(string, string, string, []string), gauge func(string, map[string]string, float64) string, snap pgSnapshot) {
-	var attempts, successRate, cooled, switchIn, p50, p95, cost, limit, utilization []string
+	var attempts, successRate, cooled, switchIn, p50, p95, cost, cacheSavings, limit, utilization []string
 	ids := make([]string, 0, len(snap.upstreams))
 	for id := range snap.upstreams {
 		ids = append(ids, id)
@@ -305,6 +309,7 @@ func (c *collector) renderUpstreamWindowMetrics(writeMetric func(string, string,
 			costLabels := map[string]string{"upstream_id": u.id, "currency": meta.pricing.currency, "window": seriesWindow}
 			value := estimateCostMicros(meta.pricing, float64(u.attempts), float64(u.inputTokens), float64(u.outputTokens), float64(u.cacheReadTokens))
 			cost = append(cost, gauge("msr_upstream_estimated_cost_micros", costLabels, value))
+			cacheSavings = append(cacheSavings, gauge("msr_upstream_cache_savings_micros", costLabels, estimateCacheSavingsMicros(meta.pricing, float64(u.inputTokens), float64(u.cacheReadTokens))))
 		}
 	}
 	sort.Strings(attempts)
@@ -314,6 +319,7 @@ func (c *collector) renderUpstreamWindowMetrics(writeMetric func(string, string,
 	sort.Strings(p50)
 	sort.Strings(p95)
 	sort.Strings(cost)
+	sort.Strings(cacheSavings)
 
 	writeMetric("msr_upstream_attempts", "gauge", "Executed attempts in trailing 15m window per upstream.", attempts)
 	writeMetric("msr_upstream_attempt_success_rate", "gauge", "Share of attempts with empty error_kind in trailing 15m window (200 with stream interruption counts as failure).", successRate)
@@ -322,6 +328,7 @@ func (c *collector) renderUpstreamWindowMetrics(writeMetric func(string, string,
 	writeMetric("msr_upstream_ttft_p50_ms", "gauge", "P50 attempt TTFB/TTFT milliseconds in trailing 15m window.", p50)
 	writeMetric("msr_upstream_ttft_p95_ms", "gauge", "P95 attempt TTFB/TTFT milliseconds in trailing 15m window.", p95)
 	writeMetric("msr_upstream_estimated_cost_micros", "gauge", "Estimated declared-price cost in micros per upstream in trailing 15m window (cache price 0 falls back to input price).", cost)
+	writeMetric("msr_upstream_cache_savings_micros", "gauge", "Estimated cache savings in micros per upstream per currency (max(0, input-cache_price) * cache_read_tokens, cache price 0 falls back to input price yielding 0) in trailing 15m window.", cacheSavings)
 	writeMetric("msr_upstream_quota_limit", "gauge", "Declared local quota limit (requests or tokens for minute/day windows; observed values, not vendor billing quotas).", limit)
 	writeMetric("msr_upstream_quota_utilization_ratio", "gauge", "Observed usage divided by declared quota limit (may exceed 1.0; tokens=input+output matching router).", utilization)
 }
@@ -340,6 +347,24 @@ func estimateCostMicros(p pricingInfo, requests, inputTokens, outputTokens, cach
 	}
 	return requests*p.requestMicros +
 		(ordinaryInput*p.inputMicros+cacheReadTokens*cachePrice+outputTokens*p.outputMicros)/1e6
+}
+
+func estimateCacheSavingsMicros(p pricingInfo, inputTokens, cacheReadTokens float64) float64 {
+	if inputTokens <= 0 || cacheReadTokens <= 0 {
+		return 0
+	}
+	if cacheReadTokens > inputTokens {
+		cacheReadTokens = inputTokens
+	}
+	cachePrice := p.cacheMicros
+	if cachePrice == 0 {
+		cachePrice = p.inputMicros
+	}
+	diff := p.inputMicros - cachePrice
+	if diff <= 0 {
+		return 0
+	}
+	return cacheReadTokens * diff / 1e6
 }
 
 func (c *collector) pgSnapshot(ctx context.Context) pgSnapshot {

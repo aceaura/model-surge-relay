@@ -144,10 +144,14 @@ func TestPolicyComparisonIntegration(t *testing.T) {
 	assertFloatPtrEqual(t, "beta.SwitchRate", beta.SwitchRate, comparisonPtr(0.2))
 	assertFloatPtrEqual(t, "beta.TTFBP50MS", beta.TTFBP50MS, nil)
 	assertFloatPtrEqual(t, "beta.TTFBP95MS", beta.TTFBP95MS, nil)
-	if beta.EstimatedCostMicros != 3010 || beta.Currency != "" ||
+	if beta.EstimatedCostMicros != 0 || beta.Currency != "" ||
 		beta.InputTokens != 0 || beta.OutputTokens != 0 || beta.CacheReadTokens != 0 {
 		t.Fatalf("beta cost/currency/tokens = %+v", beta)
 	}
+	assertCurrencyCosts(t, "beta.Costs", beta.Costs, []PolicyCurrencyCost{
+		{Currency: "CNY", EstimatedCostMicros: 1800, EstimatedCacheSavingsMicros: 0, CacheReadTokens: 0},
+		{Currency: "USD", EstimatedCostMicros: 1210, EstimatedCacheSavingsMicros: 0, CacheReadTokens: 0},
+	})
 	assertFloatPtrEqual(t, "beta.CacheHitRate", beta.CacheHitRate, nil)
 
 	alpha := all[1]
@@ -163,6 +167,9 @@ func TestPolicyComparisonIntegration(t *testing.T) {
 		alpha.InputTokens != 3500 || alpha.OutputTokens != 450 || alpha.CacheReadTokens != 300 {
 		t.Fatalf("alpha cost/currency/tokens = %+v", alpha)
 	}
+	assertCurrencyCosts(t, "alpha.Costs", alpha.Costs, []PolicyCurrencyCost{
+		{Currency: "USD", EstimatedCostMicros: 9160, EstimatedCacheSavingsMicros: 100, CacheReadTokens: 800},
+	})
 	assertFloatPtrEqual(t, "alpha.CacheHitRate", alpha.CacheHitRate, comparisonPtr(float64(300)/float64(3800)))
 
 	// f.PolicyID filter.
@@ -183,6 +190,9 @@ func TestPolicyComparisonIntegration(t *testing.T) {
 		w.InputTokens != 2000 || w.OutputTokens != 300 || w.CacheReadTokens != 0 {
 		t.Fatalf("windowed row = %+v", w)
 	}
+	assertCurrencyCosts(t, "w.Costs", w.Costs, []PolicyCurrencyCost{
+		{Currency: "USD", EstimatedCostMicros: 5220, EstimatedCacheSavingsMicros: 0, CacheReadTokens: 0},
+	})
 	assertFloatPtrEqual(t, "w.SuccessRate", w.SuccessRate, comparisonPtr(1.0))
 	assertFloatPtrEqual(t, "w.RetryRate", w.RetryRate, comparisonPtr(0.0))
 	assertFloatPtrEqual(t, "w.SwitchRate", w.SwitchRate, comparisonPtr(0.0))
@@ -198,6 +208,13 @@ func TestPolicyComparisonIntegration(t *testing.T) {
 	if byClass[0].Requests != 5 || byClass[1].Requests != 1 || byClass[1].EstimatedCostMicros != 2320 {
 		t.Fatalf("status_class filtered metrics = %+v", byClass)
 	}
+	assertCurrencyCosts(t, "byClass[0].Costs", byClass[0].Costs, []PolicyCurrencyCost{
+		{Currency: "CNY", EstimatedCostMicros: 1800, EstimatedCacheSavingsMicros: 0, CacheReadTokens: 0},
+		{Currency: "USD", EstimatedCostMicros: 1210, EstimatedCacheSavingsMicros: 0, CacheReadTokens: 0},
+	})
+	assertCurrencyCosts(t, "byClass[1].Costs", byClass[1].Costs, []PolicyCurrencyCost{
+		{Currency: "USD", EstimatedCostMicros: 2320, EstimatedCacheSavingsMicros: 0, CacheReadTokens: 600},
+	})
 
 	// UpstreamID filter exercises filterWhere's EXISTS subquery with alias l/a.
 	byUpstream, err := repo.PolicyComparison(ctx, Filter{UpstreamID: uB})
@@ -208,6 +225,9 @@ func TestPolicyComparisonIntegration(t *testing.T) {
 	if u.Requests != 2 || u.InputTokens != 2500 || u.OutputTokens != 350 || u.CacheReadTokens != 100 || u.EstimatedCostMicros != 7540 {
 		t.Fatalf("upstream filtered row = %+v", u)
 	}
+	assertCurrencyCosts(t, "u.Costs", u.Costs, []PolicyCurrencyCost{
+		{Currency: "USD", EstimatedCostMicros: 7540, EstimatedCacheSavingsMicros: 0, CacheReadTokens: 600},
+	})
 	assertFloatPtrEqual(t, "u.SuccessRate", u.SuccessRate, comparisonPtr(0.5))
 	assertFloatPtrEqual(t, "u.TTFBP50MS", u.TTFBP50MS, comparisonPtr(250.0))
 	assertFloatPtrEqual(t, "u.TTFBP95MS", u.TTFBP95MS, comparisonPtr(295.0))
@@ -231,6 +251,9 @@ func TestPolicyComparisonIntegration(t *testing.T) {
 	if betaOld.PolicyName != "Beta Old" || betaOld.Mode != "failover" || betaOld.Currency != "CNY" || betaOld.EstimatedCostMicros != 1440 {
 		t.Fatalf("range=7d beta old row = %+v", betaOld)
 	}
+	assertCurrencyCosts(t, "betaOld.Costs", betaOld.Costs, []PolicyCurrencyCost{
+		{Currency: "CNY", EstimatedCostMicros: 1440, EstimatedCacheSavingsMicros: 0, CacheReadTokens: 0},
+	})
 	assertFloatPtrEqual(t, "betaOld.RetryRate", betaOld.RetryRate, comparisonPtr(0.0))
 	assertFloatPtrEqual(t, "betaOld.SwitchRate", betaOld.SwitchRate, comparisonPtr(0.0))
 
@@ -273,6 +296,95 @@ func TestPolicyComparisonIntegration(t *testing.T) {
 	}
 	if encoded, err := json.Marshal(empty); err != nil || string(encoded) != "[]" {
 		t.Fatalf("empty comparison JSON = %s err=%v", encoded, err)
+	}
+}
+
+func assertCurrencyCosts(t *testing.T, label string, got, want []PolicyCurrencyCost) {
+	t.Helper()
+	if got == nil || len(got) != len(want) {
+		t.Fatalf("%s len/nil = %#v, want %d non-nil items", label, got, len(want))
+	}
+	for i := range want {
+		g, w := got[i], want[i]
+		if g.Currency != w.Currency ||
+			math.Abs(g.EstimatedCostMicros-w.EstimatedCostMicros) > 1e-6 ||
+			math.Abs(g.EstimatedCacheSavingsMicros-w.EstimatedCacheSavingsMicros) > 1e-6 ||
+			g.CacheReadTokens != w.CacheReadTokens {
+			t.Fatalf("%s[%d] = %+v, want %+v (all: %+v)", label, i, g, w, got)
+		}
+	}
+}
+
+func TestPolicyComparisonCurrencySavingsAndClamp(t *testing.T) {
+	st := testenv.Store(t)
+	_ = testenv.RedisRequired(t)
+	ctx := context.Background()
+	repo := NewRepo(st.Pool())
+	now := time.Date(2026, 3, 12, 9, 0, 0, 0, time.UTC)
+
+	mkUp := func(name, routingJSON string) string {
+		t.Helper()
+		key := "secret-" + name
+		up, err := st.CreateUpstream(ctx, domain.UpstreamInput{
+			Name: name, Protocol: domain.OpenAIChat, BaseURL: "https://upstream.invalid",
+			APIKey: &key, NativeModel: "native-" + name, Enabled: true,
+		})
+		if err != nil {
+			t.Fatalf("CreateUpstream %s: %v", name, err)
+		}
+		if _, err := st.Pool().Exec(ctx, `UPDATE upstreams SET routing = $2::jsonb WHERE id = $1`, up.ID, routingJSON); err != nil {
+			t.Fatalf("set routing %s: %v", name, err)
+		}
+		return up.ID
+	}
+
+	uCheap := mkUp("cs-up-cheap", `{"pricing":{"currency":"USD","input_micros_per_million":1000000,"output_micros_per_million":2000000,"cache_read_micros_per_million":250000}}`)
+	uExpCache := mkUp("cs-up-expcache", `{"pricing":{"currency":"CNY","input_micros_per_million":3000000,"output_micros_per_million":2000000,"cache_read_micros_per_million":4000000}}`)
+	uNoCurrency := mkUp("cs-up-nocurrency", `{"pricing":{"currency":"","input_micros_per_million":1000000,"cache_read_micros_per_million":100000}}`)
+
+	logs := []RequestLog{
+		{
+			RequestID: "cs-req-1", CreatedAt: now, Source: "gateway", Protocol: "openai_chat",
+			DownstreamID: "ds-cs", PolicyID: "pol-cs", PolicyName: "CS", Mode: "failover",
+			Status: 200, StatusClass: StatusSuccess, Stream: true, DurationMS: 50,
+			Trace: json.RawMessage(`{"schema":1}`),
+			Attempts: []AttemptRow{
+				{Seq: 1, UpstreamID: uCheap, UpstreamName: "cheap", StartedAt: now, Status: 200, Committed: true, DurationMS: 20, InputTokens: 1000, CacheReadTokens: 1200},
+				{Seq: 2, UpstreamID: uCheap, UpstreamName: "cheap", StartedAt: now.Add(time.Second), Status: 200, Committed: true, DurationMS: 20, InputTokens: 2000, OutputTokens: 100, CacheReadTokens: 400},
+				{Seq: 3, UpstreamID: uExpCache, UpstreamName: "exp", StartedAt: now.Add(2 * time.Second), Status: 200, Committed: true, DurationMS: 20, InputTokens: 1000, OutputTokens: 100, CacheReadTokens: 400},
+			},
+		},
+		{
+			RequestID: "cs-req-nocur", CreatedAt: now.Add(time.Minute), Source: "gateway", Protocol: "openai_chat",
+			DownstreamID: "ds-cs", PolicyID: "pol-cs-nocur", PolicyName: "CS NoCur", Mode: "failover",
+			Status: 200, StatusClass: StatusSuccess, Stream: true, DurationMS: 50,
+			Trace: json.RawMessage(`{"schema":1}`),
+			Attempts: []AttemptRow{
+				{Seq: 1, UpstreamID: uNoCurrency, UpstreamName: "nocur", StartedAt: now.Add(time.Minute), Status: 200, Committed: true, DurationMS: 20, InputTokens: 900, CacheReadTokens: 900},
+			},
+		},
+	}
+	writeIntegrationLogs(t, repo, logs)
+
+	rows, err := repo.PolicyComparison(ctx, Filter{PolicyID: "pol-cs"})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("PolicyComparison pol-cs rows=%+v err=%v", rows, err)
+	}
+	row := rows[0]
+	if row.EstimatedCostMicros != 0 || row.Currency != "" {
+		t.Fatalf("multi-currency top-level projection must be zeroed: %+v", row)
+	}
+	assertCurrencyCosts(t, "row.Costs", row.Costs, []PolicyCurrencyCost{
+		{Currency: "CNY", EstimatedCostMicros: 3600, EstimatedCacheSavingsMicros: 0, CacheReadTokens: 400},
+		{Currency: "USD", EstimatedCostMicros: 2200, EstimatedCacheSavingsMicros: 1050, CacheReadTokens: 1400},
+	})
+
+	noPricing, err := repo.PolicyComparison(ctx, Filter{PolicyID: "pol-cs-nocur"})
+	if err != nil || len(noPricing) != 1 {
+		t.Fatalf("PolicyComparison no-currency rows=%+v err=%v", noPricing, err)
+	}
+	if noPricing[0].Costs == nil || len(noPricing[0].Costs) != 0 || noPricing[0].Currency != "" || noPricing[0].EstimatedCostMicros != 0 {
+		t.Fatalf("currency='' pricing must not produce a currency bucket: %+v", noPricing[0])
 	}
 }
 

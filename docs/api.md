@@ -746,10 +746,12 @@ GET /metrics
 | `msr_policy_switch_count` | gauge | 同上 | 换上游次数合计（`SUM(attempts - 1)`，因同一上游单次请求绝不重试） |
 | `msr_policy_ttft_p50_ms` / `msr_policy_ttft_p95_ms` | gauge | 同上 | 顶层 `ttfb_ms`（已是最终尝试 TTFB）的 P50 / P95 |
 | `msr_policy_estimated_cost_micros` | gauge | `policy_id, currency, window="15m"` | 按 attempt 所属上游声明价估算 micros 成本；`cache_read` 价 0 回退输入价；普通输入 = `max(input-cache_read,0)`；每 attempt 加 `request_micros`；无定价上游不计入 |
+| `msr_policy_cache_savings_micros` | gauge | `policy_id, currency, window="15m"` | 按声明价估算的缓存命中节省 micros：`clamp(cache_read_tokens,0,input_tokens) × max(0, input_price − effective_cache_price)`，`cache_price` 为 0 时回退 `input_price`（此时节省为 0），价差 ≤ 0 不计；按 `currency` 分标签绝不混算 |
 | `msr_upstream_attempts` / `msr_upstream_attempt_success_rate` | gauge | `upstream_id, window="15m"` | 近 15 分钟执行尝试数 / `error_kind` 为空的尝试占比（200 但断流 `error_kind` 非空计失败） |
 | `msr_upstream_cooldown_count` / `msr_upstream_switch_in_count` | gauge | `upstream_id, window="15m"` | 触发冷却的尝试次数（`cooled=true`）/ 换入次数（`seq > 1` 的尝试数） |
 | `msr_upstream_ttft_p50_ms` / `msr_upstream_ttft_p95_ms` | gauge | `upstream_id, window="15m"` | attempt 级 `ttfb_ms` P50 / P95 |
 | `msr_upstream_estimated_cost_micros` | gauge | `upstream_id, currency, window="15m"` | 上游维度近 15 分钟估算成本 micros（公式同策略成本） |
+| `msr_upstream_cache_savings_micros` | gauge | `upstream_id, currency, window="15m"` | 上游维度近 15 分钟缓存命中节省估算 micros（公式同 `msr_policy_cache_savings_micros`） |
 | `msr_upstream_quota_limit` / `msr_upstream_quota_utilization_ratio` | gauge | `upstream_id, limit`（`rpm`/`tpm`/`rpd`/`tpd`） | 仅在该限额 > 0 时输出；分子为 PG 当前 UTC 分钟或 UTC 日窗口观测值（token = 输入+输出），分母为上游声明 `routing.quota`，比值可能 > 1 |
 
 ## 管理错误码
@@ -844,6 +846,7 @@ DELETE /admin/logs/requests
 - **`retried` 只在后面真正发起了下一次 attempt 时为 `true`**：末次失败 `retried=false`；达 `max_attempts` 上限停止时该次 trace `retry.reason="max_attempts"` 并记 `retry.decision="stop"`，无剩余候选时为 `"no_candidates"`。其他 `retry_reason` 枚举包括 `transport`、`status_5xx`、`status_429` 等状态类原因、`success`、`not_retryable`、`condition_max_retries`（命中 `retry_policy.per_condition_max_retries` 分类切换上限而停止）、`client_canceled`、`committed`、`response_interrupted`、`stream_idle_timeout`（`trace` 中 `retry.decision` 为 `"retry"` 或 `"stop"`）。
 - **顶层 `ttfb_ms`、`upstream_id`、`upstream_name` 取最终产生对外结果的尝试**（`attempts` 最后一行），不再取首个非空 TTFB：例如上游 A 50ms 返回 502、上游 B 1200ms 返回 200，则顶层 `ttfb_ms` 约为 1200ms。某次 attempt 未拿到首字节时其 `ttfb_ms` 为 `null`（未达首字节的传输失败不记 0ms）。
 - **顶层 `error_code`**：上游断流为 `response_interrupted`，流空闲超时为 `stream_idle_timeout`，下游限速为 `rate_limit_exceeded`，客户端取消为 `client_canceled`，重试/无候选耗尽对外 503 时为 `no_available_upstream`；上游直接返回的非重试 HTTP 错误透传时 `error_code` 为空串（由 `status` 决定 `status_class`）。`request_attempts.error_kind` 失败时非空（`"response"`、`"transport"`、`"response_interrupted"`、`"stream_idle_timeout"`），成功尝试为 `NULL`/空。
+- **`client_error` 纯展示层中文语义（后端字段与枚举完全不变）**：普通 4xx（非 401/403/429，即 `client_error`）由网关 `RecordUsageOnly` 记录已发生用量后原样透传（`trace.terminal.reason="completed"`、`attempt.outcome.retry.decision="stop"`、`retry.reason="not_retryable"`、`cooled=false`）。管理 UI 仅在前端展示层将其细化为具体中文语义（400/422 `error_code=invalid_request` → 「请求参数非法」、400 → 「请求参数/格式错误」、404 → 「模型或接口路径不存在」、408 → 「请求处理超时」、409 → 「请求状态冲突」、413 → 「请求体过大」、422 → 「参数语义校验未通过」、431 → 「请求头过大」、451 → 「合规原因不可用」、499 → 「客户端主动断开」、其它 4xx → 「客户端请求错误」），并在详情页展示「原样透传、未切换其他上游重试、未冷却上游、未惩罚失败率（仅记录已发生用量）」说明卡与「透传上游客户端错误（流程结束）」终止原因文案；`LogFilterBar` 的 `status_class` 过滤项标签仍为「客户端错误」，后端接口返回值、健康统计与冷却行为均不做任何改动。
 
 ## 管理接口：服务日志
 
@@ -883,6 +886,14 @@ GET /admin/usage/policy-comparison
     "ttfb_p95_ms": 340.2,
     "estimated_cost_micros": 123456.0,
     "currency": "USD",
+    "costs": [
+      {
+        "currency": "USD",
+        "estimated_cost_micros": 123456.0,
+        "estimated_cache_savings_micros": 5200.0,
+        "cache_read_tokens": 4200
+      }
+    ],
     "cache_hit_rate": 0.42,
     "input_tokens": 10000,
     "output_tokens": 2000,
@@ -899,12 +910,17 @@ GET /admin/usage/policy-comparison
 | `retry_rate` | `attempts > 1` 的请求占比 |
 | `switch_rate` | 存在 `retried=true` 尝试行的请求占比 |
 | `ttfb_p50_ms`、`ttfb_p95_ms` | 顶层 `ttfb_ms` 的 `percentile_cont(0.5/0.95)`（自动忽略 NULL，全 NULL 返回 `null`） |
-| `estimated_cost_micros` | 先按请求预聚合 `request_attempts`（避免一对多 JOIN 放大请求数），逐 attempt 计算：`max(input_tokens - cache_read_tokens, 0)*input_price + cache_read_tokens*cache_price + output_tokens*output_price + request_price`（micros/百万 token 价换算），`cache_read_price` 为 0 或缺失回退 `input_price`，`request_price` 仅在该 attempt 关联到上游时累加；全部累加取 `float64` micros |
-| `currency` | 窗口内该策略涉及的非空 `pricing.currency` 去重恰为 1 种时返回该币种（如 `"USD"`），否则返回 `""`（多币种混跑或无定价时前端不加单一币种符号，防止跨币种误读） |
+| `costs` | 按 `(policy_id, currency)` 分组聚合的非空币种桶数组（`currency` 来自 attempt 所属上游 `routing.pricing.currency`，`currency=''` 的未定价上游 attempt 不进入任何币种桶），**恒为非 null 数组**（无定价桶时为 `[]`），按 `currency` 字典序排序；多币种各自成行展示，**绝不跨币种混加** |
+| `costs[].currency` | 币种代码（如 `"USD"`、`"CNY"`，非空字符串） |
+| `costs[].estimated_cost_micros` | 该币种桶内 attempt 声明价成本合计（`float64` micros）。逐 attempt 公式：`max(input_tokens - cache_read_tokens, 0)*input_price + cache_read_tokens*cache_price + output_tokens*output_price + request_price`（micros/百万 token 价换算），`cache_read_price` 为 0 或缺失回退 `input_price`，`request_price` 仅在该 attempt 关联到上游时累加；请求归集口径为命中筛选请求的该币种 attempt 全部累加 |
+| `costs[].estimated_cache_savings_micros` | 该币种桶内缓存命中节省估算（`float64` micros）：逐 attempt 计算 `clamp(cache_read_tokens,0,input_tokens) × max(0, input_price − effective_cache_price) / 1e6` 后求和，其中 `effective_cache_price = cache_price != 0 ? cache_price : input_price`（缓存价 0 回退输入价时节省为 0，缓存价 ≥ 输入价的负差不计） |
+| `costs[].cache_read_tokens` | 该币种桶内 `clamp(cache_read_tokens, 0, input_tokens)` 后的缓存读取 token 合计（int64） |
+| `estimated_cost_micros` | **兼容投影**：仅当 `costs` 恰有 1 项时等于 `costs[0].estimated_cost_micros`；多币种（`len(costs) >= 2`）或无定价桶时恒为 `0`，**绝不把多币种加成总额** |
+| `currency` | **兼容投影**：仅当 `costs` 恰有 1 项时返回 `costs[0].currency`（如 `"USD"`），否则返回 `""`（多币种或空桶不加单一币种符号，前端遍历 `costs` 分行渲染） |
 | `cache_hit_rate` | `cache_read_tokens / (input_tokens + cache_read_tokens)`；分母为 0 返回 `null` |
 | `input_tokens`、`output_tokens`、`cache_read_tokens` | 窗口内累加的 token 计数（int64） |
 
-成本同样是基于 `routing.pricing` 声明价与日志观测 token 的估算值，不是厂商账单金额。
+成本与缓存节省同样是基于 `routing.pricing` 声明价与日志观测 token 的估算值，不是厂商账单金额。前端「估算成本」与「缓存节省」两列均按 `row.costs` 逐币种分行显示（如 `¥2.5000` 与 `$0.0800` 各占一行），`costs` 为空时显示 `—`。
 
 ## 管理接口：对话
 

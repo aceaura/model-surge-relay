@@ -315,14 +315,33 @@ class _UsagePageState extends State<UsagePage>
     );
   }
 
-  String _costText(PolicyComparisonRow row) {
-    final amount = (row.estimatedCostMicros / 1e6).toStringAsFixed(4);
-    return switch (row.currency) {
+  String _amountText(String currency, double micros) {
+    final amount = (micros / 1e6).toStringAsFixed(4);
+    return switch (currency) {
       'USD' => '\$$amount',
       'CNY' => '¥$amount',
       '' => amount,
-      _ => '${row.currency} $amount',
+      _ => '$currency $amount',
     };
+  }
+
+  Widget _currencyAmounts(
+    List<PolicyCurrencyCost> costs, {
+    required double Function(PolicyCurrencyCost) valueOf,
+    required String keyPrefix,
+  }) {
+    if (costs.isEmpty) return const Text('—');
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        for (var j = 0; j < costs.length; j++)
+          Text(
+            _amountText(costs[j].currency, valueOf(costs[j])),
+            key: Key('$keyPrefix-$j'),
+          ),
+      ],
+    );
   }
 
   String _ttftText(PolicyComparisonRow row) {
@@ -360,7 +379,7 @@ class _UsagePageState extends State<UsagePage>
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '按上游声明价估算（1 主单位 = 1,000,000 micros），非厂商账单',
+                      '按上游声明价估算（1 主单位 = 1,000,000 micros），非厂商账单；多币种分行展示，绝不混加',
                       style: TextStyle(fontSize: 12, color: t.faint),
                     ),
                   ],
@@ -422,7 +441,7 @@ class _UsagePageState extends State<UsagePage>
                 dataTextStyle: TextStyle(fontSize: 12, color: t.ink),
                 headingRowHeight: 40,
                 dataRowMinHeight: 52,
-                dataRowMaxHeight: 60,
+                dataRowMaxHeight: 88,
                 dividerThickness: 1,
                 border: TableBorder(
                   horizontalInside: BorderSide(color: t.border),
@@ -437,6 +456,7 @@ class _UsagePageState extends State<UsagePage>
                   DataColumn(label: Text('切换率'), numeric: true),
                   DataColumn(label: Text('TTFT P50/P95'), numeric: true),
                   DataColumn(label: Text('估算成本'), numeric: true),
+                  DataColumn(label: Text('缓存节省'), numeric: true),
                   DataColumn(label: Text('缓存命中率'), numeric: true),
                 ],
                 rows: [
@@ -476,8 +496,24 @@ class _UsagePageState extends State<UsagePage>
                         DataCell(
                           Tooltip(
                             message:
-                                '输入 ${rows[i].inputTokens} / 输出 ${rows[i].outputTokens} tokens',
-                            child: Text(_costText(rows[i])),
+                                '按声明单价估算（非厂商账单）\n输入 ${rows[i].inputTokens} / 输出 ${rows[i].outputTokens} tokens',
+                            child: _currencyAmounts(
+                              rows[i].costs,
+                              valueOf: (c) => c.estimatedCostMicros,
+                              keyPrefix:
+                                  'policy-comparison-cost-${rows[i].policyId}',
+                            ),
+                          ),
+                        ),
+                        DataCell(
+                          Tooltip(
+                            message: '按声明单价估算缓存节省（缓存价 0 回退输入价时节省为 0），非厂商账单',
+                            child: _currencyAmounts(
+                              rows[i].costs,
+                              valueOf: (c) => c.estimatedCacheSavingsMicros,
+                              keyPrefix:
+                                  'policy-comparison-savings-${rows[i].policyId}',
+                            ),
                           ),
                         ),
                         DataCell(Text(_percent(rows[i].cacheHitRate))),

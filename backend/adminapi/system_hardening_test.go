@@ -123,7 +123,7 @@ func TestUsagePolicyComparisonAdminAPI(t *testing.T) {
 		t.Fatalf("policy comparison order = %+v", rows)
 	}
 	expectedKeys := []string{"policy_id", "policy_name", "mode", "requests", "success_rate", "retry_rate", "switch_rate",
-		"ttfb_p50_ms", "ttfb_p95_ms", "estimated_cost_micros", "currency", "cache_hit_rate", "input_tokens", "output_tokens", "cache_read_tokens"}
+		"ttfb_p50_ms", "ttfb_p95_ms", "estimated_cost_micros", "currency", "costs", "cache_hit_rate", "input_tokens", "output_tokens", "cache_read_tokens"}
 	for _, key := range expectedKeys {
 		if _, ok := firstRaw[key]; !ok {
 			t.Fatalf("row missing JSON key %q: %v", key, firstRaw)
@@ -143,11 +143,17 @@ func TestUsagePolicyComparisonAdminAPI(t *testing.T) {
 		alpha.InputTokens != 1200 || alpha.OutputTokens != 150 || alpha.CacheReadTokens != 200 {
 		t.Fatalf("alpha comparison row = %+v", alpha)
 	}
+	if len(alpha.Costs) != 1 || alpha.Costs[0].Currency != "USD" ||
+		math.Abs(alpha.Costs[0].EstimatedCostMicros-1880) > 1e-6 ||
+		math.Abs(alpha.Costs[0].EstimatedCacheSavingsMicros-100) > 1e-6 ||
+		alpha.Costs[0].CacheReadTokens != 200 {
+		t.Fatalf("alpha costs = %+v", alpha.Costs)
+	}
 
 	beta := rows[1]
 	if beta.Requests != 1 || beta.SuccessRate == nil || *beta.SuccessRate != 0 ||
 		beta.TTFBP50MS != nil || beta.TTFBP95MS != nil || beta.CacheHitRate != nil ||
-		beta.EstimatedCostMicros != 0 || beta.Currency != "" {
+		beta.EstimatedCostMicros != 0 || beta.Currency != "" || beta.Costs == nil || len(beta.Costs) != 0 {
 		t.Fatalf("beta comparison row = %+v", beta)
 	}
 

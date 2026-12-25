@@ -41,6 +41,29 @@ func TestEstimateCostMicrosCacheFallback(t *testing.T) {
 	}
 }
 
+func TestEstimateCacheSavingsMicros(t *testing.T) {
+	p := pricingInfo{inputMicros: 1_000_000, cacheMicros: 250_000}
+	if got := estimateCacheSavingsMicros(p, 1000, 400); got != 300 {
+		t.Fatalf("normal savings = %v, want 300", got)
+	}
+	if got := estimateCacheSavingsMicros(p, 1000, 1200); got != 750 {
+		t.Fatalf("clamped savings = %v, want 750", got)
+	}
+	p.cacheMicros = 0
+	if got := estimateCacheSavingsMicros(p, 1000, 400); got != 0 {
+		t.Fatalf("fallback cache price savings = %v, want 0", got)
+	}
+	p.cacheMicros = 2_000_000
+	if got := estimateCacheSavingsMicros(p, 1000, 400); got != 0 {
+		t.Fatalf("negative diff savings = %v, want 0", got)
+	}
+	for _, pair := range [][2]float64{{0, 100}, {-5, 100}, {100, 0}, {100, -20}} {
+		if got := estimateCacheSavingsMicros(pricingInfo{inputMicros: 1_000_000, cacheMicros: 1}, pair[0], pair[1]); got != 0 {
+			t.Fatalf("non-positive guard (%v,%v) savings = %v, want 0", pair[0], pair[1], got)
+		}
+	}
+}
+
 func TestMetricsWithoutPoolOrRuntime(t *testing.T) {
 	handler := New(nil, nil, stubWriter{stats: reqlog.WriterStats{Queued: 3, Written: 11, Dropped: 7, FailedBatches: 2}}, time.Now())
 	recorder := httptest.NewRecorder()
@@ -163,6 +186,9 @@ func TestMetricsWithPostgresWindowAggregates(t *testing.T) {
 		`msr_upstream_estimated_cost_micros{currency="USD",upstream_id="u-a",window="15m"} 3400`,
 		`msr_upstream_estimated_cost_micros{currency="USD",upstream_id="u-b",window="15m"} 260`,
 		`msr_policy_estimated_cost_micros{currency="USD",policy_id="p-1",window="15m"} 3660`,
+		`msr_upstream_cache_savings_micros{currency="USD",upstream_id="u-a",window="15m"} 0`,
+		`msr_upstream_cache_savings_micros{currency="USD",upstream_id="u-b",window="15m"} 40`,
+		`msr_policy_cache_savings_micros{currency="USD",policy_id="p-1",window="15m"} 40`,
 		`msr_upstream_quota_limit{limit="rpm",upstream_id="u-a"} 10`,
 		`msr_upstream_quota_utilization_ratio{limit="rpm",upstream_id="u-a"} 0.5`,
 		`msr_upstream_quota_utilization_ratio{limit="tpm",upstream_id="u-a"} 0.0015`,

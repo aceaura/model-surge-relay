@@ -140,4 +140,55 @@ String statusClassLabelZh(String statusClass) => switch (statusClass.trim()) {
   _ => '',
 };
 
+bool isClientPassthroughStatus(int status, String statusClass) =>
+    status >= 400 &&
+    status < 500 &&
+    status != 401 &&
+    status != 403 &&
+    status != 429 &&
+    statusClass != 'rejected' &&
+    statusClass != 'upstream_error';
+
+String clientErrorSemanticLabelZh(int status, {String? errorCode}) {
+  final code = (errorCode ?? '').trim();
+  if (status == 400 || status == 422) {
+    if (code == 'invalid_request') return '请求参数非法';
+  }
+  return switch (status) {
+    400 => '请求参数/格式错误',
+    404 => '模型或接口路径不存在',
+    408 => '请求处理超时',
+    409 => '请求状态冲突',
+    413 => '请求体过大',
+    422 => '参数语义校验未通过',
+    431 => '请求头过大',
+    451 => '合规原因不可用',
+    499 => '客户端主动断开',
+    _ when status >= 400 && status < 500 => '客户端请求错误',
+    _ => '非客户端透传错误',
+  };
+}
+
+String clientErrorExplanationZh(int status, {String? errorCode}) {
+  if (status == 401 || status == 403) {
+    return '鉴权/权限类错误（HTTP $status）：若来自网关鉴权或限速门控，不会请求上游；若来自上游 401/403，按权限冷却规则独立判断（达到阈值才短暂冷却），凭证问题请检查上游 API Key 或权限配置。';
+  }
+  if (status == 429) {
+    return '限流响应（HTTP 429）：下游主动限速（rate_limit_exceeded）发生在选路前，不推游标、不请求上游；上游 429 按重试策略与配额窗口处理。请结合错误码区分来源。';
+  }
+  final specific = switch (status) {
+    400 || 422 =>
+      '多由请求参数组合、消息格式或该上游特定参数限制引起；同协议不同上游的限制可能不同，但当前策略对普通 4xx 不切换重试。请检查请求体、模型参数与目标上游支持的参数范围。',
+    404 => '目标模型名或端点在该上游不存在，请核对上游「原生模型」配置与所选协议是否匹配。',
+    408 => '上游在超时窗口内未完成处理返回超时；可稍后重试或检查上游负载，网关不会因此冷却该上游。',
+    409 => '请求与上游当前状态冲突（如并发会话或版本状态冲突），请调整请求后重发。',
+    413 => '请求体超过上游大小限制，请缩减消息历史、附件或单次输入规模。',
+    431 => '请求头总大小超过上游限制，请精简自定义请求头。',
+    451 => '上游因法律或内容合规策略拒绝该请求，请调整请求内容。',
+    499 => '客户端在上游返回前主动断开连接，网关已终止该请求处理。',
+    _ => '上游返回客户端错误状态（HTTP $status），请结合请求体与上游错误信息排查。',
+  };
+  return '$specific 网关已将上游响应原样透传给客户端，未切换其他上游重试、未冷却上游、未惩罚失败率（仅记录已发生用量）。';
+}
+
 String protocolLabelZh(String protocol) => protocolLabel(protocol);
