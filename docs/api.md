@@ -312,8 +312,8 @@ Downstream 字段为 `{id,name,note,enabled,policy_id,rpm,max_concurrency,create
 
 | 字段 | 类型与范围 | 限速语义 |
 | --- | --- | --- |
-| `rpm` | int，0–1,000,000 | 每分钟请求上限（固定 Unix 分钟窗口）。`rpm>0` 时多实例通过 Redis Lua 原子计数共享配额；Redis 未配置或出错自动降级为每实例本地内存窗口，不会因此 500。**拒绝不占额**：Lua 在锁内先检查当前计数，`>= rpm` 直接拒绝且不 `INCR`（本地降级同语义，计数停在 `rpm`），因此持续超限风暴不会推高 Redis 计数。桶 key 含分钟号，跨自然分钟自动换桶，`Retry-After` 为距下一自然分钟秒数（下限 1s）。0 表示不限 |
-| `max_concurrency` | int，0–100,000 | **单实例**在途并发上限（进程内互斥计数）。0 表示不限；多实例部署时每个实例各自门控 |
+| `rpm` | int，0–1,000,000 | 每分钟请求上限（固定 Unix 分钟窗口）。`rpm>0` 时多实例通过 Redis Lua 原子计数共享配额；Redis 未配置或出错自动降级为每实例本地内存窗口（按 `downstreamID` FNV-1a 哈希分为固定 64 个分片互斥锁计数，消除单锁热点），不会因此 500。**拒绝不占额**：Lua 在锁内先检查当前计数，`>= rpm` 直接拒绝且不 `INCR`（本地降级同语义，计数停在 `rpm`），因此持续超限风暴不会推高 Redis 或本地计数。桶 key 含分钟号，跨自然分钟自动换桶，旧桶惰性清理，`Retry-After` 为距下一自然分钟秒数（下限 1s）。0 表示不限 |
+| `max_concurrency` | int，0–100,000 | **单实例**在途并发上限（进程内分片互斥计数，与本地 RPM 同分片锁保证并发门控先于 RPM 原子检查、拒绝回滚并发计数）。0 表示不限；多实例部署时每个实例各自门控 |
 
 POST/PUT 写 DTO 均为完整 `{name,note,enabled,policy_id,rpm,max_concurrency}`（`rpm`/`max_concurrency` 缺省为 0）。`policy_id` 必填且必须存在（不存在返回 400 `invalid_request`，`field="policy_id"`），每个 Downstream 恰好引用一个 Policy，不再接受多策略数组或绑定级启停。**绑定启停约束**：当 `enabled=true` 且目标 Policy 已停用（`enabled=false`）时返回 409 `conflict`（`field="policy_id"`，message 为 `cannot enable a downstream bound to a disabled policy`）；`enabled=false` 允许绑定已停用 Policy 作为草稿保存。POST 返回 201；PUT 返回更新后的 Downstream（同时失效路由缓存 `msr:v7:routes` 使新限速与绑定立即生效）；DELETE 返回 204，只删除 Downstream，不删除 Policy、Upstream 或运行态。
 
@@ -593,7 +593,17 @@ GET /admin/runtime
   - **可信 `Retry-After` 精确不放大**：满足 `now < t <= now+24h` 的 `Retry-After` 直接按提示时间冷却（与既有 `cooling_until` 取较晚者），不被阶梯倍率放大、不抬升 `cooldown_level`。
 - **清除与降级一致性**：完整 2xx 成功（非旧凭证迟到成功）清除冷却、连续失败数、半开租约并把 `cooldown_level`/`cooldown_reason`/`cooldown_base_seconds` 清零，**保留 `credential_fingerprint`** 与累计用量；无指纹的旧式成功调用保留已有指纹。`DELETE /admin/runtime/{upstream_id}` 同样清零阶梯但保留指纹。本地降级 overlay（内存态）与 PG 在线事务（`applyOpInTx`）及 PG 恢复后的 `localOp` 重放共用同一个 `applyOpToState` 纯函数，所有阶梯、原因、指纹、用量与窗口增量逐字段一致；`credential_fingerprint` 不匹配或 `suppressHealth` 的旧凭证操作在本地与重放两侧行为完全一致。前端「上游 → 健康」页展示「档位 / 原因」列（基础档/第 N 档 + 中文原因标签：限流/权限拒绝/上游 5xx/传输失败/流空闲超时/手动冷却）。
 
-`has_record=false` 时 UI 显示“无记录”。完整 2xx 成功清失败计数、关闭冷却与探针租约；可信 Retry-After 可立即冷却。共享 Upstream 的健康与用量在所有绑定间共享。`inflight` 是当前进程在途数；`ttft_ms` 和 `throughput_tps` 来自真实完整成功样本的 EWMA（失败样本不更新时延/吞吐 EWMA），未采样时为 null；`window_usage` 是当前 UTC 分钟窗口，日窗口另由调度读取。配额 token 窗口只计输入+输出（不含 cache-read 重复累加），流式未返回 `usage` 时按已读响应字节 `/4` 兜底估算 token。
+`has_record=false` 时 UI 显示“无记录”。完整 2xx 成功清失败计数、关闭冷却与探针租约；可信 Retry-After 可立即冷却。共享 Upstream 的健康与用量在所有绑定间共享。`inflight` 是当前进程在途数（内部由 32 分片 `atomic.Int64` 维护，释放幂等）；`ttft_ms` 和 `throughput_tps` 来自真实完整成功样本的 EWMA（失败样本不更新时延/吞吐 EWMA），未采样时为 null；`window_usage` 是当前 UTC 分钟窗口，日窗口另由调度读取。配额 token 窗口只计输入+输出（不含 cache-read 重复累加），流式未返回 `usage` 时按已读响应字节 `/4` 兜底估算 token。
+
+**观测窗口落库与读取一致性口径（`upstream_usage_windows`）**：
+
+- **同步 vs 批量分级**：`upstream_runtime` 的累计用量（`input_tokens`/`output_tokens`/`cache_read_tokens`/`request_count`）、连续失败、冷却/阶梯、`success_ewma`、TTFT/TPS EWMA 与探针租约始终保持同步事务写 PG，跨实例立即一致。只有**纯观测窗口表** `upstream_usage_windows`（分钟/UTC 日 4 个观测计数列）改为实例内本地聚合（按 `op.at` 原始 UTC 分钟/日桶归属，不按 flush 时刻归桶）后每 **250ms** 单事务 `UNNEST` 批量 `ON CONFLICT DO UPDATE SET col = upstream_usage_windows.col + excluded.col` 累加 upsert（绝不盲写绝对值覆盖并发实例），空闲自动停 ticker、有新增量再唤醒。
+- **本实例读精确、不双计**：在线成功写（`pgErr == nil`）只进 `pendingWindows` 批量通道；断网/失败入队 `unflushed` 的操作在 `flushUpstream` 重放事务内直接 `addUsageWindows` 补写窗口，**绝不同时进入 `pendingWindows`**。`pendingWindows` flush 采用「快照复制不预删 → PG 事务提交 → 在锁内按已提交量相减」，并发新到达增量自然保留，失败整批原封不动（无需回合并）。`States(ctx)` 与 `CurrentUsageWindows`（管理面运行态列表、dry-run、本地强一致读取）先重放 `unflushed` 再 flush 本实例 `pendingWindows`（持有 `winFlushMu` 包住 flush、`readWindowsPG` 与 `pendingWindows` 快照，避免重复计算），返回 `PG 窗口 + 未落库 pendingWindows + unflushed` 精确值；若窗口批量 flush 失败但 PG 状态可读，仍通过 `overlayPendingWindows` 叠加返回精确值并允许 `States` 借成功读闭合 PG 熔断器。
+- **跨实例纯窗口可见延迟**：实例 A 尚未刷入 PG 的内存 `pendingWindows` 对实例 B 不可见，跨实例纯观测窗口计数的可见延迟最多约一个刷新周期（250ms，另加刷库事务耗时），随后由 additive upsert 确定性收敛到精确总和。实例内自身读写立即可见。
+- **崩溃暴露面**：进程被强杀最多损失最后一次成功 flush 之后未落库的**纯窗口观测增量**（正常 250ms 周期内），累计用量、配额硬状态与健康/冷却不受额外影响；网关进程内与重放语义不依赖该表做强一致健康判定。本网关配额与成本均为声明/观测口径（非厂商账单余额），配额 token 窗口另叠加本进程在途预估 token 预留。
+- **网关路由热路径读（不供管理面强一致读使用）**：
+  - `StatesForRouting(ctx)`：PG 未熔断时每次新鲜读取 `upstream_runtime`（**不跨请求缓存 `cooling_until`/`HalfOpen`**，保证 `UPDATE` 到期的半开探针与多实例冷却即时生效），叠加本实例 `unflushed` 状态增量、有效探针租约与 32 分片 `inflight` 计数；`WindowUsage` 置 `nil`，因为网关选路通过 `options.Usage` 提供窗口用量（`router` 优先用 `options.Usage`）。PG 熔断或查询失败时走本地 `localStates` 镜像，不返回错误。
+  - `QuotaUsageForRouting(ctx)`：为路由选路提供窗口配额用量而不强制每请求同步 flush。优先读 250ms TTL 的 PG 窗口快照（缓存命中时直接叠加 `pendingWindows`）；未命中时 `winFlushMu.TryLock()` 成功则读 PG 刷新快照，失败（已有其他 goroutine 在刷新）则返回现有快照做 stale-while-revalidate（无快照时回退 `localWindows`）不排队阻塞。`pgBase=true`（PG/快照基底）时叠加 `m.unflushed` 窗口增量（`localWindows` 基底已含全部本地增量，不重复叠加 `unflushed`），最后合并 `ReservedTokens` 在途 token 预留；PG 熔断时回退 `localWindows` 本地精确镜像。
 
 ### 重置健康状态
 
@@ -625,7 +635,7 @@ GET /metrics
 
 **PG 短时故障降级行为**：PG 网络黑洞（如 `docker pause` 冻结进程但 TCP 不 RST）或宕机时，控制面 `/healthz` 按预期 503，但数据面 `/v1/*` **不返回 500**，而是基于进程内最近一次路由快照、本地互斥游标分配、本地 pin 与本地健康冷却/探针 overlay 继续同协议转发（游标/pin/路由回源单次查询有界超时 1.2s，运行态读写与清理操作均带独立超时）。PG 失败触发共享 **2s PG 熔断**（CAS 固定窗口、不被并发失败顺延），熔断期内游标/pin/路由/本地写直接走内存降级，避免多环节串行叠加超时；任一 PG 操作成功或 `/healthz` 探测 `Ping` 成功即立即闭合熔断，轮询游标与 pin 重新以 PG 持久值为准（本地游标不覆盖 PG，未在 PG 提交成功的位次跳变不影响单请求内不重复尝试同一上游的语义）。请求日志写入异步队列，PG 恢复后批量补写，队列满才丢弃并累计 `dropped`。Redis 故障时 RPM 降级单实例本地窗口。
 
-`/metrics` 暴露的指标族（PG 聚合结果带 5s 进程内缓存，PG 不可达时快照缓存 1s 防雪崩；无数据或分母为 0 的比率不输出该行）：
+`/metrics` 暴露的指标族（PG 聚合结果带 5s 进程内缓存 + 互斥单飞刷新，PG 不可达时快照缓存 1s 防雪崩，已满足高频 Prometheus 抓取削峰、不降为 1–2s 以免增加查询频率；纯窗口表 `upstream_usage_windows` 的 250ms 批量落库会使 `/metrics` 的分钟/日配额利用率较请求完成额外滞后最多约 250ms；无数据或分母为 0 的比率不输出该行）：
 
 | 指标 | 类型 | 标签 | 口径 |
 | --- | --- | --- | --- |

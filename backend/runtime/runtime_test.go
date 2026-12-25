@@ -588,12 +588,35 @@ func TestConcurrentPerformanceUpdatesKeepEverySample(t *testing.T) {
 		state.ThroughputEWMA == nil || *state.ThroughputEWMA != 25 || state.Usage.RequestCount != workers || state.Usage.InputTokens != workers {
 		t.Fatalf("concurrent performance samples lost: %+v", state)
 	}
+	// upstream_runtime above is synchronous across instances. Pure window
+	// observations are buffered per Manager and batch-upserted additively (250ms
+	// ticker or own Manager's CurrentUsageWindows); cross-instance visibility
+	// converges once both Managers flush their pending buffers, without loss or
+	// double counting. Each Manager immediately accounts for its own writes.
+	ownWins, err := f.manager.CurrentUsageWindows(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherWins, err := other.CurrentUsageWindows(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ownWins[f.upstream.ID].Minute; got == nil || got.RequestCount < workers/2 || got.InputTokens < workers/2 {
+		t.Fatalf("own manager window missed local writes: %+v", got)
+	}
+	if got := otherWins[f.upstream.ID].Minute; got == nil || got.RequestCount < workers/2 || got.InputTokens < workers/2 {
+		t.Fatalf("other manager window missed local writes: %+v", got)
+	}
 	windows, err := f.manager.CurrentUsageWindows(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := windows[f.upstream.ID].Minute; got == nil || got.RequestCount != workers || got.InputTokens != workers {
-		t.Fatalf("concurrent window updates lost: %+v", got)
+		t.Fatalf("concurrent window updates lost after convergence: %+v", got)
+	}
+	again, err := f.manager.CurrentUsageWindows(ctx)
+	if err != nil || again[f.upstream.ID].Minute == nil || *again[f.upstream.ID].Minute != *windows[f.upstream.ID].Minute {
+		t.Fatalf("window double-counted on repeat read: %+v err=%v want %+v", again[f.upstream.ID].Minute, err, windows[f.upstream.ID].Minute)
 	}
 }
 

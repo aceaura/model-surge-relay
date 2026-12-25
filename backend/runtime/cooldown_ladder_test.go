@@ -550,6 +550,11 @@ func TestCooldownLadderPGOnlineVsOutageReplayMatchesPureFunction(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRuntimeCoreEqual(t, "PG online", onlinePG[uid], pure)
+	// Online window observations are batched; explicit flush via CurrentUsageWindows
+	// persists them before the raw-SQL bucket comparison below.
+	if _, err := mOnline.CurrentUsageWindows(ctx); err != nil {
+		t.Fatalf("flush online windows via CurrentUsageWindows: %v", err)
+	}
 	assertWindows("PG online", readWindows())
 
 	// Phase C: PG outage local accumulation then recovery replay from clean tables.

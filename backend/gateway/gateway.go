@@ -297,7 +297,7 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		}
 	}
 
-	states, err := s.Runtime.States(r.Context())
+	states, err := s.Runtime.StatesForRouting(r.Context())
 	if err != nil {
 		writeError(http.StatusInternalServerError, string(apperr.Internal), "load upstream runtime")
 		return
@@ -332,7 +332,7 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		writeError(http.StatusInternalServerError, string(apperr.Internal), "generate request seed")
 		return
 	}
-	windows, err := s.Runtime.CurrentQuotaUsage(r.Context())
+	windows, err := s.Runtime.QuotaUsageForRouting(r.Context())
 	if err != nil {
 		writeError(http.StatusInternalServerError, string(apperr.Internal), "load upstream usage")
 		return

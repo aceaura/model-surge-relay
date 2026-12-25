@@ -5,7 +5,6 @@ import (
 	"errors"
 	"math"
 	"sort"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -321,7 +320,7 @@ func (m *Manager) seedKnownCredentialFP(upstreamID string, state *domain.Runtime
 	}
 }
 
-func (m *Manager) applyOpInTx(ctx context.Context, tx pgx.Tx, upstreamID string, op localOp, threshold int, cooldown time.Duration) (domain.Runtime, bool, error) {
+func (m *Manager) applyOpInTx(ctx context.Context, tx pgx.Tx, upstreamID string, op localOp, threshold int, cooldown time.Duration, writeWindows bool) (domain.Runtime, bool, error) {
 	if op.kind == opResetHealth {
 		state, err := stateForUpdate(ctx, tx, upstreamID)
 		if errors.Is(err, errNoRuntimeRow) {
@@ -353,7 +352,7 @@ func (m *Manager) applyOpInTx(ctx context.Context, tx pgx.Tx, upstreamID string,
 	if err := saveState(ctx, tx, state); err != nil {
 		return domain.Runtime{}, false, err
 	}
-	if touchWin {
+	if writeWindows && touchWin {
 		if err := addUsageWindows(ctx, tx, upstreamID, op.at, winUsage, winReq); err != nil {
 			return domain.Runtime{}, false, err
 		}
@@ -361,7 +360,7 @@ func (m *Manager) applyOpInTx(ctx context.Context, tx pgx.Tx, upstreamID string,
 	return state, op.isProbe && !staleBefore, nil
 }
 
-func (m *Manager) execOpsPG(ctx context.Context, upstreamID string, ops []localOp, threshold int, cooldown time.Duration) (domain.Runtime, bool, error) {
+func (m *Manager) execOpsPG(ctx context.Context, upstreamID string, ops []localOp, threshold int, cooldown time.Duration, writeWindows bool) (domain.Runtime, bool, error) {
 	qctx, cancel := context.WithTimeout(ctx, pgQueryTimeout)
 	defer cancel()
 	tx, err := m.Store.Pool().BeginTx(qctx, pgx.TxOptions{})
@@ -377,7 +376,7 @@ func (m *Manager) execOpsPG(ctx context.Context, upstreamID string, ops []localO
 	var lastState domain.Runtime
 	var lastProbe bool
 	for _, op := range ops {
-		st, isProbe, err := m.applyOpInTx(qctx, tx, upstreamID, op, threshold, cooldown)
+		st, isProbe, err := m.applyOpInTx(qctx, tx, upstreamID, op, threshold, cooldown, writeWindows)
 		if err != nil {
 			return domain.Runtime{}, false, err
 		}
@@ -412,7 +411,7 @@ func (m *Manager) runWriteOp(ctx context.Context, upstreamID string, op localOp)
 		committedPrb bool
 	)
 	if m.Store != nil && !m.Store.PGCircuitOpen() {
-		committed, committedPrb, pgErr = m.execOpsPG(ctx, upstreamID, []localOp{op}, threshold, cooldown)
+		committed, committedPrb, pgErr = m.execOpsPG(ctx, upstreamID, []localOp{op}, threshold, cooldown, false)
 		if pgErr == nil {
 			m.Store.NotePGSuccess()
 		} else {
@@ -461,6 +460,11 @@ func (m *Manager) runWriteOp(ctx context.Context, upstreamID string, op localOp)
 			}
 		}
 		m.localMu.Unlock()
+		// Online window observations are batched locally; replayed outage ops
+		// write windows inside their replay transaction instead.
+		if u, req, touchWin := applyPureWindowDelta(op, threshold, cooldown); touchWin {
+			m.addPendingWindows(upstreamID, op.at, u, req)
+		}
 		// Best-effort drain of any backlog now that PG responded.
 		m.flushUnflushed(ctx)
 		if op.kind == opResetHealth {
@@ -475,6 +479,7 @@ func (m *Manager) runWriteOp(ctx context.Context, upstreamID string, op localOp)
 
 	// PG failure: enqueue deterministic op and apply to local mirror.
 	m.unflushed[upstreamID] = append(m.unflushed[upstreamID], op)
+	m.unflushedCount.Add(1)
 	st := cloneRuntime(m.localStates[upstreamID])
 	st.UpstreamID = upstreamID
 	_, _, _ = m.applyOpToState(&st, op, threshold, cooldown)
@@ -486,6 +491,11 @@ func (m *Manager) runWriteOp(ctx context.Context, upstreamID string, op localOp)
 }
 
 func (m *Manager) flushUnflushed(ctx context.Context) bool {
+	// Lock-free fast path when no outage backlog exists: avoids hammering flushMu
+	// on every hot-path state read and every online write.
+	if m.unflushedCount.Load() == 0 {
+		return true
+	}
 	m.flushMu.Lock()
 	defer m.flushMu.Unlock()
 	m.localMu.Lock()
@@ -513,8 +523,9 @@ func (m *Manager) flushUnflushed(ctx context.Context) bool {
 }
 
 // flushUpstream drains queued ops for one upstream in bounded transactions.
-// Returns false when a batch failed or context expired so the caller stops this
-// pass instead of serially probing every queued upstream against a dead PG.
+// Replay deliberately does not short-circuit on PGCircuitOpen(): a committed
+// batch calls NotePGSuccess and closes the shared breaker on recovery, whereas
+// the first failed batch stops this pass before touching any further upstream.
 func (m *Manager) flushUpstream(ctx context.Context, upstreamID string) bool {
 	if m.Store == nil {
 		return true
@@ -535,19 +546,27 @@ func (m *Manager) flushUpstream(ctx context.Context, upstreamID string) bool {
 		// Commit bounded batches so each transaction fits within pgQueryTimeout.
 		// Stop on the first failure and keep the uncommitted tail queued; never
 		// blindly retry an uncertain commit or re-apply committed prefixes.
-		if _, _, err := m.execOpsPG(ctx, upstreamID, batch, threshold, cooldown); err != nil {
+		if _, _, err := m.execOpsPG(ctx, upstreamID, batch, threshold, cooldown, true); err != nil {
 			m.Store.NotePGFailure(err)
 			return false
 		}
 		m.Store.NotePGSuccess()
 		m.localMu.Lock()
 		current := m.unflushed[upstreamID]
+		removed := n
 		if len(current) <= n {
+			removed = len(current)
 			delete(m.unflushed, upstreamID)
 		} else {
 			m.unflushed[upstreamID] = current[n:]
 		}
+		m.unflushedCount.Add(-int64(removed))
 		m.localMu.Unlock()
+
+		// Replay wrote window deltas straight to PG; invalidate routing window cache.
+		m.winMu.Lock()
+		m.routingWinSnap = nil
+		m.winMu.Unlock()
 	}
 	return false
 }
@@ -716,11 +735,18 @@ func (m *Manager) decorateHalfOpen(state *domain.Runtime, threshold int, now tim
 
 func (m *Manager) States(ctx context.Context) (map[string]domain.Runtime, error) {
 	now := m.now()
-	skipPGRead := !m.flushUnflushed(ctx) && ctx.Err() == nil
+	flushedOps := m.flushUnflushed(ctx)
+	m.winFlushMu.Lock()
+	// Window flush failure does not make PG state unreadable: pendingWindows (or
+	// localWindows on !pgOK) already accounts for every uncommitted window delta,
+	// and reading PG here lets a recovered database close the shared breaker.
+	m.flushPendingWindowsLocked(ctx)
+	skipPGRead := !flushedOps && ctx.Err() == nil
 	threshold, cooldown := m.cooldownConfig()
 
 	var pgStates map[string]domain.Runtime
 	var pgWindows map[string]UsageWindows
+	var pendingWindows map[windowBucketKey]domain.Usage
 	pgOK := false
 	if m.Store != nil && !skipPGRead {
 		qctx, cancel := context.WithTimeout(ctx, pgQueryTimeout)
@@ -733,6 +759,7 @@ func (m *Manager) States(ctx context.Context) (map[string]domain.Runtime, error)
 		cancel()
 		if sErr == nil && wErr == nil {
 			pgStates, pgWindows, pgOK = s, w, true
+			pendingWindows = m.pendingWindowsSnapshot()
 			m.Store.NotePGSuccess()
 		} else if sErr != nil {
 			m.Store.NotePGFailure(sErr)
@@ -740,6 +767,7 @@ func (m *Manager) States(ctx context.Context) (map[string]domain.Runtime, error)
 			m.Store.NotePGFailure(wErr)
 		}
 	}
+	m.winFlushMu.Unlock()
 
 	m.localMu.Lock()
 	m.initLocalLocked()
@@ -759,6 +787,7 @@ func (m *Manager) States(ctx context.Context) (map[string]domain.Runtime, error)
 			effStates[upstreamID] = st
 		}
 		effWindows = cloneWindowsMap(pgWindows)
+		overlayPendingWindows(effWindows, pendingWindows, now)
 		for upstreamID, ops := range m.unflushed {
 			for _, op := range ops {
 				overlayWindowDelta(effWindows, upstreamID, op, threshold, cooldown, now)
@@ -799,10 +828,17 @@ func (m *Manager) States(ctx context.Context) (map[string]domain.Runtime, error)
 
 func (m *Manager) CurrentUsageWindows(ctx context.Context) (map[string]UsageWindows, error) {
 	now := m.now()
-	skipPGRead := !m.flushUnflushed(ctx) && ctx.Err() == nil
+	flushedOps := m.flushUnflushed(ctx)
+	m.winFlushMu.Lock()
+	// Window flush failure does not make PG state unreadable: pendingWindows (or
+	// localWindows on !pgOK) already accounts for every uncommitted window delta,
+	// and reading PG here lets a recovered database close the shared breaker.
+	m.flushPendingWindowsLocked(ctx)
+	skipPGRead := !flushedOps && ctx.Err() == nil
 	threshold, cooldown := m.cooldownConfig()
 
 	var pgWindows map[string]UsageWindows
+	var pendingWindows map[windowBucketKey]domain.Usage
 	pgOK := false
 	if m.Store != nil && !skipPGRead && !m.Store.PGCircuitOpen() {
 		qctx, cancel := context.WithTimeout(ctx, pgQueryTimeout)
@@ -810,11 +846,13 @@ func (m *Manager) CurrentUsageWindows(ctx context.Context) (map[string]UsageWind
 		cancel()
 		if err == nil {
 			pgWindows, pgOK = w, true
+			pendingWindows = m.pendingWindowsSnapshot()
 			m.Store.NotePGSuccess()
 		} else {
 			m.Store.NotePGFailure(err)
 		}
 	}
+	m.winFlushMu.Unlock()
 
 	m.localMu.Lock()
 	defer m.localMu.Unlock()
@@ -823,6 +861,7 @@ func (m *Manager) CurrentUsageWindows(ctx context.Context) (map[string]UsageWind
 	var eff map[string]UsageWindows
 	if pgOK {
 		eff = cloneWindowsMap(pgWindows)
+		overlayPendingWindows(eff, pendingWindows, now)
 		for upstreamID, ops := range m.unflushed {
 			for _, op := range ops {
 				overlayWindowDelta(eff, upstreamID, op, threshold, cooldown, now)
@@ -834,83 +873,12 @@ func (m *Manager) CurrentUsageWindows(ctx context.Context) (map[string]UsageWind
 	return eff, nil
 }
 
-// BeginAttemptWithReservation reserves in-flight concurrency and estimated
-// tokens; release is idempotent and decrements both atomically.
-func (m *Manager) BeginAttemptWithReservation(upstreamID string, estimatedTokens int64) (release func()) {
-	if estimatedTokens < 0 {
-		estimatedTokens = 0
-	}
-	m.inflightMu.Lock()
-	if m.inflight == nil {
-		m.inflight = make(map[string]int64)
-	}
-	if m.reservedTokens == nil {
-		m.reservedTokens = make(map[string]int64)
-	}
-	m.inflight[upstreamID]++
-	m.reservedTokens[upstreamID] += estimatedTokens
-	m.inflightMu.Unlock()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			m.inflightMu.Lock()
-			defer m.inflightMu.Unlock()
-			if m.inflight[upstreamID] <= 1 {
-				delete(m.inflight, upstreamID)
-			} else {
-				m.inflight[upstreamID]--
-			}
-			if m.reservedTokens[upstreamID] <= estimatedTokens {
-				delete(m.reservedTokens, upstreamID)
-			} else {
-				m.reservedTokens[upstreamID] -= estimatedTokens
-			}
-		})
-	}
-}
-
-func (m *Manager) ReservedTokensSnapshot() map[string]int64 {
-	m.inflightMu.RLock()
-	defer m.inflightMu.RUnlock()
-	snapshot := make(map[string]int64, len(m.reservedTokens))
-	for upstreamID, tokens := range m.reservedTokens {
-		if tokens > 0 {
-			snapshot[upstreamID] = tokens
-		}
-	}
-	return snapshot
-}
-
 // CurrentQuotaUsage returns current window usage with in-flight token
 // reservations merged into both Minute and Day input tokens (windowTokens sums
 // input+output tokens for quota decisions).
 func (m *Manager) CurrentQuotaUsage(ctx context.Context) (map[string]UsageWindows, error) {
 	windows, _ := m.CurrentUsageWindows(ctx)
-	if windows == nil {
-		windows = make(map[string]UsageWindows)
-	}
-	for upstreamID, tokens := range m.ReservedTokensSnapshot() {
-		if tokens <= 0 {
-			continue
-		}
-		w := windows[upstreamID]
-		minute := domain.Usage{}
-		if w.Minute != nil {
-			minute = *w.Minute
-		}
-		minute.InputTokens += tokens
-		w.Minute = &minute
-
-		day := domain.Usage{}
-		if w.Day != nil {
-			day = *w.Day
-		}
-		day.InputTokens += tokens
-		w.Day = &day
-		windows[upstreamID] = w
-	}
-	return windows, nil
+	return mergeReservedIntoWindows(windows, m.ReservedTokensSnapshot()), nil
 }
 
 // ClaimHalfOpenProbe atomically acquires the half-open single-probe lease via PG

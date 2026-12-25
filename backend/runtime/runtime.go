@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -32,15 +33,14 @@ type Manager struct {
 	Now              func() time.Time
 	cooldown         CooldownFunc
 
-	inflightMu     sync.RWMutex
-	inflight       map[string]int64
-	reservedTokens map[string]int64
+	inflightShards [inflightShardCount]inflightShard
 
 	flushMu          sync.Mutex
 	localMu          sync.Mutex
 	probeLeases      map[string]time.Time
 	activeProbes     map[string]time.Time
 	unflushed        map[string][]localOp
+	unflushedCount   atomic.Int64
 	localStates      map[string]domain.Runtime
 	credFingerprints map[string]string
 	localWindows     map[string]UsageWindows
@@ -48,13 +48,21 @@ type Manager struct {
 	localWindowsDay  time.Time
 	lastUpstreams    []domain.Upstream
 	lastLocations    map[string][]domain.Policy
+
+	// Lock ordering for window state: winFlushMu -> winMu. Neither is ever
+	// acquired while holding localMu; winMu is never held across PG network I/O.
+	winFlushMu       sync.Mutex
+	winMu            sync.Mutex
+	pendingWindows   map[windowBucketKey]domain.Usage
+	routingWinSnap   *routingWindowsSnapshot
+	winTickerRunning bool
 }
 
 // New accepts either the current CooldownFunc or the legacy threshold and
 // duration pair. Keeping both forms allows older embedders to migrate without
 // changing their construction path.
 func New(st *store.Store, thresholdOrCooldown any, legacyCooldown ...time.Duration) *Manager {
-	m := &Manager{Store: st, Now: func() time.Time { return time.Now().UTC() }, inflight: make(map[string]int64)}
+	m := &Manager{Store: st, Now: func() time.Time { return time.Now().UTC() }}
 	switch value := thresholdOrCooldown.(type) {
 	case CooldownFunc:
 		m.cooldown = value
@@ -89,11 +97,16 @@ func (m *Manager) BeginAttempt(upstreamID string) (release func()) {
 
 // InflightSnapshot returns an isolated point-in-time projection for routing.
 func (m *Manager) InflightSnapshot() map[string]int64 {
-	m.inflightMu.RLock()
-	defer m.inflightMu.RUnlock()
-	snapshot := make(map[string]int64, len(m.inflight))
-	for upstreamID, count := range m.inflight {
-		snapshot[upstreamID] = count
+	snapshot := make(map[string]int64)
+	for i := range m.inflightShards {
+		sh := &m.inflightShards[i]
+		sh.mu.RLock()
+		for upstreamID, c := range sh.entries {
+			if count := c.count.Load(); count > 0 {
+				snapshot[upstreamID] = count
+			}
+		}
+		sh.mu.RUnlock()
 	}
 	return snapshot
 }
@@ -335,6 +348,7 @@ func (m *Manager) ResetHealth(ctx context.Context, upstreamID string) error {
 
 	if m.Store != nil {
 		// Flush any pending usage writes first so reset never discards recorded tokens.
+		m.flushPendingWindows(ctx)
 		m.flushUpstream(ctx, upstreamID)
 		qctx, cancel := context.WithTimeout(ctx, pgQueryTimeout)
 		var one int

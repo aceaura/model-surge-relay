@@ -206,9 +206,10 @@ func TestLimiterRPMRejectionDoesNotConsumeQuotaLocal(t *testing.T) {
 					t.Fatalf("rejected #%d: ok=%v retryAfter=%d rem=%d", i, ok, retryAfter, rem)
 				}
 			}
-			tc.l.mu.Lock()
-			gotCount := tc.l.localCounts[key]
-			tc.l.mu.Unlock()
+			sh := tc.l.shardFor("ds-reject-local")
+			sh.mu.Lock()
+			gotCount := sh.localCounts[key]
+			sh.mu.Unlock()
 			if gotCount != 3 {
 				t.Fatalf("local counter grew on rejection: got %d, want 3", gotCount)
 			}

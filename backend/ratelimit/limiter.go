@@ -22,27 +22,65 @@ end
 return n
 `
 
+const limiterShards = 64
+
 type windowKey struct {
 	downstreamID string
 	minute       int64
 }
 
+type limiterShard struct {
+	mu             sync.Mutex
+	active         map[string]int
+	localCounts    map[windowKey]int
+	lastSeenMinute int64
+}
+
 // Limiter enforces downstream RPM (cross-instance via Redis, local fallback on
-// Redis miss/failure) and per-instance concurrency limits.
+// Redis miss/failure) and per-instance concurrency limits. Local state is
+// partitioned into fixed FNV-hashed buckets so unrelated downstreams never
+// contend on a single mutex.
 type Limiter struct {
 	backend cache.Backend
-
-	mu            sync.Mutex
-	active        map[string]int
-	localCounts   map[windowKey]int
-	lastSeenMinut int64
+	shards  [limiterShards]limiterShard
 }
 
 func New(backend cache.Backend) *Limiter {
-	return &Limiter{
-		backend:     backend,
-		active:      make(map[string]int),
-		localCounts: make(map[windowKey]int),
+	l := &Limiter{backend: backend}
+	for i := range l.shards {
+		l.shards[i].active = make(map[string]int)
+		l.shards[i].localCounts = make(map[windowKey]int)
+	}
+	return l
+}
+
+func fnv1a32(s string) uint32 {
+	h := uint32(2166136261)
+	for i := 0; i < len(s); i++ {
+		h ^= uint32(s[i])
+		h *= 16777619
+	}
+	return h
+}
+
+func (l *Limiter) shardFor(downstreamID string) *limiterShard {
+	return &l.shards[fnv1a32(downstreamID)%limiterShards]
+}
+
+func (s *limiterShard) rotateMinuteLocked(minute int64) {
+	if s.localCounts == nil {
+		s.localCounts = make(map[windowKey]int)
+	}
+	if s.active == nil {
+		s.active = make(map[string]int)
+	}
+	if minute != s.lastSeenMinute {
+		for key := range s.localCounts {
+			if key.minute < minute-1 {
+				delete(s.localCounts, key)
+			}
+		}
+		s.lastSeenMinute = minute
 	}
 }
 
@@ -57,35 +95,23 @@ func (l *Limiter) Acquire(ctx context.Context, downstreamID string, rpm, maxConc
 		retryAfterRPM = 1
 	}
 
-	l.mu.Lock()
-	if l.localCounts == nil {
-		l.localCounts = make(map[windowKey]int)
-	}
-	if l.active == nil {
-		l.active = make(map[string]int)
-	}
-	if minute != l.lastSeenMinut {
-		for key := range l.localCounts {
-			if key.minute < minute-1 {
-				delete(l.localCounts, key)
-			}
-		}
-		l.lastSeenMinut = minute
-	}
+	sh := l.shardFor(downstreamID)
+	sh.mu.Lock()
+	sh.rotateMinuteLocked(minute)
 	concurrencyHeld := false
 	if maxConcurrency > 0 {
-		if l.active[downstreamID] >= maxConcurrency {
-			l.mu.Unlock()
+		if sh.active[downstreamID] >= maxConcurrency {
+			sh.mu.Unlock()
 			remaining := -1
 			if rpm > 0 {
 				remaining = 0
 			}
 			return noopRelease, false, 1, remaining
 		}
-		l.active[downstreamID]++
+		sh.active[downstreamID]++
 		concurrencyHeld = true
 	}
-	l.mu.Unlock()
+	sh.mu.Unlock()
 
 	var once sync.Once
 	release = func() {
@@ -93,13 +119,13 @@ func (l *Limiter) Acquire(ctx context.Context, downstreamID string, rpm, maxConc
 			if !concurrencyHeld {
 				return
 			}
-			l.mu.Lock()
-			if l.active[downstreamID] <= 1 {
-				delete(l.active, downstreamID)
+			sh.mu.Lock()
+			if sh.active[downstreamID] <= 1 {
+				delete(sh.active, downstreamID)
 			} else {
-				l.active[downstreamID]--
+				sh.active[downstreamID]--
 			}
-			l.mu.Unlock()
+			sh.mu.Unlock()
 		})
 	}
 
@@ -151,12 +177,16 @@ func (l *Limiter) redisCount(ctx context.Context, downstreamID string, minute in
 }
 
 func (l *Limiter) localAcquire(downstreamID string, minute int64, rpm int) (int, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	sh := l.shardFor(downstreamID)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh.localCounts == nil {
+		sh.localCounts = make(map[windowKey]int)
+	}
 	key := windowKey{downstreamID: downstreamID, minute: minute}
-	if l.localCounts[key] >= rpm {
+	if sh.localCounts[key] >= rpm {
 		return rpm, false
 	}
-	l.localCounts[key]++
-	return l.localCounts[key], true
+	sh.localCounts[key]++
+	return sh.localCounts[key], true
 }
