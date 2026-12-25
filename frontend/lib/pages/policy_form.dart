@@ -79,8 +79,46 @@ class _PolicyFormState extends State<PolicyForm> {
   late final TextEditingController _maxAttempts = TextEditingController(
     text: '${_source?.config?.maxAttempts ?? 0}',
   );
+  static const _retryPolicyCategories = [
+    'rate_limit',
+    'auth',
+    'server_error',
+    'transport',
+    'timeout',
+  ];
+
   late final TextEditingController _retryBackoff = TextEditingController(
     text: '${_source?.config?.retryBackoffMs ?? 0}',
+  );
+  late bool _retryPolicyEnabled = _source?.config?.retryPolicy != null;
+  late bool _respectRetryAfter =
+      _source?.config?.retryPolicy?.respectRetryAfter ?? true;
+  late bool _exponentialBackoff =
+      _source?.config?.retryPolicy?.backoff != null;
+  late final TextEditingController _maxRetryWait = TextEditingController(
+    text: '${_source?.config?.retryPolicy?.maxWaitMs ?? 5000}',
+  );
+  late final Map<String, TextEditingController> _conditionLimitControllers = {
+    for (final category in _retryPolicyCategories)
+      category: TextEditingController(
+        text:
+            _source?.config?.retryPolicy?.perConditionMaxRetries[category] ==
+                null
+            ? ''
+            : '${_source!.config!.retryPolicy!.perConditionMaxRetries[category]}',
+      ),
+  };
+  late final TextEditingController _backoffInitialMs = TextEditingController(
+    text: '${_source?.config?.retryPolicy?.backoff?.initialMs ?? 200}',
+  );
+  late final TextEditingController _backoffMaxMs = TextEditingController(
+    text: '${_source?.config?.retryPolicy?.backoff?.maxMs ?? 5000}',
+  );
+  late final TextEditingController _backoffMultiplier = TextEditingController(
+    text: '${_source?.config?.retryPolicy?.backoff?.multiplier ?? 2}',
+  );
+  late final TextEditingController _backoffJitterRatio = TextEditingController(
+    text: '${_source?.config?.retryPolicy?.backoff?.jitterRatio ?? 0}',
   );
   late final TextEditingController _adaptiveHalfLife = TextEditingController(
     text: '${_source?.config?.adaptive?.halfLifeSeconds ?? 300}',
@@ -143,6 +181,7 @@ class _PolicyFormState extends State<PolicyForm> {
   String _memberQuery = '';
   String? _upstreamsError;
   String? _retryError;
+  String? _retryPolicyError;
   String? _ruleError;
   bool _dirty = false;
   bool _busy = false;
@@ -213,6 +252,12 @@ class _PolicyFormState extends State<PolicyForm> {
       _note,
       _maxAttempts,
       _retryBackoff,
+      _maxRetryWait,
+      _backoffInitialMs,
+      _backoffMaxMs,
+      _backoffMultiplier,
+      _backoffJitterRatio,
+      ..._conditionLimitControllers.values,
       _adaptiveHalfLife,
       _adaptiveMinSamples,
       _adaptiveExploreEvery,
@@ -239,6 +284,12 @@ class _PolicyFormState extends State<PolicyForm> {
       _note,
       _maxAttempts,
       _retryBackoff,
+      _maxRetryWait,
+      _backoffInitialMs,
+      _backoffMaxMs,
+      _backoffMultiplier,
+      _backoffJitterRatio,
+      ..._conditionLimitControllers.values,
       _adaptiveHalfLife,
       _adaptiveMinSamples,
       _adaptiveExploreEvery,
@@ -296,6 +347,55 @@ class _PolicyFormState extends State<PolicyForm> {
     ).toJson(),
   );
 
+  String _retryPolicySnapshot(RetryPolicyConfig? rp) {
+    if (rp == null) return '';
+    final backoff = rp.backoff;
+    final normalized = RetryPolicyConfig(
+      perConditionMaxRetries: {
+        for (final category in _retryPolicyCategories)
+          if (rp.perConditionMaxRetries[category] != null)
+            category: rp.perConditionMaxRetries[category]!,
+      },
+      backoff: backoff == null
+          ? null
+          : RetryBackoffConfig(
+              initialMs: backoff.initialMs,
+              maxMs: backoff.maxMs == 0 ? 5000 : backoff.maxMs,
+              multiplier: backoff.multiplier == 0 ? 2 : backoff.multiplier,
+              jitterRatio: backoff.jitterRatio,
+            ),
+      respectRetryAfter: rp.respectRetryAfter ?? true,
+      maxWaitMs: rp.maxWaitMs == 0 ? 5000 : rp.maxWaitMs,
+    );
+    return jsonEncode(normalized.toJson());
+  }
+
+  RetryPolicyConfig? _currentRetryPolicyConfig() {
+    if (!_retryPolicyEnabled) return null;
+    final limits = <String, int>{};
+    for (final category in _retryPolicyCategories) {
+      final raw = _conditionLimitControllers[category]!.text.trim();
+      if (raw.isNotEmpty) {
+        limits[category] = int.tryParse(raw) ?? -1;
+      }
+    }
+    return RetryPolicyConfig(
+      perConditionMaxRetries: limits,
+      backoff: _exponentialBackoff
+          ? RetryBackoffConfig(
+              initialMs: int.tryParse(_backoffInitialMs.text.trim()) ?? -1,
+              maxMs: int.tryParse(_backoffMaxMs.text.trim()) ?? 0,
+              multiplier:
+                  double.tryParse(_backoffMultiplier.text.trim()) ?? 0,
+              jitterRatio:
+                  double.tryParse(_backoffJitterRatio.text.trim()) ?? -1,
+            )
+          : null,
+      respectRetryAfter: _respectRetryAfter,
+      maxWaitMs: int.tryParse(_maxRetryWait.text.trim()) ?? 0,
+    );
+  }
+
   bool _computeDirty() =>
       _name.text.trim() != _initialName ||
       _note.text.trim() != (_source?.note ?? '') ||
@@ -330,7 +430,9 @@ class _PolicyFormState extends State<PolicyForm> {
                 ),
           ) ||
       !_sameRetryConditions() ||
-      !_sameBindings();
+      !_sameBindings() ||
+      _retryPolicySnapshot(_currentRetryPolicyConfig()) !=
+          _retryPolicySnapshot(_source?.config?.retryPolicy);
 
   void _changed() {
     final dirty = _computeDirty();
@@ -496,7 +598,15 @@ class _PolicyFormState extends State<PolicyForm> {
   }
 
   Future<void> _submit() async {
-    if (_busy || !(_formKey.currentState?.validate() ?? false)) return;
+    if (_busy) return;
+    final retryPolicyError = _retryPolicyEnabled
+        ? _validateRetryPolicyDraft()
+        : null;
+    setState(() => _retryPolicyError = retryPolicyError);
+    if (!(_formKey.currentState?.validate() ?? false) ||
+        retryPolicyError != null) {
+      return;
+    }
     final upstreamsError = _enabled && _bindings.isEmpty
         ? '启用分组至少需要一个上游模型'
         : null;
@@ -568,6 +678,7 @@ class _PolicyFormState extends State<PolicyForm> {
             if (_retryOn.contains(condition)) condition,
         ],
         retryBackoffMs: int.tryParse(_retryBackoff.text.trim()) ?? 0,
+        retryPolicy: _currentRetryPolicyConfig(),
         adaptive: _usesAdaptive
             ? AdaptiveConfig(
                 minSamples: int.tryParse(_adaptiveMinSamples.text.trim()) ?? 3,
@@ -1004,6 +1115,9 @@ class _PolicyFormState extends State<PolicyForm> {
               style: TextStyle(fontSize: 12, color: context.tokens.danger),
             ),
           ),
+        const SizedBox(height: 16),
+        _retryPolicyConfiguration(),
+        const SizedBox(height: 4),
         ...?_modeSpecificConfiguration(),
         if (_mode == 'rule_based' && _ruleError != null)
           Padding(
@@ -1048,6 +1162,294 @@ class _PolicyFormState extends State<PolicyForm> {
           )
         : _selectedMembers(),
   );
+
+  String? _validateRetryMaxWait(String? value) {
+    final number = int.tryParse((value ?? '').trim());
+    if (number == null || number < 1 || number > 60000) {
+      return '单次最大等待须为 1–60000 毫秒的整数';
+    }
+    return null;
+  }
+
+  String? _validateConditionLimit(String? value) {
+    final text = (value ?? '').trim();
+    if (text.isEmpty) return null;
+    final number = int.tryParse(text);
+    if (number == null || number < 0 || number > 32) {
+      return '留空表示不限；或填 0–32 的整数';
+    }
+    return null;
+  }
+
+  String? _validateBackoffInitial(String? value) {
+    final number = int.tryParse((value ?? '').trim());
+    if (number == null || number < 0 || number > 10000) {
+      return '初始退避须为 0–10000 毫秒的整数';
+    }
+    return null;
+  }
+
+  String? _validateBackoffMax(String? value) {
+    final number = int.tryParse((value ?? '').trim());
+    if (number == null || number < 1 || number > 60000) {
+      return '退避上限须为 1–60000 毫秒的整数';
+    }
+    return null;
+  }
+
+  String? _validateBackoffMultiplier(String? value) {
+    final number = double.tryParse((value ?? '').trim());
+    if (number == null ||
+        number.isNaN ||
+        number.isInfinite ||
+        number < 1 ||
+        number > 10) {
+      return '退避倍率须为 1–10 的数字';
+    }
+    return null;
+  }
+
+  String? _validateBackoffJitter(String? value) {
+    final number = double.tryParse((value ?? '').trim());
+    if (number == null ||
+        number.isNaN ||
+        number.isInfinite ||
+        number < 0 ||
+        number > 1) {
+      return '抖动比例须为 0–1 的数字';
+    }
+    return null;
+  }
+
+  String? _validateRetryPolicyDraft() {
+    if (!_retryPolicyEnabled) return null;
+    final errors = <String?>[
+      _validateRetryMaxWait(_maxRetryWait.text),
+      for (final c in _conditionLimitControllers.values)
+        _validateConditionLimit(c.text),
+      if (_exponentialBackoff) ...[
+        _validateBackoffInitial(_backoffInitialMs.text),
+        _validateBackoffMax(_backoffMaxMs.text),
+        _validateBackoffMultiplier(_backoffMultiplier.text),
+        _validateBackoffJitter(_backoffJitterRatio.text),
+      ],
+    ];
+    for (final error in errors) {
+      if (error != null) return error;
+    }
+    return null;
+  }
+
+  Widget _retryPolicyConfiguration() {
+    const conditionHints = {
+      'rate_limit': 'HTTP 429；须勾选 status_429 才会切换',
+      'auth': 'HTTP 401/403；零退避立即切换',
+      'server_error': 'HTTP 500–599；须勾选 status_5xx',
+      'transport': '连接失败/超时传输错误；须勾选 transport',
+      'timeout': 'HTTP 408；须勾选 status_408',
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        CollapsibleSection(
+          key: const Key('policy-retry-policy-section'),
+          icon: Icons.tune_outlined,
+          title: '细粒度重试与退避（高级）',
+          subtitle: _retryPolicyEnabled
+              ? 'retry_policy 已启用'
+              : '默认沿用上方切换退避与切换条件',
+          initiallyExpanded: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SwitchListTile(
+                key: const Key('policy-retry-policy-enabled'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('启用 retry_policy 细粒度重试策略'),
+                subtitle: const Text(
+                  '按错误类别限制切换次数、指数退避与 Retry-After 等待上限；未启用时网关行为与旧版完全一致。',
+                ),
+                value: _retryPolicyEnabled,
+                onChanged: _busy
+                    ? null
+                    : (value) => _mutate(() {
+                        _retryPolicyEnabled = value;
+                        _retryPolicyError = null;
+                      }),
+              ),
+              if (_retryPolicyEnabled) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '按错误类别限制切换次数（留空不限；0 表示该类错误绝不切换）',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: context.tokens.ink,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '只收紧上方「允许切换的条件」：类别未勾选对应 retry_on 时即使填了上限也不会重试；最大尝试次数与候选数上限不变。',
+                  style: TextStyle(fontSize: 12, color: context.tokens.faint),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    for (final category in _retryPolicyCategories)
+                      SizedBox(
+                        width: 300,
+                        child: LabeledField(
+                          label: retryConditionCategoryLabel(category),
+                          hint: conditionHints[category],
+                          child: TextFormField(
+                            key: Key('policy-retry-limit-$category'),
+                            controller: _conditionLimitControllers[category],
+                            enabled: !_busy,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              hintText: '不限',
+                              border: OutlineInputBorder(),
+                            ),
+                            validator: _validateConditionLimit,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                SwitchListTile(
+                  key: const Key('policy-respect-retry-after'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('尊重上游 Retry-After 提示'),
+                  subtitle: const Text(
+                    '提示等待不超过单次最大等待时按提示退避，超过则立即切换其他上游；401/403 无论此项如何始终零退避。',
+                  ),
+                  value: _respectRetryAfter,
+                  onChanged: _busy
+                      ? null
+                      : (value) => _mutate(() => _respectRetryAfter = value),
+                ),
+                LabeledField(
+                  label: '单次最大等待（毫秒）',
+                  hint: '1–60000，默认 5000；所有单次退避等待的硬上限，客户端取消会立即中断等待',
+                  child: TextFormField(
+                    key: const Key('policy-retry-max-wait-field'),
+                    controller: _maxRetryWait,
+                    enabled: !_busy,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: _validateRetryMaxWait,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  key: const Key('policy-exponential-backoff'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('使用指数退避（替代上方线性切换退避）'),
+                  subtitle: const Text('关闭时沿用上方「切换退避基数」线性退避，并受单次最大等待封顶'),
+                  value: _exponentialBackoff,
+                  onChanged: _busy
+                      ? null
+                      : (value) =>
+                            _mutate(() => _exponentialBackoff = value),
+                ),
+                if (_exponentialBackoff) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: [
+                      SizedBox(
+                        width: 300,
+                        child: LabeledField(
+                          label: '初始退避 initial_ms',
+                          hint: '0–10000 毫秒，首次重试前退避基数',
+                          child: TextFormField(
+                            key: const Key('policy-backoff-initial-field'),
+                            controller: _backoffInitialMs,
+                            enabled: !_busy,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              border: OutlineInputBorder(),
+                            ),
+                            validator: _validateBackoffInitial,
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 300,
+                        child: LabeledField(
+                          label: '退避上限 max_ms',
+                          hint: '1–60000 毫秒，默认 5000',
+                          child: TextFormField(
+                            key: const Key('policy-backoff-max-field'),
+                            controller: _backoffMaxMs,
+                            enabled: !_busy,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              border: OutlineInputBorder(),
+                            ),
+                            validator: _validateBackoffMax,
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 300,
+                        child: LabeledField(
+                          label: '退避倍率 multiplier',
+                          hint: '1–10，默认 2',
+                          child: TextFormField(
+                            key: const Key('policy-backoff-multiplier-field'),
+                            controller: _backoffMultiplier,
+                            enabled: !_busy,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              border: OutlineInputBorder(),
+                            ),
+                            validator: _validateBackoffMultiplier,
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 300,
+                        child: LabeledField(
+                          label: '向下抖动比例 jitter_ratio',
+                          hint: '0–1；0.2 表示在 80%–100% 基数间随机',
+                          child: TextFormField(
+                            key: const Key('policy-backoff-jitter-field'),
+                            controller: _backoffJitterRatio,
+                            enabled: !_busy,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              border: OutlineInputBorder(),
+                            ),
+                            validator: _validateBackoffJitter,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+        if (_retryPolicyError != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              _retryPolicyError!,
+              key: const Key('policy-retry-policy-error'),
+              style: TextStyle(fontSize: 12, color: context.tokens.danger),
+            ),
+          ),
+      ],
+    );
+  }
 
   List<Widget>? _modeSpecificConfiguration() {
     final sections = <Widget>[
@@ -1572,8 +1974,22 @@ class _PolicyFormState extends State<PolicyForm> {
     _costOutputTokens.text =
         '${_costOutputEstimate(config?.cost?.defaultOutputTokens)}';
     _costCacheReadTokens.text = '${config?.cost?.defaultCacheReadTokens ?? 0}';
+    final retryPolicy = config?.retryPolicy;
+    _maxRetryWait.text = '${retryPolicy?.maxWaitMs ?? 5000}';
+    for (final category in _retryPolicyCategories) {
+      final limit = retryPolicy?.perConditionMaxRetries[category];
+      _conditionLimitControllers[category]!.text = limit == null ? '' : '$limit';
+    }
+    _backoffInitialMs.text = '${retryPolicy?.backoff?.initialMs ?? 200}';
+    _backoffMaxMs.text = '${retryPolicy?.backoff?.maxMs ?? 5000}';
+    _backoffMultiplier.text = '${retryPolicy?.backoff?.multiplier ?? 2}';
+    _backoffJitterRatio.text = '${retryPolicy?.backoff?.jitterRatio ?? 0}';
     setState(() {
       _mode = source.mode;
+      _retryPolicyEnabled = retryPolicy != null;
+      _respectRetryAfter = retryPolicy?.respectRetryAfter ?? true;
+      _exponentialBackoff = retryPolicy?.backoff != null;
+      _retryPolicyError = null;
       _affinityFallback = config?.affinity?.fallback ?? 'failover';
       _retryOn
         ..clear()

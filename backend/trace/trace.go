@@ -50,6 +50,7 @@ const (
 	RetryReasonNoCandidates      = "no_candidates"
 	RetryReasonStreamInterrupted = "response_interrupted"
 	RetryReasonStreamIdle        = "stream_idle_timeout"
+	RetryReasonConditionMaxRetry = "condition_max_retries"
 )
 
 type NamedEntity struct {

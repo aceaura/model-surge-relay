@@ -347,6 +347,14 @@ class SelectionResultView extends StatelessWidget {
             }),
           ],
         ),
+        if (selection.retryPolicy != null) ...[
+          const SizedBox(height: 6),
+          Text(
+            '细粒度重试：${retryPolicySummaryLabel(selection.retryPolicy!)}',
+            key: const Key('dry-run-retry-policy-summary'),
+            style: TextStyle(fontSize: 12, color: t.dim),
+          ),
+        ],
         if (names.isNotEmpty) ...[
           const SizedBox(height: 8),
           Text(

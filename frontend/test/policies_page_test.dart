@@ -499,7 +499,7 @@ void main() {
     await _openCreate(tester);
 
     expect(find.byType(FormPage), findsOneWidget);
-    expect(find.byType(CollapsibleSection), findsNWidgets(5));
+    expect(find.byType(CollapsibleSection), findsNWidgets(6));
     expect(find.text('拖拽顺序'), findsOneWidget);
     expect(find.text('启用分组'), findsNothing);
     await _enter(
@@ -1851,7 +1851,7 @@ void main() {
       matching: find.byType(Align),
     );
     expect(find.byType(FormPage), findsOneWidget);
-    expect(find.byType(CollapsibleSection), findsNWidgets(5));
+    expect(find.byType(CollapsibleSection), findsNWidgets(6));
     expect(find.text('成员原生能力概览'), findsOneWidget);
     expect(section, findsOneWidget);
 
@@ -1861,6 +1861,7 @@ void main() {
       'policy-basic-section',
       'policy-upstreams-section',
       'policy-strategy-section',
+      'policy-retry-policy-section',
     ]) {
       expect(
         sectionTop,

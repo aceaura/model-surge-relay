@@ -557,6 +557,10 @@ func (s *Server) executeDryRun(ctx context.Context, route domain.Route, params d
 		"fallback": fallback, "trace": traceRecord,
 		"effective_sequence": effectiveSequence, "effective_sequence_names": effectiveSequenceNames,
 	}
+	if effective.Config.RetryPolicy != nil {
+		normalized := effective.Config.RetryPolicy.Normalize()
+		response["retry_policy"] = normalized
+	}
 	if cursor.AllowNoCandidates && (selected.Err != nil || (len(candidates) == 0 && !capabilityRejected)) {
 		response["selection_error"] = "no_available_upstream"
 	}

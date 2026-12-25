@@ -531,11 +531,98 @@ class RuleConfig {
   );
 }
 
+class RetryBackoffConfig {
+  const RetryBackoffConfig({
+    this.initialMs = 0,
+    this.maxMs = 5000,
+    this.multiplier = 2,
+    this.jitterRatio = 0,
+  });
+
+  final int initialMs;
+  final int maxMs;
+  final double multiplier;
+  final double jitterRatio;
+
+  factory RetryBackoffConfig.fromJson(Map<String, dynamic> json) =>
+      RetryBackoffConfig(
+        initialMs: _int(json['initial_ms']),
+        maxMs: _intOr(json['max_ms'], 5000),
+        multiplier: _nullableDouble(json['multiplier']) ?? 2,
+        jitterRatio: _nullableDouble(json['jitter_ratio']) ?? 0,
+      );
+
+  Map<String, dynamic> toJson() => {
+    'initial_ms': initialMs,
+    'max_ms': maxMs,
+    'multiplier': multiplier,
+    'jitter_ratio': jitterRatio,
+  };
+
+  RetryBackoffConfig copyWith({
+    int? initialMs,
+    int? maxMs,
+    double? multiplier,
+    double? jitterRatio,
+  }) => RetryBackoffConfig(
+    initialMs: initialMs ?? this.initialMs,
+    maxMs: maxMs ?? this.maxMs,
+    multiplier: multiplier ?? this.multiplier,
+    jitterRatio: jitterRatio ?? this.jitterRatio,
+  );
+}
+
+class RetryPolicyConfig {
+  const RetryPolicyConfig({
+    this.perConditionMaxRetries = const {},
+    this.backoff,
+    this.respectRetryAfter,
+    this.maxWaitMs = 5000,
+  });
+
+  final Map<String, int> perConditionMaxRetries;
+  final RetryBackoffConfig? backoff;
+  final bool? respectRetryAfter;
+  final int maxWaitMs;
+
+  factory RetryPolicyConfig.fromJson(Map<String, dynamic> json) =>
+      RetryPolicyConfig(
+        perConditionMaxRetries: _intMap(json['per_condition_max_retries']),
+        backoff: json['backoff'] is Map
+            ? RetryBackoffConfig.fromJson(_object(json['backoff']))
+            : null,
+        respectRetryAfter: _nullableBool(json['respect_retry_after']),
+        maxWaitMs: _intOr(json['max_wait_ms'], 5000),
+      );
+
+  Map<String, dynamic> toJson() => {
+    if (perConditionMaxRetries.isNotEmpty)
+      'per_condition_max_retries': perConditionMaxRetries,
+    if (backoff != null) 'backoff': backoff!.toJson(),
+    if (respectRetryAfter != null) 'respect_retry_after': respectRetryAfter,
+    if (maxWaitMs != 0) 'max_wait_ms': maxWaitMs,
+  };
+
+  RetryPolicyConfig copyWith({
+    Map<String, int>? perConditionMaxRetries,
+    RetryBackoffConfig? backoff,
+    bool? respectRetryAfter,
+    int? maxWaitMs,
+  }) => RetryPolicyConfig(
+    perConditionMaxRetries:
+        perConditionMaxRetries ?? this.perConditionMaxRetries,
+    backoff: backoff ?? this.backoff,
+    respectRetryAfter: respectRetryAfter ?? this.respectRetryAfter,
+    maxWaitMs: maxWaitMs ?? this.maxWaitMs,
+  );
+}
+
 class StrategyConfig {
   const StrategyConfig({
     this.maxAttempts = 0,
     this.retryOn = retryConditions,
     this.retryBackoffMs = 0,
+    this.retryPolicy,
     this.adaptive,
     this.affinity,
     this.cost,
@@ -545,6 +632,7 @@ class StrategyConfig {
   final int maxAttempts;
   final List<String> retryOn;
   final int retryBackoffMs;
+  final RetryPolicyConfig? retryPolicy;
   final AdaptiveConfig? adaptive;
   final AffinityConfig? affinity;
   final CostConfig? cost;
@@ -554,6 +642,9 @@ class StrategyConfig {
     maxAttempts: _int(json['max_attempts']),
     retryOn: _strings(json['retry_on']),
     retryBackoffMs: _int(json['retry_backoff_ms']),
+    retryPolicy: json['retry_policy'] is Map
+        ? RetryPolicyConfig.fromJson(_object(json['retry_policy']))
+        : null,
     adaptive: _nullableObject(json['adaptive']) is Map<String, dynamic>
         ? AdaptiveConfig.fromJson(_nullableObject(json['adaptive'])!)
         : null,
@@ -594,6 +685,7 @@ class StrategyConfig {
       'max_attempts': maxAttempts,
       'retry_on': retryOn,
       'retry_backoff_ms': retryBackoffMs,
+      if (retryPolicy != null) 'retry_policy': retryPolicy!.toJson(),
       if (needsAdaptive && adaptive != null) 'adaptive': adaptive!.toJson(),
       if (needsAffinity && affinity != null) 'affinity': affinity!.toJson(),
       if (needsCost && cost != null) 'cost': cost!.toJson(),
@@ -605,6 +697,7 @@ class StrategyConfig {
     int? maxAttempts,
     List<String>? retryOn,
     int? retryBackoffMs,
+    RetryPolicyConfig? retryPolicy,
     AdaptiveConfig? adaptive,
     AffinityConfig? affinity,
     CostConfig? cost,
@@ -613,6 +706,7 @@ class StrategyConfig {
     maxAttempts: maxAttempts ?? this.maxAttempts,
     retryOn: retryOn ?? this.retryOn,
     retryBackoffMs: retryBackoffMs ?? this.retryBackoffMs,
+    retryPolicy: retryPolicy ?? this.retryPolicy,
     adaptive: adaptive ?? this.adaptive,
     affinity: affinity ?? this.affinity,
     cost: cost ?? this.cost,
@@ -1704,6 +1798,7 @@ class Selection {
     this.effectiveSequenceNames = const [],
     this.fallback = const FallbackTrace(),
     this.selectionError,
+    this.retryPolicy,
   });
 
   final String policyId;
@@ -1726,6 +1821,7 @@ class Selection {
   final List<String> effectiveSequenceNames;
   final FallbackTrace fallback;
   final String? selectionError;
+  final RetryPolicyConfig? retryPolicy;
 
   List<PlanPreview> get planPreviews => planPreview;
 
@@ -1758,6 +1854,9 @@ class Selection {
     effectiveSequenceNames: _strings(json['effective_sequence_names']),
     fallback: FallbackTrace.fromJson(_object(json['fallback'])),
     selectionError: _nullableString(json['selection_error']),
+    retryPolicy: json['retry_policy'] is Map
+        ? RetryPolicyConfig.fromJson(_object(json['retry_policy']))
+        : null,
   );
 }
 

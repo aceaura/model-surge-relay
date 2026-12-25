@@ -61,7 +61,7 @@ body 必须为对应协议的原生 JSON，`model` 为 Downstream 名。Relay �
 2. `Retry-After`：秒数或 HTTP 日期，合法即采用，**不会被 `x-ratelimit-reset-*` 等窗口 refill 提示头放大**；
 3. 窗口 refill 提示 fallback：仅当前两类显式头全部缺失/非法时，从 `anthropic-ratelimit-unified-reset`、`anthropic-ratelimit-reset`、`x-ratelimit-reset-requests`、`x-ratelimit-reset`、`x-ratelimit-reset-tokens` 中采纳**最早的未来时间**（过去时间忽略）；全部无未来时间则不设建议冷却，走阈值冷却。
 
-该建议时间仅作为 `RecordFailureClass`/`RecordCommittedFailure` 的冷却参考（仍须满足 `now < t <= now+24h` 的可信窗口约束，且冷却仍受各失败类别自身规则约束），**不决定单次请求内切换前的 sleep**（切换前退避只由 `retry_backoff_ms` 决定），也不改变「同一上游单次请求内绝不重试」。上游返回 401/403/408/429/5xx 时，无论是否勾选 `retry_on`（切换上游或响应提交后原样透传）均会将该建议时间作为冷却参考传入健康记账；普通非重试 4xx（如 400/404）不做冷却。
+该建议时间仅作为 `RecordFailureClass`/`RecordCommittedFailure` 的冷却参考（仍须满足 `now < t <= now+24h` 的可信窗口约束，且冷却仍受各失败类别自身规则约束），**在未配置 `retry_policy` 时不决定单次请求内切换前的 sleep**（此时切换前退避只由 `retry_backoff_ms` 决定）；配置 `retry_policy` 且 `respect_retry_after` 为真（默认）时，未提交失败的非 401/403 切换退避可按 `Retry-After` 提示等待（不超过 `max_wait_ms` 时），401/403 仍始终零退避立即切换。任何情况都不改变「同一上游单次请求内绝不重试」。上游返回 401/403/408/429/5xx 时，无论是否勾选 `retry_on`（切换上游或响应提交后原样透传）均会将该建议时间作为冷却参考传入健康记账；普通非重试 4xx（如 400/404）不做冷却。
 
 选中 Upstream 后，Relay 将 body 中的 `model` 改为 `native_model`，随后依次应用 `defaults`（递归补缺）、推理档映射、`overrides`（递归强制压盖）与 `strip`（按点路径最后删除）。路由前的推理档能力预检同样基于该完整管线产出的最终 body（`overrides`/`strip` 改写后能力会被正确复核），图像需求始终按原始请求判定；`proxy` 转发时对未配置参数的 Fast Path 原样透传字节。其余请求字段保持原样。
 
@@ -215,7 +215,7 @@ GET 列表返回 `{"policies":[...]}`，每项包含 Policy 本体及 `upstream_
 }
 ```
 
-`mode` 直接取下列 12 种算法，不再包含 `custom` 这一层；`config` 可选且不含 `order`。`max_attempts` 为 0–32，0 表示全部有效候选；`config` 缺省时使用 0 和全部默认切换条件。`max_attempts=1` 可空 `retry_on`，0 或大于 1 时 `retry_on` 不得为空，条件必须去重且只能来自 `transport/status_401/status_403/status_408/status_429/status_5xx`。`retry_backoff_ms` 范围 0–10000（缺省 0 = 立即切换；非 0 时在换下一上游前线性退避 `min(retry_backoff_ms*已完成尝试数, 5000ms)`，并响应客户端取消）。成员 `weight` 范围 1–10000（0 或省略归一为 1），成员 `enabled` 省略时**默认 `true`**，写 DTO 拒绝未知 JSON 字段。
+`mode` 直接取下列 12 种算法，不再包含 `custom` 这一层；`config` 可选且不含 `order`。`max_attempts` 为 0–32，0 表示全部有效候选；`config` 缺省时使用 0 和全部默认切换条件。`max_attempts=1` 可空 `retry_on`，0 或大于 1 时 `retry_on` 不得为空，条件必须去重且只能来自 `transport/status_401/status_403/status_408/status_429/status_5xx`。`retry_backoff_ms` 范围 0–10000（缺省 0 = 立即切换；非 0 时在换下一上游前线性退避 `min(retry_backoff_ms*已完成尝试数, 5000ms)`，并响应客户端取消）。可选 `retry_policy` 见下节「细粒度重试 `retry_policy`」。成员 `weight` 范围 1–10000（0 或省略归一为 1），成员 `enabled` 省略时**默认 `true`**，写 DTO 拒绝未知 JSON 字段。
 
 `mode` 与选择依据：
 
@@ -237,6 +237,12 @@ GET 列表返回 `{"policies":[...]}`，每项包含 Policy 本体及 `upstream_
 子配置与后端校验（`POST`/`PUT` 及 dry-run 草稿共用 `domain.ValidatePolicyInput` 校验，非法一律 400 `invalid_request` 并带 `error.field`）：
 
 - **子配置共享与后备链**：可选子配置为 `adaptive`、`affinity`、`cost`、`rule`。除同名主模式外，`session_affinity` 的后备为 `adaptive` 或 `cost_first` 时可同时携带对应对象；`rule_based` 进入 `fallback_order` 后备时也可为后备链携带相应对象（规则后备支持 `session_affinity`，并可继续按 `affinity.fallback` 携带自适应或成本配置）。主模式和后备模式若同为 `adaptive`/`cost_first`，**共享同一份对应子配置**（不支持分别设置两份不同对象）；与当前主模式和后备链无关的子配置对象会被拒绝。内联后备最深 2 跳（`rule_based → session_affinity → 基础序`）。
+- **`retry_policy`**（可选，跨所有 `mode` 通用；缺省/省略时完全不改变旧版 `retry_on` + `max_attempts` + `retry_backoff_ms` 行为）：
+  - `per_condition_max_retries`：对象，key 只能取 `rate_limit`（429）/`auth`（401、403）/`server_error`（5xx）/`transport`（传输错误）/`timeout`（408），value 为 0–32 整数（0 表示该类错误绝不切换，省略 key 表示该类别不限次数）。**只收紧不放宽**：仅对已进入未提交重试决策的失败生效，必须同时满足 `retry_on` 已勾选对应条件、`max_attempts` 未到顶、仍有未尝试候选才会切换；同一类别在本请求内已触发的切换次数达到该上限时停止切换，返回 503 `no_available_upstream`，末次 attempt 的 `retry.reason="condition_max_retries"`（`retry.decision="stop"`，`terminal.reason="max_attempts"`），`request_attempts.retry_reason` 同步落 `condition_max_retries`。若某状态码（如 429）未勾选进 `retry_on`，其响应直接提交透传给下游（原状态码透传，`retry.reason="not_retryable"`），不进入重试上限判断。401/403 上游响应未勾选 `retry_on` 且响应已提交时按提交透传处理；已进入未提交重试分支的 401/403 只要 `per_condition_max_retries.auth` 未禁止即零退避立即切换。
+  - `backoff`：可选对象 `{initial_ms, max_ms, multiplier, jitter_ratio}`。`initial_ms` 0–10000（默认 0）；`max_ms` 1–60000（缺省/0 归一 5000）；`multiplier` 1–10（缺省/0 归一 2）；`jitter_ratio` 0–1（在 `[base*(1-jitter_ratio), base]` 区间向下抖动）。第 n 次切换（n 从 1 起）退避基数为 `min(initial_ms * multiplier^(n-1), max_ms)`，替代线性 `retry_backoff_ms`。省略 `backoff` 时沿用线性 `retry_backoff_ms` 退避并受 `max_wait_ms` 封顶。
+  - `respect_retry_after`：可选布尔，默认 `true`（`null` 亦视为 `true`）。为 `true` 且失败类别非 `auth`（401/403 恒零退避）时：上游 `Retry-After`/`retry-after-ms` 提示的剩余等待若 `<= max_wait_ms` 则按该提示等待，若 `<=0` 或 `> max_wait_ms` 则**立即切换（0ms）**，不原地长睡。
+  - `max_wait_ms`：可选整数，1–60000，默认 5000（缺省/0 归一 5000），是单次退避等待的硬上限；所有退避等待均监听客户端取消（`ctx.Done()`），取消立即终止请求且不尝试下一上游。
+  - 边界：`max_same_upstream_retries` 不开放（同一上游单次请求内绝不重试的铁律不变）；`retry_policy` 内出现未知字段或非法类型由严格 JSON 解码拒绝，字段值越界时返回 `error.field` 形如 `config.retry_policy.max_wait_ms`、`config.retry_policy.per_condition_max_retries`、`config.retry_policy.backoff.initial_ms` 等。
 - **`adaptive`**：`min_samples`（默认 3，≥1）、`explore_every`（默认 16，≥1，表示约每 N 次出现 1 次冷候选探索槽位；内部周期最小为 2，传 1 时按 2 计。仅当存在已有足够样本的非冷候选时，探索槽才把冷候选提升到首位；若候选全为冷启动则直接按冷候选内部排序输出）、`default_output_tokens`（默认 1024，≥1）、`half_life_seconds`（默认 300，1–86400）。`SuccessEWMA` 在 PG 写入时 clamp 在 `[0.01,1]`，读取时按 `1-(1-sr)*0.5^(elapsed/half_life)` 向 1.0 衰减，有效预估耗时除以 `max(sr,0.05)`；已失败冷上游探索优先级低于从未试过的纯新冷上游。`least_inflight` 是当前进程视图。
 - **`affinity`**：`headers`（字符串数组，非空且**后端拒绝凭据类敏感 header**）、`body_paths`（RFC 6901 JSON Pointer，非空且须以 `/` 开头、合法 `~0`/`~1` 转义）、`fallback`（9 种基础序之一，默认 `failover`）。
 - **`cost`**：`currency`（目标币种，空串时取候选中出现频次最高的非空 `pricing.currency` 作为参考币种，非该币种或无定价候选排尾）、`default_output_tokens`（默认 1024，≥1）、`default_cache_read_tokens`（默认 0，≥0；大于输入估算时按输入量封顶，缓存部分不重复计普通输入价）。价格取自上游 `routing.pricing`（每百万 token 整数 micros，另加每请求 `request_micros`），`cache_read_micros_per_million` 为 0 时回退 `input_micros_per_million`。输入 token 估算为请求 body 字节数 `/4`，均不代表厂商账单或余额。
@@ -423,6 +429,7 @@ POST /admin/downstreams/{id}/dry-run
 
   未知 `reason` 的 `reason_label` 原样返回该字符串。
 - `selection_error`：可选键，仅在策略草稿/对比接口无可用候选时出现，值为 `"no_available_upstream"`。
+- `retry_policy`：可选键，当被试算策略的 `config.retry_policy` 非空时返回归一化后的 `retry_policy` 对象（含默认 `max_wait_ms` 与 `backoff` 默认值填充），供前端展示细粒度重试摘要。
 - `scores`、`requirements`、`requirements_satisfied` 与 `plan_preview`：`plan_preview` 每项含 `id`、`name`、`plan_status`、`mode`、`effective`、`adjusted`；静态能力候选为空时 HTTP 仍为 200 并返回 `requirements_satisfied=false`（`/admin/downstreams/{id}/dry-run` 的 `trace.terminal` 模拟 `status=400`、`error_code=capability_unsupported`）。
 - `trace`：`schema=1`，包含 `route`、`facts`、`context`、`attempts`、`terminal`，与请求日志轨迹结构一致。示例 `body` 非空但省略 `model` 时自动补目标 Downstream 名（草稿用合成名 `draft-preview` 或指定 `downstream_id` 的名称）。
 - **只读铁律**：三个 dry-run 接口绝不写 PG（不 `ReserveOffset`、不 `PinActiveUpstream`、不抢占半开探针租约、不计 `BeginAttempt` 在途），只读 `CurrentOffset` 与 `ActiveUpstream`；绝不向上游 URL 发出任何 HTTP 请求。示例 headers/body 与会话原值不会写入响应 `facts`，不得用认证密钥作为示例会话标识。
@@ -696,7 +703,7 @@ DELETE /admin/logs/requests
 其他关键口径：
 
 - **`attempts` 与 `request_attempts` 只含真实发起的上游尝试**：不会混入纯路由选择行或半开探针抢租失败但未执行的候选。限速拒绝（`status_class=rejected`、`error_code=rate_limit_exceeded`）与选前能力拒绝（`capability_unsupported`）为 `attempts=0`，详情 `attempts` 为 `[]`。
-- **`retried` 只在后面真正发起了下一次 attempt 时为 `true`**：末次失败 `retried=false`；达 `max_attempts` 上限停止时该次 trace `retry.reason="max_attempts"` 并记 `retry.decision="stop"`，无剩余候选时为 `"no_candidates"`。其他 `retry_reason` 枚举包括 `transport`、`status_5xx`、`status_429` 等状态类原因、`success`、`not_retryable`、`client_canceled`、`committed`、`response_interrupted`、`stream_idle_timeout`（`trace` 中 `retry.decision` 为 `"retry"` 或 `"stop"`）。
+- **`retried` 只在后面真正发起了下一次 attempt 时为 `true`**：末次失败 `retried=false`；达 `max_attempts` 上限停止时该次 trace `retry.reason="max_attempts"` 并记 `retry.decision="stop"`，无剩余候选时为 `"no_candidates"`。其他 `retry_reason` 枚举包括 `transport`、`status_5xx`、`status_429` 等状态类原因、`success`、`not_retryable`、`condition_max_retries`（命中 `retry_policy.per_condition_max_retries` 分类切换上限而停止）、`client_canceled`、`committed`、`response_interrupted`、`stream_idle_timeout`（`trace` 中 `retry.decision` 为 `"retry"` 或 `"stop"`）。
 - **顶层 `ttfb_ms`、`upstream_id`、`upstream_name` 取最终产生对外结果的尝试**（`attempts` 最后一行），不再取首个非空 TTFB：例如上游 A 50ms 返回 502、上游 B 1200ms 返回 200，则顶层 `ttfb_ms` 约为 1200ms。某次 attempt 未拿到首字节时其 `ttfb_ms` 为 `null`（未达首字节的传输失败不记 0ms）。
 - **顶层 `error_code`**：上游断流为 `response_interrupted`，流空闲超时为 `stream_idle_timeout`，下游限速为 `rate_limit_exceeded`，客户端取消为 `client_canceled`，重试/无候选耗尽对外 503 时为 `no_available_upstream`；上游直接返回的非重试 HTTP 错误透传时 `error_code` 为空串（由 `status` 决定 `status_class`）。`request_attempts.error_kind` 失败时非空（`"response"`、`"transport"`、`"response_interrupted"`、`"stream_idle_timeout"`），成功尝试为 `NULL`/空。
 

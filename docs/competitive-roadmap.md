@@ -88,7 +88,7 @@ Relay 当前最有价值的差异化不是「支持多少种协议互转」，�
   1. `retry-after-ms`、`x-ms-retry-after-ms`（按优先级取首个合法的 `>=0` 毫秒数，支持小数）；
   2. `Retry-After`（秒数或 HTTP 日期），一旦存在合法值立即采用，**不被任何 reset 提示头放大**；
   3. 仅当上述显式退避头全部缺失/非法时，才从 `anthropic-ratelimit-unified-reset`、`anthropic-ratelimit-reset`、`x-ratelimit-reset-requests`、`x-ratelimit-reset`、`x-ratelimit-reset-tokens` 中取**最早的未来时间**（最快可重试窗口）；没有未来时间则不设上游建议退避，走 Relay 自身阈值冷却。
-- 上游建议退避仍受运行态 `trustedRetryAfter` 的「不早于 now 且不超过 now+24h」保护，且**只影响冷却参考时长**，不改变单次请求内的重试间隔（重试间隔仍由 `retry_backoff_ms` 决定），也不改变「同一上游单次请求内绝不重试」的边界。
+- 上游建议退避仍受运行态 `trustedRetryAfter` 的「不早于 now 且不超过 now+24h」保护；在未配置 `retry_policy` 时**只影响冷却参考时长**，不改变单次请求内的重试间隔（重试间隔由 `retry_backoff_ms` 决定），配置 `retry_policy` 后由 `respect_retry_after`/`max_wait_ms` 决定切换退避（401/403 仍恒零退避）；两种情况下都不改变「同一上游单次请求内绝不重试」的边界。
 
 来源：<https://github.com/Portkey-AI/gateway/blob/main/src/handlers/retryHandler.ts>、<https://docs.portkey.ai/docs/product/ai-gateway/automatic-retries.md>
 
@@ -106,6 +106,12 @@ Relay 当前最有价值的差异化不是「支持多少种协议互转」，�
 ## 5. P0 演进方向（建议优先排期）
 
 ### P0-1 剩余项：细粒度 `retry_policy` 条件退避与单次请求等待预算
+
+> **状态：已实现（2026-12-25，不含 `max_same_upstream_retries`——按铁律恒为 0）**
+> - `domain.StrategyConfig.retry_policy` 可选字段已落地：`per_condition_max_retries`（`rate_limit/auth/server_error/transport/timeout` 五类，0–32，只收紧 `retry_on` 与 `max_attempts`）、`backoff`（`initial_ms` 0–10000、`max_ms` 1–60000 默认 5000、`multiplier` 1–10 默认 2、`jitter_ratio` 0–1 向下抖动）、`respect_retry_after`（默认 true；`Retry-After` 等待 ≤ `max_wait_ms` 才等待，超过立即 0ms 切换）、`max_wait_ms`（1–60000，默认 5000，单次等待硬上限，`ctx.Done()` 可取消）。`retry_policy` 缺省时行为与旧版完全一致；`CloneStrategyConfig` 深拷贝；写 DTO/草稿 dry-run 共用 `ValidatePolicyInput` 返回精确 `error.field`。
+> - **401/403 铁律与默认口径**：仓库现状 `DefaultRetryConditions()` 含 `status_401`/`status_403`（下文原稿「默认不含 401/403」为笔误，实际代码默认保持不变、不暗改存量策略）；一旦勾选 `status_401`/`status_403` 进入未提交切换，无论 `Retry-After` 与退避参数如何**始终零退避立即切换**（且优先级高于 `Retry-After`）。未勾选进 `retry_on` 的状态（如不含 `status_429` 时的 429）按原响应提交透传（`retry.reason=not_retryable`），不触发分类上限。
+> - 停止切换返回 503 `no_available_upstream`，trace 与 `request_attempts.retry_reason` 均记 `condition_max_retries`（`terminal.reason=max_attempts`）；dry-run 三个接口响应回显归一化 `retry_policy`；前端策略表单「调度策略」内新增默认折叠「细粒度重试与退避（高级）」（含分类上限、指数退避四参、`Retry-After` 开关、`max_wait_ms`、折叠区外错误横幅、脏检查规范化快照）及 dry-run 中文摘要。
+> - 验证：容器 `verify-race.sh` 对 `domain`/`trace`/`gateway`/`adminapi` 全部 0 race、0 fail、0 SKIP、exit 0（含真实 PG16/Redis7 下的 429 分类上限、401 零退避、`Retry-After` 长短预算、指数退避间隔、退避中取消不请求下一上游、trace/`request_attempts` 原因断言）；前端 `flutter analyze` 0 issue、全量 `flutter test` 243 全过；9 组变异（5 Go + 4 前端）全部编译通过且被杀、源码恢复一致。
 
 - **与本轮的关系**：本轮已完成失败分类记录、`Retry-After` 来源优先级和线性有界退避（`retry_backoff_ms * attempts`，封顶 5000ms，`ctx.Done()` 可取消）。本项是补齐**按错误类别配置退避与上限**的精细控制。
 - **竞品依据**：Portkey `automatic-retries` 支持按状态码/错误类型配置 `onStatusCodes` 与退避策略；LiteLLM `retry_policy` 区分 `AuthenticationErrorRetries`、`RateLimitErrorRetries`、`TimeoutErrorRetries` 等；OpenRouter provider routing 对 429/5xx 与 4xx 的重试态度不同。

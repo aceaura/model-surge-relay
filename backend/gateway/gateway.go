@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	mathrand "math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -299,6 +300,8 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 	recorder.Facts(facts)
 	retryPolicy := retryPolicyFor(policy)
 	maxAttempts := maxAttemptsFor(policy)
+	retryPolicyCfg := policy.EffectiveStrategy().Config.RetryPolicy
+	conditionRetries := make(map[string]int, 5)
 	recorder.Route(route, trace.RetrySummaryFromStrategy(policy.EffectiveStrategy().Config), maxAttempts)
 	preSelection, _, capableIDs := StaticCapabilityPlan(route, adapter.Protocol(), facts.Requirements, facts.Body)
 	if ProtocolEligibleCount(route, adapter.Protocol()) > 0 && len(capableIDs) == 0 {
@@ -562,17 +565,28 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 			failureReason = "status_" + strconv.Itoa(result.Status)
 		}
 
+		failureCategory := domain.RetryConditionCategory(result.Transport || !responded, result.Status)
+		conditionAllowed := retryPolicyCfg == nil ||
+			retryPolicyCfg.ConditionRetryAllowed(failureCategory, conditionRetries[failureCategory])
+
 		switch {
-		case retryAllowed && !atCap && hasNext:
+		case retryAllowed && conditionAllowed && !atCap && hasNext:
 			outcome.RetryDecision = trace.DecisionRetry
 			outcome.RetryReason = failureReason
 			recorder.AttemptEnd(attemptSeq, outcome)
+			if retryPolicyCfg != nil && failureCategory != "" {
+				conditionRetries[failureCategory]++
+			}
 			backoffMS := policy.EffectiveStrategy().Config.RetryBackoffMS * entry.Attempts
 			if backoffMS > 5000 {
 				backoffMS = 5000
 			}
-			if backoffMS > 0 {
-				timer := time.NewTimer(time.Duration(backoffMS) * time.Millisecond)
+			backoff := time.Duration(backoffMS) * time.Millisecond
+			if retryPolicyCfg != nil {
+				backoff = retryPolicyCfg.NextBackoff(backoffMS, entry.Attempts, failureCategory, retryAfter, time.Now(), mathrand.Float64())
+			}
+			if backoff > 0 {
+				timer := time.NewTimer(backoff)
 				select {
 				case <-timer.C:
 				case <-r.Context().Done():
@@ -588,6 +602,13 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 			outcome.RetryDecision = trace.DecisionStop
 			outcome.RetryReason = trace.RetryReasonNotRetryable
 			recorder.AttemptEnd(attemptSeq, outcome)
+			writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
+			return
+		case !conditionAllowed:
+			outcome.RetryDecision = trace.DecisionStop
+			outcome.RetryReason = trace.RetryReasonConditionMaxRetry
+			recorder.AttemptEnd(attemptSeq, outcome)
+			recorder.Terminate(trace.TerminalMaxAttempts, nil)
 			writeError(http.StatusServiceUnavailable, string(apperr.NoAvailableUpstream), "no available upstream for this protocol")
 			return
 		case atCap:

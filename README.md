@@ -13,7 +13,7 @@ PostgreSQL 16（唯一权威存储） + Redis 7（路由缓存与跨实例 RPM �
 ```
 
 - **Upstream**：独立协议端点，保存名称、协议、Base URL、必填 API Key、真实模型名、Logo、headers、`defaults`、`overrides`、推理档映射、`strip` 和启停。Logo 支持内置厂商、自定义上传和默认 Relay 标识；推理档支持 OpenAI、Anthropic 与 Gemini 输出方言的行式映射、预算转换及关思考策略。
-- **Policy**：可复用策略分组，保存名称、备注、调度模式和启停；通过有序绑定引用任意多个 Upstream。`mode` 直接选择故障转移、粘性故障转移、轮询、随机、加权随机/轮询、最少在途、性能自适应、配额感知、成本优先、会话亲和或规则路由，统一携带尝试次数、重试条件、切换退避（`retry_backoff_ms`）和高级子配置。保存与更新自动生成历史版本（`policy_revisions`），支持版本回滚、导出与跨环境导入（导入按上游名称匹配，绝不含 API Key）。
+- **Policy**：可复用策略分组，保存名称、备注、调度模式和启停；通过有序绑定引用任意多个 Upstream。`mode` 直接选择故障转移、粘性故障转移、轮询、随机、加权随机/轮询、最少在途、性能自适应、配额感知、成本优先、会话亲和或规则路由，统一携带尝试次数、重试条件、切换退避（`retry_backoff_ms`）、可选细粒度重试 `retry_policy`（按错误类别收紧切换次数上限、指数退避与抖动、`Retry-After` 单次等待预算，401/403 零退避铁律不变）和高级子配置。保存与更新自动生成历史版本（`policy_revisions`），支持版本回滚、导出与跨环境导入（导入按上游名称匹配，绝不含 API Key）。
 - **Downstream**：客户端使用的公开 `model`；每个下游只引用一个 Policy，可配置主动限速 `rpm` 与单实例并发上限 `max_concurrency`（0 表示不限），客户端协议端点只沿该策略解析候选。
 - Policy ↔ Upstream 绑定独立保存 `enabled`、`weight` 和 `position`，为 N:N；创建/导入成员省略 `enabled` 时默认 `true`；Downstream → Policy 为 N:1。解除策略成员绑定不会删除 Upstream。启用中的 Downstream 不允许绑定已停用策略（409 `conflict`）；仍被启用 Downstream 引用的策略拒绝停用或删除（409 `conflict`，`error.details.downstreams` 返回引用清单）。
 - **Runtime**：按 Upstream 记录冷却、连续失败、成功率 EWMA（`success_ewma`）、半开探针租约（`probe_until`）、TTFT/吞吐 EWMA、请求次数、输入/输出/缓存 tokens；共享上游在所有策略与实例间共享同一份 PG 健康与用量，轮询游标持久化到 PostgreSQL。
@@ -65,7 +65,7 @@ curl http://127.0.0.1:12347/v1/chat/completions \
   -d '{"model":"my-downstream","messages":[{"role":"user","content":"hello"}],"stream":false}'
 ```
 
-路由先过滤策略、成员和 Upstream 的启停、协议、冷却/半开探针占用与能力，再按策略生成候选。`failover` 按成员 `position` 依次执行；`round_robin` 使用 PostgreSQL 持久化游标轮换起点（PG 故障期用本地互斥游标）。所有模式的 `config` 都可统一设置尝试上限 `max_attempts`（0–32，0 表示全部有效候选）、重试条件 `retry_on`（`transport/status_401/status_403/status_408/status_429/status_5xx`）和切换退避 `retry_backoff_ms`（0–10000，0 为立即切换；非 0 时第 n 次切换前退避 `min(retry_backoff_ms*n, 5000ms)` 并响应客户端取消）。同一 Upstream 在一次请求中至多尝试一次，单请求重试只预留一次轮询游标。
+路由先过滤策略、成员和 Upstream 的启停、协议、冷却/半开探针占用与能力，再按策略生成候选。`failover` 按成员 `position` 依次执行；`round_robin` 使用 PostgreSQL 持久化游标轮换起点（PG 故障期用本地互斥游标）。所有模式的 `config` 都可统一设置尝试上限 `max_attempts`（0–32，0 表示全部有效候选）、重试条件 `retry_on`（`transport/status_401/status_403/status_408/status_429/status_5xx`）和切换退避 `retry_backoff_ms`（0–10000，0 为立即切换；非 0 时第 n 次切换前退避 `min(retry_backoff_ms*n, 5000ms)` 并响应客户端取消）。同一 Upstream 在一次请求中至多尝试一次，单请求重试只预留一次轮询游标。高级折叠区可开启 `retry_policy`：为 429/401·403/5xx/传输错误/408 分别设置切换次数上限（只收紧不放宽 `retry_on` 与 `max_attempts`，达上限记 `retry.reason=condition_max_retries` 并返回 503）、指数退避（`initial_ms`/`max_ms`/`multiplier`/`jitter_ratio`）及 `Retry-After` 等待预算（提示超过 `max_wait_ms` 立即切换，401/403 始终零退避）。
 
 `mode` 可直接选择 12 种内置算法（含 `sticky_failover`），不再经过 `custom.order`：
 - `sticky_failover` 按 `policy_id + protocol` 持久化最近完整成功的上游，失败切换并在新上游完整成功后换钉，原上游恢复不自动回切。
@@ -83,7 +83,7 @@ Relay 改写上游地址、认证头和真实 `model`，再按 defaults（递归
 
 ## 健康反馈、故障切换、限速与缓存
 
-- **重试与冷却解耦**：`retry_on` 只决定是否本次换上游重试；传输失败、429、5xx、流中断与流空闲超时无论是否勾选 `retry_on` 都计入上游健康（连续失败、`success_ewma` 与冷却判断）。HTTP 401/403 归为权限类冷却（达到 `max(threshold,2)` 次才冷却，时长 `min(cooldown_duration, 30s)` 且下限 5s）；非重试普通 4xx（如 400/404）只记用量窗口，不惩罚上游健康。上游建议退避时间按 `retry-after-ms` → `x-ms-retry-after-ms` → `Retry-After` 优先级解析（显式 `Retry-After` 不被窗口 reset 提示头放大；无显式头时才取 reset 提示中最早的未来时间），仅作冷却参考（24h 可信上限，对 401/403/408/429/5xx 无论是否勾选 `retry_on` 均生效），不影响切换前退避。
+- **重试与冷却解耦**：`retry_on` 只决定是否本次换上游重试；传输失败、429、5xx、流中断与流空闲超时无论是否勾选 `retry_on` 都计入上游健康（连续失败、`success_ewma` 与冷却判断）。HTTP 401/403 归为权限类冷却（达到 `max(threshold,2)` 次才冷却，时长 `min(cooldown_duration, 30s)` 且下限 5s）；非重试普通 4xx（如 400/404）只记用量窗口，不惩罚上游健康。上游建议退避时间按 `retry-after-ms` → `x-ms-retry-after-ms` → `Retry-After` 优先级解析（显式 `Retry-After` 不被窗口 reset 提示头放大；无显式头时才取 reset 提示中最早的未来时间），在未配置 `retry_policy` 时仅作冷却参考（24h 可信上限，对 401/403/408/429/5xx 无论是否勾选 `retry_on` 均生效），不影响切换前退避；配置 `retry_policy` 且 `respect_retry_after=true` 时非 401/403 的未提交切换退避按 `max_wait_ms` 预算尊重该提示。
 - **响应提交与流中断**：响应字节一旦提交绝不切换上游。已提交的 SSE/响应流未收到协议完成标记即断开（`response_interrupted`）或超过 `stream_idle_timeout_seconds` 无新字节（`stream_idle_timeout`），均不计成功：日志 `status_class="upstream_error"`（即使 HTTP 状态已是 200）、`error_code` 记对应原因，`consecutive_failures + 1` 且 `success_ewma` 按失败样本更新，但不切换上游。客户端主动取消记 `canceled`（`status=0`、`error_code=client_canceled`），不冷却上游。
 - **冷却与半开单探针**：连续失败达到阈值或可信 `Retry-After` 进入冷却，冷却记录存于 PG `upstream_runtime` 按 `upstream_id` 跨策略共享（上游行本身绑定唯一 `protocol + native_model`）。冷却到期进入半开（`half_open=true`），单请求执行前通过 PG 原子 `probe_until` 租约（TTL 30s）抢占唯一探针名额，并发请求只放 1 个探针到该上游，其余避开它选择其他候选；探针成功立即关闭冷却清零失败，探针失败立即重新全量冷却（无视阈值）。PG 故障期改用进程内互斥租约兜底。
 - **下游主动限速**：Downstream `rpm`（0–1,000,000，跨实例共享 Redis 分钟桶；Redis 故障降级单实例本地窗口；**拒绝不占额**，超限拒绝本身不再推高 Redis 或本地窗口计数）与 `max_concurrency`（0–100,000，单实例在途门控，并发满拒绝同样不消耗 RPM）任一超限即返回 429 `rate_limit_exceeded` 及 `Retry-After`、`X-RateLimit-Limit`（仅 RPM>0 时）、`X-RateLimit-Remaining: 0` 响应头；限速发生在游标预留与候选选择之前，不推游标、不选上游、不请求上游，日志 `status_class="rejected"`、`attempts=0`。

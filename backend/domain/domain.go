@@ -87,6 +87,7 @@ type StrategyConfig struct {
 	MaxAttempts    int                       `json:"max_attempts"`
 	RetryOn        []RetryCondition          `json:"retry_on"`
 	RetryBackoffMS int                       `json:"retry_backoff_ms,omitempty"`
+	RetryPolicy    *RetryPolicyConfig        `json:"retry_policy,omitempty"`
 	Adaptive       *selection.AdaptiveConfig `json:"adaptive,omitempty"`
 	Affinity       *selection.AffinityConfig `json:"affinity,omitempty"`
 	Cost           *selection.CostConfig     `json:"cost,omitempty"`
@@ -246,6 +247,10 @@ func (input PolicyInput) Normalized() PolicyInput {
 			value := input.Config.Rule.Normalize()
 			input.Config.Rule = &value
 		}
+		if input.Config.RetryPolicy != nil {
+			value := input.Config.RetryPolicy.Normalize()
+			input.Config.RetryPolicy = &value
+		}
 	}
 	return input
 }
@@ -350,6 +355,11 @@ func validateStrategyConfig(mode SelectionOrder, config *StrategyConfig) error {
 	if config.RetryBackoffMS < 0 || config.RetryBackoffMS > 10000 {
 		return apperr.Field(apperr.InvalidRequest, "config.retry_backoff_ms", "retry_backoff_ms must be between 0 and 10000")
 	}
+	if config.RetryPolicy != nil {
+		if suffix, err := config.RetryPolicy.Normalize().Validate(); err != nil {
+			return apperr.Field(apperr.InvalidRequest, "config.retry_policy"+suffix, err.Error())
+		}
+	}
 	if config.MaxAttempts != 1 && len(config.RetryOn) == 0 {
 		return apperr.Field(apperr.InvalidRequest, "config.retry_on", "retry_on is required when max_attempts is zero or greater than 1")
 	}
@@ -385,6 +395,7 @@ func CloneStrategyConfig(config *StrategyConfig) *StrategyConfig {
 	}
 	cloned := *config
 	cloned.RetryOn = cloneSlice(config.RetryOn)
+	cloned.RetryPolicy = cloneRetryPolicyConfig(config.RetryPolicy)
 	if config.Adaptive != nil {
 		value := *config.Adaptive
 		cloned.Adaptive = &value

@@ -6,6 +6,35 @@ export '../models.dart'
 /// 调度模式中文名，与 `models.dart` 的 `policyModeLabel` 保持一致。
 String policyModeLabelZh(String mode) => policyModeLabel(mode);
 
+String retryConditionCategoryLabel(String category) => switch (category) {
+  'rate_limit' => '限流 429',
+  'auth' => '认证 401/403',
+  'server_error' => '服务端 5xx',
+  'transport' => '传输错误',
+  'timeout' => '超时 408',
+  _ => category,
+};
+
+String retryPolicySummaryLabel(RetryPolicyConfig policy) {
+  final limits = [
+    for (final entry in policy.perConditionMaxRetries.entries)
+      '${retryConditionCategoryLabel(entry.key)} ≤ ${entry.value} 次',
+  ];
+  final backoff = policy.backoff;
+  final backoffText = backoff != null
+      ? '指数退避 ${backoff.initialMs}ms × ${backoff.multiplier}（上限 ${backoff.maxMs}ms，抖动 ${(backoff.jitterRatio * 100).round()}%）'
+      : '沿用线性切换退避';
+  final respect = policy.respectRetryAfter ?? true;
+  final respectText = respect
+      ? '尊重 Retry-After（单次等待 ≤ ${policy.maxWaitMs}ms，401/403 零退避）'
+      : '不等待 Retry-After（单次等待 ≤ ${policy.maxWaitMs}ms）';
+  return [
+    if (limits.isNotEmpty) '分类上限：${limits.join('、')}' else '分类上限：不限',
+    backoffText,
+    respectText,
+  ].join('；');
+}
+
 /// 触发后备排序的原因链（后端用 ` -> ` 连接多段英文 code）。
 String fallbackReasonLabelZh(String? reason) {
   if (reason == null || reason.trim().isEmpty) return '';
@@ -36,6 +65,7 @@ String retryReasonLabelZh(String? reason) {
     'committed' => '响应已提交不可切换',
     'client_canceled' => '客户端已取消',
     'not_retryable' => '未命中重试条件',
+    'condition_max_retries' => '已达该类错误的重试次数上限',
     'max_attempts' => '已达最大尝试次数',
     'no_candidates' => '无剩余可用上游',
     'success' => '请求成功',
