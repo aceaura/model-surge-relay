@@ -13,6 +13,7 @@ import 'pages/upstreams_page.dart';
 import 'settings_store.dart';
 import 'theme.dart';
 import 'ui/draft_guard.dart';
+import 'ui/feedback.dart';
 import 'ui/page_entrance.dart';
 
 const kAppVersion = '1.0.0';
@@ -126,6 +127,24 @@ class _AdminShellState extends State<AdminShell> {
   }
 
   Future<void> _openPolicyDraftSeed(PolicyDraftSeed seed) async {
+    final client = _client;
+    if (client == null) return;
+    try {
+      final detail = await client.getPolicy(seed.policyId);
+      if (!mounted) return;
+      if (seed.baseUpdatedAt != null &&
+          detail.updatedAt != null &&
+          !detail.updatedAt!.isAtSameMomentAs(seed.baseUpdatedAt!)) {
+        showError(
+          context,
+          '分组「${detail.name}」在建议生成后已被修改，为避免覆盖新改动未填入草稿，请刷新建议后重试',
+        );
+        return;
+      }
+    } catch (error) {
+      if (mounted) showError(context, error);
+      return;
+    }
     if (!await _draftGuards.confirmLeave(_page, '填入分组调参草稿')) return;
     if (!mounted) return;
     setState(() => _page = 'policies');

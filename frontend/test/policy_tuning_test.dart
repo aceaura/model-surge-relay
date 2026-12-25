@@ -1693,6 +1693,51 @@ void main() {
     );
     expect(pageState.hasDirtyDraft, isTrue);
   });
+
+  testWidgets('AdminShell 端到端：建议生成后分组被改时留在用量页拒填且不跳分组页', (tester) async {
+    var putCount = 0;
+    final httpClient = _ShellTuningHttpClient(onPut: () => putCount++);
+    final client = ApiClient(
+      baseUrl: 'http://relay.test',
+      adminKey: 'secret-key-123456',
+      httpClient: httpClient,
+    );
+
+    tester.view.physicalSize = const Size(1440, 960);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: AdminShell(store: _FakeStore(), clientFactory: (_) => client),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    await tester.tap(find.text('用量'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 500));
+
+    httpClient.detailUpdatedAt = '2026-11-28T09:05:00Z';
+
+    final applyFinder = find.byKey(
+      const Key('usage-tuning-apply-promote:p1:u2'),
+    );
+    await tester.ensureVisible(applyFinder);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(applyFinder);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(applyFinder, findsOneWidget);
+    expect(find.text('调参建议卡（确定性规则 · 人工确认）'), findsOneWidget);
+    expect(find.textContaining('在建议生成后已被修改'), findsWidgets);
+    expect(find.textContaining('未填入草稿'), findsWidgets);
+    expect(find.byKey(const Key('policy-prefill-advice-banner')), findsNothing);
+    expect(putCount, 0);
+  });
 }
 
 class _FakeStore extends SettingsStore {
@@ -1709,6 +1754,7 @@ class _ShellTuningHttpClient extends http.BaseClient {
   _ShellTuningHttpClient({required this.onPut});
 
   final VoidCallback onPut;
+  String detailUpdatedAt = '2026-11-28T09:00:00Z';
 
   String _detailJson() => jsonEncode({
     ...policyJson(
@@ -1717,7 +1763,7 @@ class _ShellTuningHttpClient extends http.BaseClient {
       mode: 'failover',
       upstreams: [_bJson('u1'), _bJson('u2')],
     ),
-    'updated_at': '2026-11-28T09:00:00Z',
+    'updated_at': detailUpdatedAt,
   });
 
   @override
