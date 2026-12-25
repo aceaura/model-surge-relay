@@ -12,6 +12,7 @@ import '../ui/page_header.dart';
 import '../ui/policy_reason_labels.dart';
 import '../ui/segmented_tabs.dart';
 import '../ui/trend_chart.dart';
+import 'policy_tuning_card.dart';
 import 'upstream_health_tab.dart';
 
 class UsagePage extends StatefulWidget {
@@ -23,6 +24,7 @@ class UsagePage extends StatefulWidget {
     this.active = true,
     this.seed,
     this.timezoneLoader,
+    this.onApplyPolicyDraft,
   });
 
   final ApiClient client;
@@ -31,6 +33,7 @@ class UsagePage extends StatefulWidget {
   final bool active;
   final ValueNotifier<RuntimeSeed?>? seed;
   final Future<String> Function()? timezoneLoader;
+  final void Function(PolicyDraftSeed seed)? onApplyPolicyDraft;
 
   @override
   State<UsagePage> createState() => _UsagePageState();
@@ -93,6 +96,11 @@ class _UsagePageState extends State<UsagePage>
 
   void _adoptSeed() {
     if (widget.seed?.value == null || !mounted) return;
+    _tabs.animateTo(3);
+    _selectTab(3);
+  }
+
+  void _openRuntimeTab() {
     _tabs.animateTo(3);
     _selectTab(3);
   }
@@ -307,6 +315,13 @@ class _UsagePageState extends State<UsagePage>
                   ),
                   const SizedBox(height: 14),
                   _policyComparisonCard(),
+                  const SizedBox(height: 14),
+                  PolicyTuningCard(
+                    client: widget.client,
+                    active: widget.active,
+                    onApplyDraft: widget.onApplyPolicyDraft,
+                    onOpenRuntime: _openRuntimeTab,
+                  ),
                 ],
               ),
             ),

@@ -29,12 +29,14 @@ class PoliciesPage extends StatefulWidget {
     this.draftRegistry,
     this.exportSaver,
     this.importPicker,
+    this.draftSeed,
   });
 
   final ApiClient client;
   final VoidCallback onOpenSettings;
   final bool active;
   final DraftGuardRegistry? draftRegistry;
+  final ValueNotifier<PolicyDraftSeed?>? draftSeed;
   final Future<String?> Function(String suggestedName, String content)?
   exportSaver;
   final Future<String?> Function()? importPicker;
@@ -62,13 +64,17 @@ class PoliciesPageState extends State<PoliciesPage> {
   bool _exporting = false;
   Policy? _editing;
   Policy? _copyFrom;
+  List<PolicyUpstreamBinding>? _prefillUpstreams;
+  int _draftSeedGeneration = 0;
 
   @override
   void initState() {
     super.initState();
     widget.draftRegistry?.register('policies', confirmLeave);
+    widget.draftSeed?.addListener(_onDraftSeed);
     // IndexedStack 的后台页不抢首次连接请求。
     if (widget.active) _load();
+    if (widget.draftSeed?.value != null) _adoptDraftSeed();
   }
 
   @override
@@ -78,12 +84,19 @@ class PoliciesPageState extends State<PoliciesPage> {
       oldWidget.draftRegistry?.unregister('policies', confirmLeave);
       widget.draftRegistry?.register('policies', confirmLeave);
     }
+    if (oldWidget.draftSeed != widget.draftSeed) {
+      oldWidget.draftSeed?.removeListener(_onDraftSeed);
+      widget.draftSeed?.addListener(_onDraftSeed);
+      if (widget.draftSeed?.value != null) _adoptDraftSeed();
+    }
     // 无脏草稿时重新激活刷新分组、上游目录与引用计数；脏表单绝不重载覆盖。
     if (!oldWidget.active && widget.active) _load();
   }
 
   @override
   void dispose() {
+    _draftSeedGeneration++;
+    widget.draftSeed?.removeListener(_onDraftSeed);
     widget.draftRegistry?.unregister('policies', confirmLeave);
     _searchController.dispose();
     super.dispose();
@@ -99,11 +112,13 @@ class PoliciesPageState extends State<PoliciesPage> {
       return false;
     }
     if (!mounted) return false;
+    _draftSeedGeneration++;
     setState(() {
       _showForm = false;
       _formDirty = false;
       _editing = null;
       _copyFrom = null;
+      _prefillUpstreams = null;
     });
     return true;
   }
@@ -155,11 +170,68 @@ class PoliciesPageState extends State<PoliciesPage> {
     }).toList();
   }
 
+  void _onDraftSeed() {
+    if (widget.draftSeed?.value != null) _adoptDraftSeed();
+  }
+
+  Future<void> _adoptDraftSeed() async {
+    final seed = widget.draftSeed?.value;
+    if (seed == null || !mounted) return;
+    final generation = ++_draftSeedGeneration;
+    if (_formBusy) {
+      showError(context, '分组保存进行中，请稍后再填入建议草稿');
+      return;
+    }
+    if (_showForm && _formDirty) {
+      final ok = await confirmDiscard(context, action: '填入调参建议草稿');
+      if (!ok || !mounted || generation != _draftSeedGeneration) return;
+    }
+    try {
+      final detail = await widget.client.getPolicy(seed.policyId);
+      if (!mounted || generation != _draftSeedGeneration) return;
+      // 建议生成后分组若已被别处改动，绝不盲填覆盖。
+      if (seed.baseUpdatedAt != null &&
+          detail.updatedAt != null &&
+          !detail.updatedAt!.isAtSameMomentAs(seed.baseUpdatedAt!)) {
+        showError(
+          context,
+          '分组「${detail.name}」在建议生成后已被修改，为避免覆盖新改动未填入草稿，请刷新建议后重试',
+        );
+        return;
+      }
+      final upstreams = await widget.client.listUpstreams();
+      if (!mounted || generation != _draftSeedGeneration) return;
+      final merged = List<Upstream>.of(upstreams);
+      for (final binding in detail.upstreams) {
+        if (!merged.any((item) => item.id == binding.upstreamId)) {
+          merged.add(binding.upstream);
+        }
+      }
+      setState(() {
+        _upstreams = merged;
+        _editing = detail;
+        _copyFrom = null;
+        _prefillUpstreams = List<PolicyUpstreamBinding>.of(seed.upstreams);
+        _formDirty = false;
+        _formBusy = false;
+        _formResetEpoch++;
+        _showForm = true;
+      });
+      showInfo(context, '已填入调参建议草稿（未保存），请 dry-run 对比后手动保存');
+    } catch (error) {
+      if (mounted && generation == _draftSeedGeneration) {
+        showError(context, error);
+      }
+    }
+  }
+
   void _openCreate() {
     if (_refreshing || _policies == null) return;
+    _draftSeedGeneration++;
     setState(() {
       _editing = null;
       _copyFrom = null;
+      _prefillUpstreams = null;
       _formDirty = false;
       _formBusy = false;
       _showForm = true;
@@ -168,13 +240,15 @@ class PoliciesPageState extends State<PoliciesPage> {
 
   Future<void> _openDetail(Policy policy, {required bool copy}) async {
     if (_refreshing || _mutating.contains(policy.id)) return;
+    _draftSeedGeneration++;
     setState(() => _mutating.add(policy.id));
     try {
       final detail = await widget.client.getPolicy(policy.id);
-      if (!mounted) return;
+      if (!mounted || _formDirty || _formBusy) return;
       setState(() {
         _editing = copy ? null : detail;
         _copyFrom = copy ? detail : null;
+        _prefillUpstreams = null;
         _formDirty = false;
         _formBusy = false;
         _showForm = true;
@@ -188,12 +262,14 @@ class PoliciesPageState extends State<PoliciesPage> {
 
   void _formDone(bool saved) {
     final editing = _editing != null;
+    _draftSeedGeneration++;
     setState(() {
       _showForm = false;
       _formDirty = false;
       _formBusy = false;
       _editing = null;
       _copyFrom = null;
+      _prefillUpstreams = null;
     });
     if (saved) {
       showInfo(context, editing ? '分组配置已保存' : '分组已创建');
@@ -306,8 +382,10 @@ class PoliciesPageState extends State<PoliciesPage> {
   }
 
   void _handleRolledBack(Policy fresh, int revision) {
+    _draftSeedGeneration++;
     setState(() {
       _editing = fresh;
+      _prefillUpstreams = null;
       _formDirty = false;
       _formBusy = false;
       _formResetEpoch++;
@@ -416,6 +494,7 @@ class PoliciesPageState extends State<PoliciesPage> {
         upstreams: _upstreams,
         editing: _editing,
         copyFrom: _copyFrom,
+        initialUpstreams: _prefillUpstreams,
         onDone: _formDone,
         onDirtyChanged: (dirty) => _formDirty = dirty,
         onBusyChanged: (busy) => _formBusy = busy,

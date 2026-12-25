@@ -47,13 +47,16 @@ class PolicyForm extends StatefulWidget {
     this.onDirtyChanged,
     this.onBusyChanged,
     this.onRolledBack,
-  }) : assert(editing == null || copyFrom == null);
+    this.initialUpstreams,
+  }) : assert(editing == null || copyFrom == null),
+       assert(initialUpstreams == null || editing != null);
 
   final ApiClient client;
   final List<Upstream> upstreams;
   final ValueChanged<bool> onDone;
   final Policy? editing;
   final Policy? copyFrom;
+  final List<PolicyUpstreamBinding>? initialUpstreams;
   final ValueChanged<bool>? onDirtyChanged;
   final ValueChanged<bool>? onBusyChanged;
   final void Function(Policy fresh, int revision)? onRolledBack;
@@ -205,7 +208,7 @@ class _PolicyFormState extends State<PolicyForm> {
   late final Set<String> _retryOn = {
     ...(_source?.config?.retryOn ?? retryConditions),
   };
-  late final List<PolicyUpstreamBinding> _bindings = _initialBindings();
+  late final List<PolicyUpstreamBinding> _bindings = _seedBindings();
   final _weightControllers = <String, TextEditingController>{};
 
   String _memberQuery = '';
@@ -269,11 +272,12 @@ class _PolicyFormState extends State<PolicyForm> {
       widget.editing?.name ??
       (widget.copyFrom == null ? '' : '${widget.copyFrom!.name}-copy');
 
-  List<PolicyUpstreamBinding> _initialBindings() {
+  List<PolicyUpstreamBinding> _buildBindings(
+    List<PolicyUpstreamBinding> source,
+  ) {
     final result = <PolicyUpstreamBinding>[];
     final seen = <String>{};
-    for (final binding
-        in _source?.upstreams ?? const <PolicyUpstreamBinding>[]) {
+    for (final binding in source) {
       if (!seen.add(binding.upstreamId)) continue;
       final upstream = widget.upstreams
           .where((item) => item.id == binding.upstreamId)
@@ -282,6 +286,15 @@ class _PolicyFormState extends State<PolicyForm> {
     }
     return result;
   }
+
+  List<PolicyUpstreamBinding> _seedBindings() => _buildBindings(
+    widget.initialUpstreams ??
+        _source?.upstreams ??
+        const <PolicyUpstreamBinding>[],
+  );
+
+  List<PolicyUpstreamBinding> _initialBindings() =>
+      _buildBindings(_source?.upstreams ?? const <PolicyUpstreamBinding>[]);
 
   @override
   void initState() {
@@ -317,6 +330,10 @@ class _PolicyFormState extends State<PolicyForm> {
       _weightControllers[binding.upstreamId] = TextEditingController(
         text: '${binding.weight}',
       )..addListener(_changed);
+    }
+    if (widget.initialUpstreams != null) {
+      _dirty = _computeDirty();
+      widget.onDirtyChanged?.call(_dirty);
     }
   }
 
@@ -927,6 +944,10 @@ class _PolicyFormState extends State<PolicyForm> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (widget.initialUpstreams != null) ...[
+                  _prefillAdviceBanner(),
+                  const SizedBox(height: 14),
+                ],
                 _templateSection(),
                 const SizedBox(height: 20),
                 if (_isEdit && widget.editing!.id.isNotEmpty) ...[
@@ -954,6 +975,37 @@ class _PolicyFormState extends State<PolicyForm> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _prefillAdviceBanner() {
+    final t = context.tokens;
+    return Container(
+      key: const Key('policy-prefill-advice-banner'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: t.primarySoft,
+        border: Border.all(color: t.border),
+        borderRadius: BorderRadius.circular(AppConst.radiusCard),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '已填入用量页调参建议草稿（尚未保存）',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+              color: t.primaryInk,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '下方成员顺序/权重已按建议预填，其余配置沿用当前已保存分组。建议先点击下方「改前 / 改后对比」核对选路变化（只读试算、不写游标），确认后再手动点「保存」生成新版本（可在「版本历史」回滚）；本页绝不会自动保存。',
+            style: TextStyle(fontSize: 12.5, color: t.ink, height: 1.45),
+          ),
+        ],
       ),
     );
   }
@@ -2233,7 +2285,7 @@ class _PolicyFormState extends State<PolicyForm> {
       icon: Icons.science_outlined,
       title: '草稿试算与改前对比',
       subtitle: '只读试算当前表单草稿，不写游标、不访问真实上游',
-      initiallyExpanded: false,
+      initiallyExpanded: widget.initialUpstreams != null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

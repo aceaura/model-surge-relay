@@ -872,6 +872,23 @@ class PolicyDraft {
   };
 }
 
+/// 跨页带入分组编辑器的成员预填种子：只预填成员顺序/权重，绝不自动保存。
+class PolicyDraftSeed {
+  const PolicyDraftSeed({
+    required this.policyId,
+    required this.upstreams,
+    required this.title,
+    this.summaryLines = const [],
+    this.baseUpdatedAt,
+  });
+
+  final String policyId;
+  final List<PolicyUpstreamBinding> upstreams;
+  final String title;
+  final List<String> summaryLines;
+  final DateTime? baseUpdatedAt;
+}
+
 /// 上游标识图片。data 始终是未经 Data URL 包装的 raw base64。
 class Logo {
   const Logo({

@@ -67,6 +67,7 @@ class _AdminShellState extends State<AdminShell> {
   final DraftGuardRegistry _draftGuards = DraftGuardRegistry();
   final ValueNotifier<RuntimeSeed?> _runtimeSeed = ValueNotifier(null);
   final ValueNotifier<LogFilter?> _logSeed = ValueNotifier(null);
+  final ValueNotifier<PolicyDraftSeed?> _policyDraftSeed = ValueNotifier(null);
 
   @override
   void initState() {
@@ -93,6 +94,7 @@ class _AdminShellState extends State<AdminShell> {
     setState(() {
       _client?.close();
       _runtimeSeed.value = null;
+      _policyDraftSeed.value = null;
       _settings = settings;
       _client = _clientFor(settings);
     });
@@ -123,6 +125,13 @@ class _AdminShellState extends State<AdminShell> {
     setState(() => _page = 'logs');
   }
 
+  Future<void> _openPolicyDraftSeed(PolicyDraftSeed seed) async {
+    if (!await _draftGuards.confirmLeave(_page, '填入分组调参草稿')) return;
+    if (!mounted) return;
+    setState(() => _page = 'policies');
+    _policyDraftSeed.value = seed;
+  }
+
   Future<bool> _confirmConnectionChange() async {
     if (!await _draftGuards.confirmLeave('upstreams', '更换连接')) return false;
     if (!await _draftGuards.confirmLeave('policies', '更换连接')) return false;
@@ -133,6 +142,7 @@ class _AdminShellState extends State<AdminShell> {
   void dispose() {
     _runtimeSeed.dispose();
     _logSeed.dispose();
+    _policyDraftSeed.dispose();
     _client?.close();
     super.dispose();
   }
@@ -198,6 +208,7 @@ class _AdminShellState extends State<AdminShell> {
                           onOpenSettings: _openSettings,
                           active: current.id == 'policies',
                           draftRegistry: _draftGuards,
+                          draftSeed: _policyDraftSeed,
                         ),
                       ),
                       KeyedSubtree(
@@ -227,6 +238,7 @@ class _AdminShellState extends State<AdminShell> {
                           onOpenLogs: _openLogs,
                           active: current.id == 'usage',
                           seed: _runtimeSeed,
+                          onApplyPolicyDraft: _openPolicyDraftSeed,
                         ),
                       ),
                       KeyedSubtree(
