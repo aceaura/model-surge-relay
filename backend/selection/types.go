@@ -397,4 +397,5 @@ type Result struct {
 	SessionKeyFound bool                   `json:"session_key_found"`
 	Scores          map[string]Explanation `json:"scores,omitempty"`
 	Fallback        *FallbackInfo          `json:"fallback,omitempty"`
+	RuleTrace       []RuleTraceEntry       `json:"-"`
 }

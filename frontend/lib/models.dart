@@ -102,6 +102,9 @@ String exclusionReasonLabel(
   return reason.isNotEmpty ? reason : '未知原因';
 }
 
+bool _isCountSource(String source) =>
+    source == 'output_tokens' || source == 'message_count';
+
 Object? _numConditionValue(Object? raw) {
   if (raw is num) return raw;
   if (raw is String) {
@@ -404,7 +407,7 @@ class RuleCondition {
         'key': key,
         'op': op,
         'value': value,
-        'values': source == 'hour'
+        'values': source == 'hour' || _isCountSource(source)
             ? [for (final item in rawItems) _numConditionValue(item)]
             : [
                 for (final item in rawItems)
@@ -419,6 +422,7 @@ class RuleCondition {
         op != 'exists' &&
         source != 'time' &&
         (source == 'hour' ||
+            _isCountSource(source) ||
             op == 'gt' ||
             op == 'gte' ||
             op == 'lt' ||
@@ -1813,6 +1817,105 @@ class PlanPreview {
   };
 }
 
+class RuleConditionReport {
+  const RuleConditionReport({
+    this.source = '',
+    this.key = '',
+    this.op = '',
+    this.expected,
+    this.actual,
+    this.found = false,
+    this.matched = false,
+    this.reason = '',
+  });
+
+  final String source;
+  final String key;
+  final String op;
+  final dynamic expected;
+  final dynamic actual;
+  final bool found;
+  final bool matched;
+  final String reason;
+
+  factory RuleConditionReport.fromJson(Map<String, dynamic> json) =>
+      RuleConditionReport(
+        source: _str(json['source']),
+        key: _str(json['key']),
+        op: _str(json['op']),
+        expected: json['expected'],
+        actual: json['actual'],
+        found: json['found'] == true,
+        matched: json['matched'] == true,
+        reason: _str(json['reason']),
+      );
+
+  Map<String, dynamic> toJson() => {
+    'source': source,
+    'key': key,
+    'op': op,
+    'expected': expected,
+    'actual': actual,
+    'found': found,
+    'matched': matched,
+    'reason': reason,
+  };
+}
+
+class RuleTraceEntry {
+  const RuleTraceEntry({
+    this.ruleIndex = 0,
+    this.ruleName = '',
+    this.percent = 100,
+    this.reached = true,
+    this.conditionsMet = false,
+    this.percentPassed,
+    this.percentBucket,
+    this.whereMatchedCount = 0,
+    this.outcome = '',
+    this.conditions = const [],
+  });
+
+  final int ruleIndex;
+  final String ruleName;
+  final int percent;
+  final bool reached;
+  final bool conditionsMet;
+  final bool? percentPassed;
+  final int? percentBucket;
+  final int whereMatchedCount;
+  final String outcome;
+  final List<RuleConditionReport> conditions;
+
+  factory RuleTraceEntry.fromJson(Map<String, dynamic> json) => RuleTraceEntry(
+    ruleIndex: _int(json['rule_index']),
+    ruleName: _str(json['rule_name']),
+    percent: json['percent'] == null ? 100 : _int(json['percent']),
+    reached: json['reached'] == true,
+    conditionsMet: json['conditions_met'] == true,
+    percentPassed: _nullableBool(json['percent_passed']),
+    percentBucket: _nullableInt(json['percent_bucket']),
+    whereMatchedCount: _int(json['where_matched_count']),
+    outcome: _str(json['outcome']),
+    conditions: json['conditions'] is List
+        ? _maps(json['conditions']).map(RuleConditionReport.fromJson).toList()
+        : const [],
+  );
+
+  Map<String, dynamic> toJson() => {
+    'rule_index': ruleIndex,
+    'rule_name': ruleName,
+    'percent': percent,
+    'reached': reached,
+    'conditions_met': conditionsMet,
+    'percent_passed': percentPassed,
+    'percent_bucket': percentBucket,
+    'where_matched_count': whereMatchedCount,
+    'outcome': outcome,
+    'conditions': [for (final item in conditions) item.toJson()],
+  };
+}
+
 class Selection {
   const Selection({
     this.policyId = '',
@@ -1840,6 +1943,7 @@ class Selection {
     this.affinityPinEnabled = false,
     this.affinityPinHit = false,
     this.affinityKeyHash = '',
+    this.ruleTrace = const [],
   });
 
   final String policyId;
@@ -1867,6 +1971,7 @@ class Selection {
   final bool affinityPinEnabled;
   final bool affinityPinHit;
   final String affinityKeyHash;
+  final List<RuleTraceEntry> ruleTrace;
 
   List<PlanPreview> get planPreviews => planPreview;
 
@@ -1908,6 +2013,9 @@ class Selection {
     affinityPinEnabled: json['affinity_pin_enabled'] == true,
     affinityPinHit: json['affinity_pin_hit'] == true,
     affinityKeyHash: _str(json['affinity_key_hash']),
+    ruleTrace: json['rule_trace'] is List
+        ? _maps(json['rule_trace']).map(RuleTraceEntry.fromJson).toList()
+        : const [],
   );
 }
 

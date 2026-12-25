@@ -29,6 +29,8 @@ const _conditionSources = [
   'hour',
   'weekday',
   'time',
+  'output_tokens',
+  'message_count',
 ];
 const _hourOps = ['exists', 'eq', 'neq', 'in', 'gt', 'gte', 'lt', 'lte'];
 const _weekdayOps = ['exists', 'eq', 'neq', 'in'];
@@ -44,10 +46,15 @@ const _weekdays = [
 ];
 final _timePattern = RegExp(r'^([01]\d|2[0-3]):[0-5]\d$');
 
+bool _isCountSource(String source) =>
+    source == 'output_tokens' || source == 'message_count';
+
 List<String> _opsForSource(String source) => switch (source) {
   'hour' => _hourOps,
   'weekday' => _weekdayOps,
   'time' => _timeOps,
+  'output_tokens' => _hourOps,
+  'message_count' => _hourOps,
   _ => _conditionOps,
 };
 
@@ -55,6 +62,8 @@ String _conditionSourceLabel(String source) => switch (source) {
   'hour' => '小时 (0-23)',
   'weekday' => '星期',
   'time' => '时段 (HH:MM)',
+  'output_tokens' => '输出 token 上限',
+  'message_count' => '消息条数',
   _ => source,
 };
 
@@ -213,6 +222,22 @@ class _PolicyRuleEditorState extends State<PolicyRuleEditor> {
     final op = condition.op;
     if (op == 'exists') return null;
     final raw = value ?? '';
+    if (_isCountSource(condition.source)) {
+      final label = condition.source == 'output_tokens'
+          ? '输出 token 上限'
+          : '消息条数';
+      bool validCount(String item) {
+        final n = int.tryParse(item.trim());
+        return n != null && n >= 0;
+      }
+
+      if (op == 'in') {
+        final items = _conditionValueItems(raw);
+        final ok = items != null && items.isNotEmpty && items.every(validCount);
+        return ok ? null : '$label 须为非负整数（in 用逗号分隔）';
+      }
+      return validCount(raw) ? null : '$label 须为非负整数';
+    }
     if (condition.source == 'hour') {
       bool validHour(String item) {
         final n = int.tryParse(item.trim());
@@ -629,6 +654,10 @@ class _PolicyRuleEditorState extends State<PolicyRuleEditor> {
                       : 'monday–sunday，例如 monday',
                 'time' =>
                   condition.op == 'in' ? '例如 09:00, 18:30' : 'HH:MM，例如 09:30',
+                'output_tokens' =>
+                  condition.op == 'in' ? '例如 1024, 4096' : '非负整数，例如 4096',
+                'message_count' =>
+                  condition.op == 'in' ? '例如 2, 4, 8' : '非负整数，例如 4',
                 _ => '支持字面字符串或 JSON 值，例如 cn、5、true、["a","b"]',
               },
               child: TextFormField(
@@ -872,6 +901,8 @@ class _ConditionDraft {
           for (final item in items)
             int.tryParse(item) ?? double.tryParse(item) ?? item,
         ];
+      } else if (_isCountSource(source)) {
+        values = [for (final item in items) int.tryParse(item.trim()) ?? item];
       } else if (source == 'weekday') {
         values = [for (final item in items) item.toLowerCase()];
       } else {
@@ -887,7 +918,9 @@ class _ConditionDraft {
     }
     final text = valueText.text.trim();
     final dynamic parsed;
-    if (source == 'hour' ||
+    if (_isCountSource(source)) {
+      parsed = int.tryParse(text) ?? _conditionInputValue(text);
+    } else if (source == 'hour' ||
         (source != 'time' && const {'gt', 'gte', 'lt', 'lte'}.contains(op))) {
       parsed = _tryNumber(text) ?? _conditionInputValue(text);
     } else if (source == 'weekday') {

@@ -192,3 +192,53 @@ String clientErrorExplanationZh(int status, {String? errorCode}) {
 }
 
 String protocolLabelZh(String protocol) => protocolLabel(protocol);
+
+String ruleTraceSourceLabelZh(String source) => switch (source.trim()) {
+  'protocol' => '协议',
+  'stream' => '流式标识',
+  'text' => '请求文本',
+  'header' => '请求头',
+  'body' => '请求体字段',
+  'hour' => '小时',
+  'weekday' => '星期',
+  'time' => '时段',
+  'output_tokens' => '输出 token 上限',
+  'message_count' => '消息条数',
+  final other => other,
+};
+
+String ruleConditionOpLabelZh(String op) => switch (op.trim()) {
+  'exists' => '存在',
+  'eq' => '等于',
+  'neq' => '不等于',
+  'in' => '属于',
+  'contains' => '包含',
+  'prefix' => '前缀为',
+  'suffix' => '后缀为',
+  'gt' => '大于',
+  'gte' => '大于等于',
+  'lt' => '小于',
+  'lte' => '小于等于',
+  'regex' => '正则匹配',
+  final other => other,
+};
+
+String ruleConditionReasonLabelZh(String reason) => switch (reason.trim()) {
+  'exists_present' => '值存在，存在性检查通过',
+  'matched' => '条件比较成立',
+  'comparison_false' => '值存在但比较不成立',
+  'value_missing' => '值不存在（除 exists 外均不命中，含不等于）',
+  'eval_error' => '条件求值异常，按不命中处理',
+  '' => '—',
+  final other => other,
+};
+
+String ruleTraceOutcomeLabelZh(String outcome) => switch (outcome.trim()) {
+  'matched' => '直接命中',
+  'empty_fallback' => '滤空后触发后备',
+  'empty_skipped' => '命中但滤空，已跳过',
+  'condition_not_met' => '条件未满足',
+  'percent_not_met' => '灰度抽样未中',
+  'not_reached' => '未轮到（前序规则已截断）',
+  final other => other,
+};

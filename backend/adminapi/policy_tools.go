@@ -574,6 +574,13 @@ func (s *Server) executeDryRun(ctx context.Context, route domain.Route, params d
 		normalized := effective.Config.RetryPolicy.Normalize()
 		response["retry_policy"] = normalized
 	}
+	if policy.Mode == domain.OrderRuleBased {
+		ruleTrace := selected.RuleTrace
+		if ruleTrace == nil {
+			ruleTrace = make([]selection.RuleTraceEntry, 0)
+		}
+		response["rule_trace"] = ruleTrace
+	}
 	if policy.Mode == domain.OrderSessionAffinity || policy.Mode == domain.OrderRuleBased {
 		source := facts.SessionKeySource
 		if source == "" {

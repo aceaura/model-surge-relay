@@ -58,6 +58,7 @@ type Selection struct {
 	Seed            int64
 	Scores          map[string]selection.Explanation
 	Fallback        *selection.FallbackInfo
+	RuleTrace       []selection.RuleTraceEntry `json:"-"`
 
 	// Err is internal only. HTTP callers deliberately translate it to the
 	// generic no_available_upstream response instead of exposing request facts.
@@ -255,6 +256,7 @@ func SelectAt(route domain.Route, states map[string]domain.Runtime, protocol dom
 	}
 	result.MatchedRule = selected.MatchedRule
 	result.RuleIndex = selected.RuleIndex
+	result.RuleTrace = selected.RuleTrace
 	result.SessionKeyFound = selected.SessionKeyFound
 	result.SessionHit = selected.SessionKeyFound
 	result.Scores = selected.Scores

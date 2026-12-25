@@ -365,6 +365,10 @@ class SelectionResultView extends StatelessWidget {
             style: TextStyle(fontSize: 12, color: t.dim),
           ),
         ],
+        if (selection.ruleTrace.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          _ruleTraceSection(context),
+        ],
         if (names.isNotEmpty) ...[
           const SizedBox(height: 8),
           Text(
@@ -468,6 +472,171 @@ class SelectionResultView extends StatelessWidget {
         ],
       ],
     );
+  }
+
+  Widget _ruleTraceSection(BuildContext context) {
+    final t = context.tokens;
+    return Container(
+      key: const Key('dry-run-rule-trace'),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: t.surface,
+        border: Border.all(color: t.border),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '规则逐条判定（rule_based）',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: t.ink,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '各条件独立求值；最终生效结果仍以上方「命中规则」与实际顺序为准。',
+            style: TextStyle(fontSize: 11, color: t.dim),
+          ),
+          const SizedBox(height: 8),
+          for (var i = 0; i < selection.ruleTrace.length; i++) ...[
+            if (i > 0) const SizedBox(height: 6),
+            _ruleTraceEntryCard(context, selection.ruleTrace[i]),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _ruleTraceEntryCard(BuildContext context, RuleTraceEntry entry) {
+    final t = context.tokens;
+    final (pillColor, pillBg) = switch (entry.outcome) {
+      'matched' => (t.primaryInk, t.primarySoft),
+      'empty_fallback' => (t.warnInk, t.warnSoft),
+      'empty_skipped' => (t.warnInk, t.warnSoft),
+      'percent_not_met' => (t.warnInk, t.warnSoft),
+      _ => (t.dim, t.surface),
+    };
+    final percentText = entry.percent > 0 && entry.percent < 100
+        ? '${entry.percent}%'
+        : '全量（${entry.percent}%）';
+    final passedText = switch (entry.percentPassed) {
+      true => '通过',
+      false => '未通过',
+      null => '未判定',
+    };
+    final title = entry.ruleName.isEmpty
+        ? '规则 ${entry.ruleIndex + 1}'
+        : '规则 ${entry.ruleIndex + 1} · ${entry.ruleName}';
+    return Container(
+      key: Key('dry-run-rule-trace-rule-${entry.ruleIndex}'),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: t.bg,
+        border: Border.all(color: t.border),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: t.ink,
+                ),
+              ),
+              StatusPill(
+                label: ruleTraceOutcomeLabelZh(entry.outcome),
+                color: pillColor,
+                background: pillBg,
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '灰度 $percentText（$passedText'
+            '${entry.percentBucket != null ? '，桶号 ${entry.percentBucket}' : ''}）'
+            ' · 元数据过滤后候选 ${entry.whereMatchedCount} 个'
+            ' · ${entry.reached ? '已轮到评估' : '未轮到评估'}',
+            style: TextStyle(fontSize: 11, color: t.dim),
+          ),
+          const SizedBox(height: 4),
+          if (entry.conditions.isEmpty)
+            Text('无条件（恒满足）', style: TextStyle(fontSize: 11.5, color: t.dim))
+          else
+            for (var c = 0; c < entry.conditions.length; c++)
+              _ruleConditionRow(
+                context,
+                entry.ruleIndex,
+                c,
+                entry.conditions[c],
+              ),
+        ],
+      ),
+    );
+  }
+
+  Widget _ruleConditionRow(
+    BuildContext context,
+    int ruleIndex,
+    int condIndex,
+    RuleConditionReport cond,
+  ) {
+    final t = context.tokens;
+    return Padding(
+      key: Key('dry-run-rule-trace-cond-$ruleIndex-$condIndex'),
+      padding: const EdgeInsets.only(top: 3),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            cond.matched ? Icons.check_circle : Icons.cancel_outlined,
+            size: 14,
+            color: cond.matched ? t.primaryInk : t.warnInk,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              _ruleConditionSummary(cond),
+              style: TextStyle(
+                fontSize: 11.5,
+                color: cond.matched ? t.ink : t.dim,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _traceValueText(Object? value) {
+    if (value == null) return '无';
+    if (value is String) return value.isEmpty ? '""' : value;
+    return jsonEncode(value);
+  }
+
+  static String _ruleConditionSummary(RuleConditionReport cond) {
+    var sourceLabel = ruleTraceSourceLabelZh(cond.source);
+    if ((cond.source == 'header' || cond.source == 'body') &&
+        cond.key.isNotEmpty) {
+      sourceLabel = '$sourceLabel ${cond.key}';
+    }
+    final opLabel = ruleConditionOpLabelZh(cond.op);
+    final reasonLabel = ruleConditionReasonLabelZh(cond.reason);
+    if (cond.op == 'exists') {
+      return '$sourceLabel $opLabel（实际：${_traceValueText(cond.actual)}） · $reasonLabel';
+    }
+    return '$sourceLabel $opLabel ${_traceValueText(cond.expected)}'
+        '（实际：${_traceValueText(cond.actual)}） · $reasonLabel';
   }
 
   Widget _fallbackBanner(BuildContext context) {
@@ -879,7 +1048,11 @@ class PolicyReplayResultView extends StatelessWidget {
                     padding: const EdgeInsets.only(top: 3),
                     child: Text(
                       '• $item',
-                      style: TextStyle(fontSize: 12, height: 1.45, color: t.ink),
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.45,
+                        color: t.ink,
+                      ),
                     ),
                   ),
               ],

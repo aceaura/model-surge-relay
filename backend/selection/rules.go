@@ -155,6 +155,25 @@ func validateRuleCondition(condition Condition) error {
 		default:
 			return fmt.Errorf("unsupported condition op %q for source time", condition.Op)
 		}
+	case "output_tokens", "message_count":
+		switch op {
+		case "exists":
+			return nil
+		case "eq", "neq", "gt", "gte", "lt", "lte":
+			return validateNonNegativeIntValue(condition.Value, source)
+		case "in":
+			if len(condition.Values) == 0 {
+				return fmt.Errorf("in condition values must not be empty")
+			}
+			for _, value := range condition.Values {
+				if err := validateNonNegativeIntValue(value, source); err != nil {
+					return err
+				}
+			}
+			return nil
+		default:
+			return fmt.Errorf("unsupported condition op %q for source %s", condition.Op, source)
+		}
 	}
 
 	switch source {
@@ -248,6 +267,14 @@ func validateTimeValue(value any) error {
 	text, ok := value.(string)
 	if !ok || !ruleTimePattern.MatchString(text) {
 		return fmt.Errorf("time condition value must be HH:MM (00:00-23:59)")
+	}
+	return nil
+}
+
+func validateNonNegativeIntValue(value any, source string) error {
+	rational, ok, err := ruleNumber(value)
+	if err != nil || !ok || rational == nil || !rational.IsInt() || rational.Sign() < 0 {
+		return fmt.Errorf("%s condition value must be a non-negative integer", source)
 	}
 	return nil
 }
@@ -648,9 +675,62 @@ func ruleRequestFact(source, key string, request RequestFacts) (any, bool, error
 	case "body":
 		value, ok, err := jsonPointerValue(request.Body, key)
 		return value, ok, err
+	case "output_tokens":
+		if request.OutputTokens > 0 {
+			return request.OutputTokens, true, nil
+		}
+		return nil, false, nil
+	case "message_count":
+		count, ok := ruleMessageCount(request.Body)
+		if !ok {
+			return nil, false, nil
+		}
+		return count, true, nil
 	default:
 		return nil, false, fmt.Errorf("unsupported condition source %q", source)
 	}
+}
+
+var ruleItemPlaceholderPattern = regexp.MustCompile(`^\[([0-9]+) items?\]$`)
+
+// ruleMessageCount mirrors itemPlaceholder redaction so live bodies and redacted
+// replay summaries resolve to the exact same message count.
+func ruleMessageCount(body map[string]any) (int, bool) {
+	if body == nil {
+		return 0, false
+	}
+	if raw, ok := body["messages"]; ok {
+		if count, valid := ruleMessageCountValue(raw); valid {
+			return count, true
+		}
+	}
+	if raw, ok := body["input"]; ok {
+		if count, valid := ruleMessageCountValue(raw); valid {
+			return count, true
+		}
+	}
+	return 0, false
+}
+
+func ruleMessageCountValue(value any) (int, bool) {
+	if values, ok := ruleValueSlice(value); ok {
+		return len(values), true
+	}
+	text, ok := value.(string)
+	if !ok {
+		return 0, false
+	}
+	if match := ruleItemPlaceholderPattern.FindStringSubmatch(text); match != nil {
+		count, err := strconv.Atoi(match[1])
+		if err != nil {
+			return 0, false
+		}
+		return count, true
+	}
+	if text == "" {
+		return 0, true
+	}
+	return 1, true
 }
 
 func ruleHeaderValue(headers map[string]string, name string) (string, bool) {

@@ -262,7 +262,7 @@ GET 列表返回 `{"policies":[...]}`，每项包含 Policy 本体及 `upstream_
   - **与 rendezvous 游标关系**：前缀哈希/默认/显式会话键非空时 `NeedsOffset=false`（不读轮询游标起点，dry-run 响应 `offset=0` 且不推进 PG 游标）；无会话键走 `fallback` 时是否需游标由该 `fallback` 基础序决定。
 - **`cost`**：`currency`（目标币种，空串时取候选中出现频次最高的非空 `pricing.currency` 作为参考币种，非该币种或无定价候选排尾）、`default_output_tokens`（默认 1024，≥1）、`default_cache_read_tokens`（默认 0，≥0；大于输入估算时按输入量封顶，缓存部分不重复计普通输入价）。价格取自上游 `routing.pricing`（每百万 token 整数 micros，另加每请求 `request_micros`），`cache_read_micros_per_million` 为 0 时回退 `input_micros_per_million`。输入 token 估算为请求 body 字节数 `/4`，均不代表厂商账单或余额。
 - **`rule`**：
-  - `rules`：数组 1–64 条，规则 `name` 非空且不重复；每条规则含 `name`、`when`（`Condition[]`）、`where`（`{regions, compliance, capabilities, tags}`，`tags` 的 key 不得为空白）与 `percent`（0–100；**0 或 100 表示 100% 全量**，1–99 用 `FNV-1a(seed|ruleIndex|rule.Name|SessionKey) % 100` 计算确定性桶号 `0..99`，桶号 `< percent` 才命中灰度，未中灰度视为未命中并继续匹配后续规则）。
+  - `rules`：数组 1–64 条，规则 `name` 非空且不重复；每条规则含 `name`、`when`（`Condition[]`）、`where`（`{regions, compliance, capabilities, tags}`，`tags` 的 key 不得为空白）与 `percent`（0–100；**0 或 100 表示 100% 全量**，1–99 用 `FNV-1a(offset|ruleIndex|rule.Name|SessionKey) % 100` 计算确定性桶号 `0..99`，桶号 `< percent` 才命中灰度，未中灰度视为未命中并继续匹配后续规则）。注意公式中的 `offset` 是 `Select` 调用传入的偏移量实参（即 `selectRuleBased` 的第 5 个实参，对应响应中的 `offset` 字段），**不是** dry-run 请求 JSON 中的 `"seed"` 字段（`seed` 传给选路的随机序列参数，不参与 `rule_based` 的灰度桶计算）。
   - `timezone`：IANA 时区名（如 `Asia/Shanghai`），空或省略归一为 `Local`；非法时区返回 400。
   - `continue_on_empty`（bool，默认 `false`）：为 `true` 时，某规则 `when` 与灰度均命中但 `where` 过滤后候选为空会继续匹配后续规则；若最终所有命中规则都滤空，统一进入 `fallback_order` 后备排序并记 `fallback.reason` 含 `rule_empty_candidates`（保留 `matched_rule` 与 `rule_index`）。为 `false` 时命中滤空即停止匹配后续规则并走该滤空后备路径。
   - `unmatched`：`reject`（默认，未命中任何规则返回空候选并全部记 `rule_unmatched` 排除）或 `all`（未命中走 `fallback_order` 排序兜底，`fallback.reason` 含 `rule_unmatched`）。`fallback_order` 白名单为 9 种基础序或 `session_affinity`，**禁止 `rule_based`**。
@@ -276,8 +276,11 @@ GET 列表返回 `{"policies":[...]}`，每项包含 Policy 本体及 `upstream_
     | `hour` | `exists, eq, neq, in, gt, gte, lt, lte` | `value` 必须是 JSON number 且 `0..23`；`in` 检查 `values` 每个元素同为合法数值 |
     | `weekday` | `exists, eq, neq, in`（不支持 `gt/gte/lt/lte`） | `value` 为 `"monday"`–`"sunday"`（大小写不敏感）或整数 `0..6`（0=Sunday，与 Go `time.Weekday` 一致）；`in` 用 `values` |
     | `time` | `exists, eq, neq, in, gt, gte, lt, lte` | `value` 为 `"HH:MM"`（`00:00`–`23:59` 正则 `^([01]\d|2[0-3]):[0-5]\d$`），按字典序（即时间先后）比较 |
+    | `output_tokens` | `exists, eq, neq, in, gt, gte, lt, lte`（不支持 `contains`/`prefix`/`suffix`/`regex`） | `value` 必须是 **非负整数 JSON number**（拒绝数字字符串如 `"4096"`、负数与小数如 `1.5`）；`in` 要求非空 `values` 且每个元素同为非负整数 |
+    | `message_count` | `exists, eq, neq, in, gt, gte, lt, lte` | 同 `output_tokens`：仅接受非负整数 JSON number，`in` 用非空 `values` |
 
-    时段值按请求当前时间在 `rule.timezone` 对应时区中的本地时间求值。
+    时段值按请求当前时间在 `rule.timezone` 对应时区中的本地时间求值。`output_tokens` 取协议归一后的声明输出上限（`openai_chat` 按序取 `max_completion_tokens`、`max_tokens`；`openai_responses` 只取 `max_output_tokens`；`anthropic` 取 `max_tokens`；仅收 >0 整数，未声明视为 0 值事实但 **`found=false`**）。`message_count` 依次检查顶层 `body.messages` 与 `body.input`（前者存在且可计数则优先；不可计数如 `nil`/非数组非字符串才尝试后者）：数组/切片取长度（`[]` 为 0），字符串若匹配 `^\[([0-9]+) items?\]$` 解析括号内整数（溢出则视为不可计数），否则非空字符串计 1、空串 `""` 计 0，其它类型（数字、bool、对象、`null`）不可计数（`found=false`）。
+    **通用存在性语义**：`exists` 返回 `found`；对非 `exists` 算子，只要 `!found` 一律返回 `false`——包括 `neq`（例如未声明 `max_tokens` 时 `output_tokens neq 4096` 为 `false` 而非 `true`，`message_count neq 3` 在空 body 上同样为 `false`）。这与既有 `header`/`body` 来源的 `!found` 行为完全一致；条件算子中没有 `not_exists`，因此「未声明某字段」不会命中任何非 `exists` 比较，请按「显式声明了阈值的规则在前、未命中走后续规则或 `unmatched`」的顺序设计分流。
   - **敏感 header 后端强制拦截清单**（不区分大小写，`rule` 的 `header` source 与 `affinity.headers` 均适用，保存时直接 400）：`authorization`、`proxy-authorization`、`cookie`、`set-cookie`、`x-api-key`、`api-key`、`x-auth-token`、`x-access-token`、`x-csrf-token`、`x-xsrf-token`、`csrf-token`、`xsrf-token`、`x-session-token`、`session-token`、`access-token`、`refresh-token`、`x-refresh-token`、`id-token`、`x-api-token`、`api-token`、`x-token`、`auth-token`、`x-auth`、`bearer-token`、`x-bearer-token`、`x-access-key`、`access-key`、`secret-key`、`x-secret-key`、`client-secret`、`x-client-secret`、`x-amz-security-token`、`x-amz-session-token`、`x-goog-api-key`、`ocp-apim-subscription-key`、`private-token`、`x-gitlab-token`、`x-github-token`、`x-hub-signature`、`x-hub-signature-256`（即后端 `sensitiveRuleHeader` 完整清单）。
 
 `sticky_failover` 的活动记录保存在 `policy_active_upstreams`，按 `policy_id + protocol` 唯一。只有完整 2xx 成功才写入；普通错误、传输失败、中断流和客户端取消均不换钉。并发时最后完整成功者成为活动上游。活动项被禁用、冷却、协议不符或已尝试时，仍按剩余成员正常切换；恢复后不因旧优先级自动回切。dry-run 可额外返回 `active_upstream_id` 和候选 `active`，但不修改活动记录。
@@ -446,6 +449,33 @@ POST /admin/downstreams/{id}/dry-run
 - `selection_error`：可选键，仅在策略草稿/对比接口无可用候选时出现，值为 `"no_available_upstream"`。
 - `retry_policy`：可选键，当被试算策略的 `config.retry_policy` 非空时返回归一化后的 `retry_policy` 对象（含默认 `max_wait_ms` 与 `backoff` 默认值填充），供前端展示细粒度重试摘要。
 - 会话亲和字段：当被试算策略 `mode` 为 `session_affinity` 或 `rule_based` 时返回（其他模式不返回这些键）：`affinity_key_source`（`explicit`/`default`/`prefix_hash`/`none`）、`affinity_pin_enabled`（pin 有效开启且本次有非空会话键，即本次激活 pin 查询）、`affinity_pin_hit`（查到 pin 且被 pin 上游位于最终候选首位才为 `true`；被 pin 上游冷却/非候选导致顺延或未查到 pin 时为 `false`）、`affinity_key_hash`（`SHA256(SessionKey)` 前 12 位小写 hex，无会话键为 `""`，绝不返回完整会话键或前缀明文）以及可选 `affinity_pinned_upstream_id`（仅 `Lookup` 查到 pin 时返回，指向非候选上游时仍返回该值但 `affinity_pin_hit=false`）。
+- `rule_trace`：仅当被试算策略 `mode == "rule_based"` 时返回（其他模式**不返回该键**，包括 `failover` 等；0 条规则时返回非 null 空数组 `[]`）。策略草稿 `dry-run`、`dry-run-compare` 的 `saved`/`draft` 两侧以及下游 `dry-run` 共用同一生成逻辑，前端在 dry-run 结果与对比两侧自动渲染中文逐条明细。数组顺序与 `config.rule.rules` 一一对应，每项字段：
+
+  | 字段 | 类型 | 含义 |
+  | --- | --- | --- |
+  | `rule_index` | int | 规则在 `rules` 中的 0 基下标 |
+  | `rule_name` | string | 规则名（原样返回） |
+  | `percent` | int | 归一化后的灰度百分比（0/100 表示全量） |
+  | `reached` | bool | 是否轮到评估该规则（前序规则已直接命中截断、或前序滤空且 `continue_on_empty=false` 截断时为 `false`） |
+  | `conditions_met` | bool | 该规则全部 `when` 条件的 `matched` 之 AND（各条件独立求值；即使 `reached=false` 也会独立求值给出真实条件结论） |
+  | `percent_passed` | bool\|null | 灰度抽样是否通过；**未走到灰度判定时（`reached=false` 或 `conditions_met=false`）恒为 `null`**；0/100 全量为 `true`；1–99 抽样给出实际 `true`/`false` |
+  | `percent_bucket` | int\|null | 仅 1–99 且走到灰度判定时返回桶号 `0..99`（与 `Select` 使用完全相同的 `offset`/`ruleIndex`/`ruleName`/`SessionKey` 哈希输入），其余情况为 `null` |
+  | `where_matched_count` | int | 该规则 `where` 元数据过滤后的候选数（对传入的候选快照统计） |
+  | `outcome` | string | 本条规则结局，6 值之一（见下表）；**只有 `matched` 与 `empty_fallback` 会对应 `Result.RuleIndex` / 最终生效规则** |
+  | `conditions` | array | 非 null 数组，与 `when` 一一对应；无条件时 `[]` |
+
+  `outcome` 枚举：
+
+  | `outcome` | 中文含义 | 与最终选路关系 |
+  | --- | --- | --- |
+  | `matched` | 直接命中 | `reached && conditions_met && percent_passed && where_matched_count > 0`，直接生效返回非空候选（`fallback.used=false`），后续规则 `not_reached` |
+  | `empty_fallback` | 滤空后触发后备 | 全链路结束后最终触发 `rule_empty_candidates` 后备的那条规则（最后一条滤空规则），对应 `matched_rule`/`rule_index` 且 `fallback.used=true` |
+  | `empty_skipped` | 命中但滤空，已跳过 | `where` 过滤后候选为 0，但因前序未截断或 `continue_on_empty=true` 被跳过（非最终后备来源）；若后续规则直接命中，保持 `empty_skipped` 而不会误标为 `empty_fallback` |
+  | `condition_not_met` | 条件未满足 | `reached=true` 且 `conditions_met=false`（不进入灰度与 `where` 计数过滤，`percent_passed=null`） |
+  | `percent_not_met` | 灰度抽样未中 | 条件全满足但 1–99 抽样桶号 `>= percent`（`percent_passed=false`），继续后续规则 |
+  | `not_reached` | 未轮到（前序规则已截断） | `reached=false`（`conditions` 中的条件仍独立给出真实求值结果） |
+
+  `conditions[]` 每项字段：`source`/`key`/`op`（保留配置原字符串）、`expected`（`op=="in"` 时为 `values` 列表，否则为 `value`）、`actual`（实际观测值；`hour` 为 0–23 数字、`weekday` 为小写英文如 `"friday"`、`time` 为 `"HH:MM"`；未找到时为 `null`）、`found`（事实是否存在；时段类恒 `true`）、`matched`（与生产 `ruleConditionMatches` 完全一致的权威布尔结果）、`reason`（`exists_present` 存在性检查通过、`matched` 条件比较成立、`comparison_false` 值存在但比较不成立、`value_missing` 值不存在（含 `neq` 在内的非 `exists` 算子均不命中）、`eval_error` 求值异常按不命中处理）。
 - `scores`、`requirements`、`requirements_satisfied` 与 `plan_preview`：`plan_preview` 每项含 `id`、`name`、`plan_status`、`mode`、`effective`、`adjusted`；静态能力候选为空时 HTTP 仍为 200 并返回 `requirements_satisfied=false`（`/admin/downstreams/{id}/dry-run` 的 `trace.terminal` 模拟 `status=400`、`error_code=capability_unsupported`）。
 - `trace`：`schema=1`，包含 `route`、`facts`、`context`、`attempts`、`terminal`，与请求日志轨迹结构一致。示例 `body` 非空但省略 `model` 时自动补目标 Downstream 名（草稿用合成名 `draft-preview` 或指定 `downstream_id` 的名称）。
 - **只读铁律**：三个 dry-run 接口绝不写 PG（不 `ReserveOffset`、不 `PinActiveUpstream`、不抢占半开探针租约、不计 `BeginAttempt` 在途），只读 `CurrentOffset` 与 `ActiveUpstream`；对会话亲和 pin 同样严格只读（只调 `Lookup`，绝不 `EstablishOrTouch`、不刷新 Redis TTL、不写本地缓存、不建立 pin）；绝不向上游 URL 发出任何 HTTP 请求。示例 headers/body 与会话原值不会写入响应 `facts`，不得用认证密钥作为示例会话标识。
@@ -504,7 +534,7 @@ POST /admin/downstreams/{id}/dry-run
 2. 以下行计入 `sample_count` 与 `skipped_count`，**不进入 `samples` 明细**，保证 `sample_count = evaluated_count + skipped_count`：协议不在 `openai_chat`/`openai_responses`/`anthropic` 内、`trace` JSON 解析失败、`trace.attempts` 为空、或首次尝试历史候选与 `chosen` 均为空。
 3. 已评估样本（计入 `evaluated_count` 与 `samples`）：
    - 历史顺序取 `attempts[0].selection.candidates` 按 `rank` 升序（同 rank 按 `upstream_id`）稳定排序并去重去空；历史首选取 `attempts[0].chosen`（为空回退候选首位）。
-   - 回放输入：`facts.Now = 样本 created_at`（因此 `hour`/`weekday`/`time` 规则按历史发生时刻求值）、`protocol` 取样本协议、`stream`/`raw_bytes`/`declared_output_tokens`/`has_images`/`image_count` 与 `effort_name`（仅 `ExtractRequirements` 失败回退时）取 `trace.facts`；`body` 为脱敏后的 `request_body` JSON（无则为 `{}`），并从中重新提取 `Requirements`；`headers` 为空 map、`text` 为空串。
+   - 回放输入：`facts.Now = 样本 created_at`（因此 `hour`/`weekday`/`time` 规则按历史发生时刻求值）、`protocol` 取样本协议、`stream`/`raw_bytes`/`declared_output_tokens`/`has_images`/`image_count` 与 `effort_name`（仅 `ExtractRequirements` 失败回退时）取 `trace.facts`；`body` 为脱敏后的 `request_body` JSON（无则为 `{}`），并从中重新提取 `Requirements`；`headers` 为空 map、`text` 为空串。**新规则来源在回放中的精确度**：`output_tokens` 直接取 `RequestFacts.OutputTokens = trace.facts.declared_output_tokens`（网关选路时已按协议优先级归一记录，回放**精确一致**）；`message_count` 从脱敏 `body` 的顶层 `messages`/`input` 求值，由于脱敏器把这两个键替换为 `"[N items]"`/`"[1 item]"`/`"[0 items]"`（非数组字符串计 1、空串计 0），而 `ruleMessageCount` 内置同一占位符解析规则，**回放与实时请求的 `message_count` 条数及全部比较结果完全一致**（`TestMessageCountLiveVsRedactedParity` 用真实 `RedactRequest` 往返断言验证）。因此只有 `header`/`text`、依赖嵌套在 `messages` 内的 `body` JSON Pointer 等确实丢失原文的条件在回放中为近似，`output_tokens`/`message_count` 不属于近似项。
    - 会话与游标：仅当 `trace.facts.session_key_found && session_key_hash != ""` 时设伪会话键 `"replay-h:" + SessionKeyHash`（`source="session_hash"`，只保留哈希分组一致性，不还原原会话键）；`Offset`、`Seed`、`ActiveUpstreamID` 取 `trace.context`；`tried` 为空集（模拟首次尝试），**不读取当前会话 pin**（`PinnedUpstreamID=""`），也不读取当前 `policy_active_upstreams`（`ActiveUpstreamID` 用历史 trace 值）。
    - 每次回放调用纯只读的 `router.SelectAt`（`Explain=false`），状态、配额窗口（强一致 flush 后快照）、在途快照在整个批次共享同一份只读快照，`now` 用于冷却判断。
    - `first_changed = (history_first_upstream_id != replay_first_upstream_id)`。**无可用候选**（回放候选为空）也计入 `evaluated_count` 与 `no_candidate_count`，此时 `replay_first_upstream_id` 为 `""`，只要历史首选非空即计为 `first_changed=true`，`order_changed=false`，`replay_error` 为 `"no_available_candidates"`（若 `SelectAt` 返回错误则取其错误字符串，同样保留该样本）。

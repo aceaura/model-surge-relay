@@ -67,6 +67,9 @@ func Select(order string, candidates []Candidate, request RequestFacts, options 
 	}
 	if err == nil && options.Explain {
 		explainResult(order, ordered, request, options, offset, seed, &result)
+		if order == OrderRuleBased {
+			result.RuleTrace = ExplainRuleTrace(options.Rule, ordered, request, offset)
+		}
 	}
 	return result, err
 }
