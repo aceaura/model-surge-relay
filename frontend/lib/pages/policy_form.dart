@@ -192,6 +192,13 @@ class _PolicyFormState extends State<PolicyForm> {
   String? _dryRunError;
   Selection? _draftSelection;
   PolicyDryRunCompare? _draftCompare;
+  final _replayPolicyId = TextEditingController();
+  final _replayDownstreamId = TextEditingController();
+  final _replaySinceHours = TextEditingController(text: '24');
+  final _replayLimit = TextEditingController(text: '50');
+  bool _replayBusy = false;
+  String? _replayError;
+  PolicyReplayResult? _replayResult;
 
   late final bool _enabled = _source?.enabled ?? true;
   late String _mode = _source?.mode ?? 'failover';
@@ -352,6 +359,10 @@ class _PolicyFormState extends State<PolicyForm> {
     _memberSearch.dispose();
     _dryRunHeaders.dispose();
     _dryRunBody.dispose();
+    _replayPolicyId.dispose();
+    _replayDownstreamId.dispose();
+    _replaySinceHours.dispose();
+    _replayLimit.dispose();
     super.dispose();
   }
 
@@ -2058,6 +2069,163 @@ class _PolicyFormState extends State<PolicyForm> {
     }
   }
 
+  Future<void> _runDraftReplay() async {
+    if (_replayBusy) return;
+    final pid = _replayPolicyId.text.trim().isNotEmpty
+        ? _replayPolicyId.text.trim()
+        : (widget.editing?.id ?? '');
+    final dsid = _replayDownstreamId.text.trim();
+    if (pid.isEmpty && dsid.isEmpty) {
+      setState(() => _replayError = '请填写历史分组 ID 或历史下游 ID 以筛选回放样本');
+      return;
+    }
+    final since = int.tryParse(_replaySinceHours.text.trim());
+    if (since == null || since < 1 || since > 720) {
+      setState(() => _replayError = '回溯时长须为 1–720 的整数');
+      return;
+    }
+    final limit = int.tryParse(_replayLimit.text.trim());
+    if (limit == null || limit < 1 || limit > 100) {
+      setState(() => _replayError = '样本上限须为 1–100 的整数');
+      return;
+    }
+    final body = <String, dynamic>{
+      'policy': _buildDraft(forDryRun: true).toWriteJson(),
+      if (pid.isNotEmpty) 'policy_id': pid,
+      if (dsid.isNotEmpty) 'downstream_id': dsid,
+      'since_hours': since,
+      'limit': limit,
+    };
+    setState(() {
+      _replayBusy = true;
+      _replayError = null;
+    });
+    try {
+      final result = await widget.client.dryRunPolicyReplay(body);
+      if (!mounted) return;
+      setState(() {
+        _replayResult = result;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _replayError = error is ValidationException
+            ? error.message
+            : describeError(error);
+      });
+    } finally {
+      if (mounted) setState(() => _replayBusy = false);
+    }
+  }
+
+  Widget _replayControls() {
+    final t = context.tokens;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(Icons.history, size: 17, color: t.primaryInk),
+            const SizedBox(width: 6),
+            Text(
+              '离线历史回放（只读）',
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+                color: t.ink,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '用 request_logs 中的脱敏历史请求重放当前草稿：不占游标、不访问真实上游。名称和成员取当前草稿，历史时刻规则按样本时间求值，正文/请求头近似口径见结果说明。',
+          style: TextStyle(fontSize: 12, height: 1.45, color: t.ink),
+        ),
+        const SizedBox(height: 12),
+        FormRow2(
+          LabeledField(
+            label: '历史分组 ID（留空用当前分组）',
+            hint: '新建分组时可手填已有分组 ID 取样',
+            child: TextField(
+              key: const Key('policy-replay-policy-id-field'),
+              controller: _replayPolicyId,
+              enabled: !_replayBusy,
+              decoration: const InputDecoration(
+                hintText: '留空取当前分组 ID',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ),
+          LabeledField(
+            label: '历史下游 ID（可选）',
+            child: TextField(
+              key: const Key('policy-replay-downstream-id-field'),
+              controller: _replayDownstreamId,
+              enabled: !_replayBusy,
+              decoration: const InputDecoration(
+                hintText: '填写后按下游进一步过滤',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        FormRow2(
+          LabeledField(
+            label: '回溯时长（小时）',
+            hint: '1–720，默认 24',
+            child: TextField(
+              key: const Key('policy-replay-since-hours-field'),
+              controller: _replaySinceHours,
+              enabled: !_replayBusy,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+            ),
+          ),
+          LabeledField(
+            label: '样本上限',
+            hint: '1–100，默认 50',
+            child: TextField(
+              key: const Key('policy-replay-limit-field'),
+              controller: _replayLimit,
+              enabled: !_replayBusy,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            key: const Key('policy-replay-run'),
+            onPressed: _replayBusy ? null : _runDraftReplay,
+            icon: const Icon(Icons.history, size: 17),
+            label: const Text('运行离线历史回放'),
+          ),
+        ),
+        if (_replayBusy)
+          const Padding(
+            padding: EdgeInsets.only(top: 12),
+            child: LinearProgressIndicator(),
+          ),
+        if (_replayError != null) ...[
+          const SizedBox(height: 10),
+          Text(
+            _replayError!,
+            key: const Key('policy-replay-error-text'),
+            style: TextStyle(fontSize: 12.5, color: t.danger),
+          ),
+        ],
+        if (_replayResult != null) ...[
+          const SizedBox(height: 14),
+          PolicyReplayResultView(replay: _replayResult!),
+        ],
+      ],
+    );
+  }
+
   Widget _draftDryRunSection() {
     final t = context.tokens;
     return CollapsibleSection(
@@ -2157,6 +2325,8 @@ class _PolicyFormState extends State<PolicyForm> {
             const SizedBox(height: 16),
             PolicyDryRunCompareView(compare: _draftCompare!),
           ],
+          const Divider(height: 30),
+          _replayControls(),
         ],
       ),
     );

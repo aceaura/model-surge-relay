@@ -2367,6 +2367,124 @@ class PolicyDryRunCompare {
       );
 }
 
+class PolicyReplaySample {
+  const PolicyReplaySample({
+    required this.requestId,
+    this.createdAt = '',
+    this.protocol = '',
+    this.downstreamId = '',
+    this.historyPolicyId = '',
+    this.historyFirstUpstreamId = '',
+    this.historyFirstUpstreamName = '',
+    this.historyCandidateIds = const [],
+    this.historyCandidateNames = const [],
+    this.replayFirstUpstreamId = '',
+    this.replayFirstUpstreamName = '',
+    this.replayCandidateIds = const [],
+    this.replayCandidateNames = const [],
+    this.firstChanged = false,
+    this.orderChanged = false,
+    this.replayError,
+  });
+
+  final String requestId;
+  final String createdAt;
+  final String protocol;
+  final String downstreamId;
+  final String historyPolicyId;
+  final String historyFirstUpstreamId;
+  final String historyFirstUpstreamName;
+  final List<String> historyCandidateIds;
+  final List<String> historyCandidateNames;
+  final String replayFirstUpstreamId;
+  final String replayFirstUpstreamName;
+  final List<String> replayCandidateIds;
+  final List<String> replayCandidateNames;
+  final bool firstChanged;
+  final bool orderChanged;
+  final String? replayError;
+
+  factory PolicyReplaySample.fromJson(Map<String, dynamic> json) =>
+      PolicyReplaySample(
+        requestId: json['request_id'] as String? ?? '',
+        createdAt: json['created_at'] as String? ?? '',
+        protocol: json['protocol'] as String? ?? '',
+        downstreamId: json['downstream_id'] as String? ?? '',
+        historyPolicyId: json['history_policy_id'] as String? ?? '',
+        historyFirstUpstreamId: json['history_first_upstream_id'] as String? ?? '',
+        historyFirstUpstreamName:
+            json['history_first_upstream_name'] as String? ?? '',
+        historyCandidateIds: _strings(json['history_candidate_ids']),
+        historyCandidateNames: _strings(json['history_candidate_names']),
+        replayFirstUpstreamId: json['replay_first_upstream_id'] as String? ?? '',
+        replayFirstUpstreamName:
+            json['replay_first_upstream_name'] as String? ?? '',
+        replayCandidateIds: _strings(json['replay_candidate_ids']),
+        replayCandidateNames: _strings(json['replay_candidate_names']),
+        firstChanged: json['first_changed'] == true,
+        orderChanged: json['order_changed'] == true,
+        replayError: json['replay_error'] as String?,
+      );
+}
+
+class PolicyReplayResult {
+  const PolicyReplayResult({
+    this.policyId = '',
+    this.downstreamId = '',
+    this.policyMode = '',
+    this.sinceHours = 24,
+    this.limit = 50,
+    this.sampleCount = 0,
+    this.evaluatedCount = 0,
+    this.skippedCount = 0,
+    this.noCandidateCount = 0,
+    this.firstChangedCount = 0,
+    this.orderChangedCount = 0,
+    this.firstChangeRate = 0,
+    this.orderChangeRate = 0,
+    this.samples = const [],
+    this.limitations = const [],
+  });
+
+  final String policyId;
+  final String downstreamId;
+  final String policyMode;
+  final int sinceHours;
+  final int limit;
+  final int sampleCount;
+  final int evaluatedCount;
+  final int skippedCount;
+  final int noCandidateCount;
+  final int firstChangedCount;
+  final int orderChangedCount;
+  final double firstChangeRate;
+  final double orderChangeRate;
+  final List<PolicyReplaySample> samples;
+  final List<String> limitations;
+
+  factory PolicyReplayResult.fromJson(Map<String, dynamic> json) =>
+      PolicyReplayResult(
+        policyId: json['policy_id'] as String? ?? '',
+        downstreamId: json['downstream_id'] as String? ?? '',
+        policyMode: json['policy_mode'] as String? ?? '',
+        sinceHours: (json['since_hours'] as num?)?.toInt() ?? 24,
+        limit: (json['limit'] as num?)?.toInt() ?? 50,
+        sampleCount: (json['sample_count'] as num?)?.toInt() ?? 0,
+        evaluatedCount: (json['evaluated_count'] as num?)?.toInt() ?? 0,
+        skippedCount: (json['skipped_count'] as num?)?.toInt() ?? 0,
+        noCandidateCount: (json['no_candidate_count'] as num?)?.toInt() ?? 0,
+        firstChangedCount: (json['first_changed_count'] as num?)?.toInt() ?? 0,
+        orderChangedCount: (json['order_changed_count'] as num?)?.toInt() ?? 0,
+        firstChangeRate: (json['first_change_rate'] as num?)?.toDouble() ?? 0,
+        orderChangeRate: (json['order_change_rate'] as num?)?.toDouble() ?? 0,
+        samples: [
+          for (final item in (json['samples'] as List? ?? const []))
+            PolicyReplaySample.fromJson(_object(item)),
+        ],
+        limitations: _strings(json['limitations']),
+      );
+}
+
 const Object _filterUnset = Object();
 
 /// 请求日志与用量接口共用的筛选条件；空值不进入查询字符串。

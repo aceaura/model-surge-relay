@@ -319,7 +319,7 @@ POST/PUT 写 DTO 均为完整 `{name,note,enabled,policy_id,rpm,max_concurrency}
 
 ## Dry-run
 
-三个只读试算接口，均需 `Authorization: Bearer <admin-key>`，请求体均拒绝未知字段（`DisallowUnknownFields`）：
+以下只读试算接口（外加本节末的离线历史回放 `POST /admin/policies/dry-run-replay`），均需 `Authorization: Bearer <admin-key>`，请求体均拒绝未知字段（`DisallowUnknownFields`）：
 
 | 方法与路径 | 用途 | 无可用候选时响应 |
 | --- | --- | --- |
@@ -466,6 +466,103 @@ POST /admin/downstreams/{id}/dry-run
 ```
 
 其中 `order_changed` 比较两侧完整候选顺序，`first_candidate_changed` 比较首选上游是否变化，`added`/`removed`（及对应 `_names`）比较候选集增减，全部为数组（空为 `[]`）。
+
+### 离线历史回放 `POST /admin/policies/dry-run-replay`
+
+用草稿配置对历史 `request_logs` 中的真实选路结果做离线「如果当时用这个草稿会怎样」回放。相比向厂商真实发送镜像流量的 Shadow / Dark-launch，它**零上游配额与费用消耗**，适合在启用新策略或调整参数前验证首选与顺序变化。
+
+请求体（全部字段可选地组合，但 `policy_id` 与 `downstream_id` 至少填一个；拒绝未知字段）：
+
+```json
+{
+  "policy": {
+    "name": "草稿",
+    "note": "",
+    "enabled": true,
+    "mode": "adaptive",
+    "config": {"max_attempts": 3},
+    "upstreams": [{"upstream_id": "u1", "enabled": true, "weight": 1}]
+  },
+  "policy_id": "policy-uuid",
+  "downstream_id": "downstream-uuid",
+  "since_hours": 24,
+  "limit": 50
+}
+```
+
+| 字段 | 类型 | 规则与默认 |
+| --- | --- | --- |
+| `policy` | `PolicyInput` 对象 | 可选。传入时作为回放草稿（先 `Normalized()`，再过 `ValidatePolicyInput` 全量校验；成员 `upstream_id` 不存在返回 400 `field="policy.upstreams"`）。省略或 `null` 时改取 `policy_id` 对应的已保存策略配置作为草稿（此时 `policy_id` 必填，且 `policy_id` 不存在返回 **404**） |
+| `policy_id` | string | 可选。非空时同时用于：① 过滤历史样本 `request_logs.policy_id = policy_id`；② 草稿省略时加载基准策略；③ 选路上下文标识。与 `downstream_id` 同时为空返回 400 `field="policy_id"` |
+| `downstream_id` | string | 可选。非空时过滤历史样本 `request_logs.downstream_id = downstream_id`，并作为选路上下文 Downstream（若该 ID 存在则借用其配置并强制 `enabled=true`，不存在或为空则使用合成 `draft-preview` Downstream，不因此报错） |
+| `since_hours` | int | 回溯小时数。省略或 `0` 归一为 **24**；合法范围 **1–720**，否则 400 `field="since_hours"` |
+| `limit` | int | 拉取的最大历史行数（含后续会被跳过的行）。省略或 `0` 归一为 **50**；合法范围 **1–100**，否则 400 `field="limit"` |
+
+样本筛选与回放口径：
+
+1. SQL 按 `WHERE ($1='' OR policy_id=$1) AND ($2='' OR downstream_id=$2) AND created_at >= now - since_hours` 过滤，`ORDER BY created_at DESC, id DESC LIMIT limit` 取最近样本（`policy_id` 与 `downstream_id` 是 **AND** 关系）。
+2. 以下行计入 `sample_count` 与 `skipped_count`，**不进入 `samples` 明细**，保证 `sample_count = evaluated_count + skipped_count`：协议不在 `openai_chat`/`openai_responses`/`anthropic` 内、`trace` JSON 解析失败、`trace.attempts` 为空、或首次尝试历史候选与 `chosen` 均为空。
+3. 已评估样本（计入 `evaluated_count` 与 `samples`）：
+   - 历史顺序取 `attempts[0].selection.candidates` 按 `rank` 升序（同 rank 按 `upstream_id`）稳定排序并去重去空；历史首选取 `attempts[0].chosen`（为空回退候选首位）。
+   - 回放输入：`facts.Now = 样本 created_at`（因此 `hour`/`weekday`/`time` 规则按历史发生时刻求值）、`protocol` 取样本协议、`stream`/`raw_bytes`/`declared_output_tokens`/`has_images`/`image_count` 与 `effort_name`（仅 `ExtractRequirements` 失败回退时）取 `trace.facts`；`body` 为脱敏后的 `request_body` JSON（无则为 `{}`），并从中重新提取 `Requirements`；`headers` 为空 map、`text` 为空串。
+   - 会话与游标：仅当 `trace.facts.session_key_found && session_key_hash != ""` 时设伪会话键 `"replay-h:" + SessionKeyHash`（`source="session_hash"`，只保留哈希分组一致性，不还原原会话键）；`Offset`、`Seed`、`ActiveUpstreamID` 取 `trace.context`；`tried` 为空集（模拟首次尝试），**不读取当前会话 pin**（`PinnedUpstreamID=""`），也不读取当前 `policy_active_upstreams`（`ActiveUpstreamID` 用历史 trace 值）。
+   - 每次回放调用纯只读的 `router.SelectAt`（`Explain=false`），状态、配额窗口（强一致 flush 后快照）、在途快照在整个批次共享同一份只读快照，`now` 用于冷却判断。
+   - `first_changed = (history_first_upstream_id != replay_first_upstream_id)`。**无可用候选**（回放候选为空）也计入 `evaluated_count` 与 `no_candidate_count`，此时 `replay_first_upstream_id` 为 `""`，只要历史首选非空即计为 `first_changed=true`，`order_changed=false`，`replay_error` 为 `"no_available_candidates"`（若 `SelectAt` 返回错误则取其错误字符串，同样保留该样本）。
+   - `order_changed` 采用**共同候选相对顺序**口径：取同时出现在历史候选与回放候选中的去重候选（保持历史相对先后），若其中任意相邻共同候选在回放候选中的位置发生逆序则 `true`；共同候选少于 2 个恒为 `false`（因此子集裁剪/插入新候选本身不算顺序变化，除非打乱了既有共同候选的先后）。
+   - `first_change_rate = first_changed_count / evaluated_count`、`order_change_rate = order_changed_count / evaluated_count`（`evaluated_count == 0` 时均为 `0`）。
+
+响应 200：
+
+```json
+{
+  "policy_id": "policy-uuid",
+  "downstream_id": "",
+  "policy_mode": "adaptive",
+  "since_hours": 24,
+  "limit": 50,
+  "window_start": "2026-12-24T08:00:00Z",
+  "generated_at": "2026-12-25T08:00:00Z",
+  "sample_count": 10,
+  "evaluated_count": 8,
+  "skipped_count": 2,
+  "no_candidate_count": 1,
+  "first_changed_count": 3,
+  "order_changed_count": 2,
+  "first_change_rate": 0.375,
+  "order_change_rate": 0.25,
+  "samples": [
+    {
+      "request_id": "req-uuid",
+      "created_at": "2026-12-25T07:10:00Z",
+      "protocol": "openai_chat",
+      "downstream_id": "downstream-uuid",
+      "history_policy_id": "policy-uuid",
+      "history_first_upstream_id": "u2",
+      "history_first_upstream_name": "上游B",
+      "history_candidate_ids": ["u2", "u1"],
+      "history_candidate_names": ["上游B", "上游A"],
+      "replay_first_upstream_id": "u1",
+      "replay_first_upstream_name": "上游A",
+      "replay_candidate_ids": ["u1", "u2"],
+      "replay_candidate_names": ["上游A", "上游B"],
+      "first_changed": true,
+      "order_changed": true
+    }
+  ],
+  "limitations": [
+    "候选排序使用回放时的上游健康、冷却、在途、配额窗口与性能观测快照，非历史请求发生时的状态快照",
+    "hour/weekday/time 规则按历史样本 created_at 求值，protocol/stream 与未脱敏顶层 body 字段按历史记录重放",
+    "request_body 仅保留脱敏预览（messages/input/system/contents 为占位串、图片与密钥已抹除），且未保存请求头与原始正文，text/header 条件及部分 body 条件为近似回放",
+    "会话亲和使用 trace 会话哈希派生的伪会话键分组（不还原原始会话键），不读取当前会话 pin；Percent 百分比抽样桶位可能与历史不同",
+    "粘性固定上游取历史 trace.context.active_upstream_id，不读取当前存储的 active_upstream；上游启停、协议与模型能力配置按回放时当前配置生效",
+    "比较口径：首选变化指历史首次尝试上游与回放首选不同；顺序变化指历史与回放共同候选（≥2 个）的相对顺序变化；回放无可用候选计入首选变化并单列 no_candidate_count"
+  ]
+}
+```
+
+- `samples` 为空时返回 `[]`（非 `null`），每项除上例外可选带 `"replay_error": "<code>"`（`omitempty`）。历史首选名称若不在历史候选列表内且为空，会尝试用回放候选中的同 ID 名称补齐（仍可能为 `""`）。
+- `limitations` 固定包含上述 6 条中文口径说明；若草稿 `config.rule.rules[].when[]` 中存在 `source`（忽略大小写与首尾空白）为 `header` 或 `text` 的条件，末尾会按「先 header 后 text」各追加一条专项提示（说明历史未持久化请求头/原始正文，回放时为空导致相关规则命中必然近似）。客户端/调用方**必须展示 `limitations`**，不得只展示变化率。
+- **只读保证**：本接口只读 PG `request_logs` 与既有快照读取接口，绝不调用 `ReserveOffset` 推游标、不写会话 pin、不改 `policy_active_upstreams`、不占探针租约、不写 `request_logs`、不向任何上游 URL 发出 HTTP 请求（已被自动化测试在多次回放前后核对游标 offset/行数、日志行数与上游 HTTP 调用计数不变所验证）。
 
 ## 策略版本历史、回滚与导入导出
 

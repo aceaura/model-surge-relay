@@ -793,3 +793,182 @@ class PolicyDryRunCompareView extends StatelessWidget {
     );
   }
 }
+
+/// 离线历史回放结果视图：只读展示脱敏历史样本在草稿策略下的候选重放对照与近似限制。
+class PolicyReplayResultView extends StatelessWidget {
+  const PolicyReplayResultView({super.key, required this.replay});
+
+  final PolicyReplayResult replay;
+
+  String _percent(double rate) => '${(rate * 100).toStringAsFixed(1)}%';
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            StatusPill(
+              label: '评估 ${replay.evaluatedCount} / ${replay.sampleCount} 条',
+              color: t.primaryInk,
+              background: t.primarySoft,
+            ),
+            StatusPill(
+              key: const Key('policy-replay-first-rate-pill'),
+              label:
+                  '首选变化 ${_percent(replay.firstChangeRate)}（${replay.firstChangedCount}）',
+              color: replay.firstChangedCount > 0 ? t.warnInk : t.primaryInk,
+              background: replay.firstChangedCount > 0
+                  ? t.warnSoft
+                  : t.primarySoft,
+            ),
+            StatusPill(
+              key: const Key('policy-replay-order-rate-pill'),
+              label:
+                  '顺序变化 ${_percent(replay.orderChangeRate)}（${replay.orderChangedCount}）',
+              color: replay.orderChangedCount > 0 ? t.warnInk : t.primaryInk,
+              background: replay.orderChangedCount > 0
+                  ? t.warnSoft
+                  : t.primarySoft,
+            ),
+            if (replay.skippedCount > 0)
+              StatusPill(
+                label: '跳过 ${replay.skippedCount} 条',
+                color: t.ink,
+                background: t.border.withValues(alpha: .35),
+              ),
+            if (replay.noCandidateCount > 0)
+              StatusPill(
+                key: const Key('policy-replay-no-candidate-pill'),
+                label: '回放无候选 ${replay.noCandidateCount} 条',
+                color: t.dangerInk,
+                background: t.dangerSoft,
+              ),
+          ],
+        ),
+        if (replay.limitations.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Container(
+            key: const Key('policy-replay-limitations'),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: t.bg,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: t.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '近似口径与限制说明',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: t.ink,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                for (final item in replay.limitations)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Text(
+                      '• $item',
+                      style: TextStyle(fontSize: 12, height: 1.45, color: t.ink),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 10),
+        if (replay.samples.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              '时间窗口内没有可回放的历史样本（跳过的无选路记录不计入明细）',
+              style: TextStyle(fontSize: 12.5, color: t.ink),
+            ),
+          )
+        else
+          for (final sample in replay.samples)
+            Container(
+              key: Key('policy-replay-sample-${sample.requestId}'),
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: t.bg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: t.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        sample.requestId,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: t.ink,
+                        ),
+                      ),
+                      StatusPill(
+                        label: sample.firstChanged ? '首选变化' : '首选一致',
+                        color: sample.firstChanged ? t.warnInk : t.primaryInk,
+                        background: sample.firstChanged
+                            ? t.warnSoft
+                            : t.primarySoft,
+                      ),
+                      StatusPill(
+                        label: sample.orderChanged ? '顺序变化' : '顺序一致',
+                        color: sample.orderChanged ? t.warnInk : t.primaryInk,
+                        background: sample.orderChanged
+                            ? t.warnSoft
+                            : t.primarySoft,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '历史首选：${sample.historyFirstUpstreamName.isNotEmpty ? sample.historyFirstUpstreamName : (sample.historyFirstUpstreamId.isNotEmpty ? sample.historyFirstUpstreamId : '—')}   →   回放首选：${sample.replayFirstUpstreamName.isNotEmpty ? sample.replayFirstUpstreamName : (sample.replayFirstUpstreamId.isNotEmpty ? sample.replayFirstUpstreamId : '无')}',
+                    style: TextStyle(fontSize: 12.5, color: t.ink),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '历史顺序：${_chain(sample.historyCandidateNames, sample.historyCandidateIds)}\n回放顺序：${_chain(sample.replayCandidateNames, sample.replayCandidateIds)}',
+                    style: TextStyle(fontSize: 12, height: 1.45, color: t.ink),
+                  ),
+                  if (sample.replayError != null &&
+                      sample.replayError!.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      sample.replayError == 'no_available_candidates'
+                          ? '回放无可用候选：当前草稿下候选全部被过滤或排除'
+                          : '回放错误：${sample.replayError}',
+                      style: TextStyle(fontSize: 12, color: t.dangerInk),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+      ],
+    );
+  }
+
+  String _chain(List<String> names, List<String> ids) {
+    final source = names.isNotEmpty ? names : ids;
+    if (source.isEmpty) return '（空）';
+    return source.join(' → ');
+  }
+}

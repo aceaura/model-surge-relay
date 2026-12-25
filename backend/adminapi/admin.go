@@ -68,6 +68,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/policies/import", s.importPolicies)
 	mux.HandleFunc("POST /admin/policies/dry-run", s.dryRunPolicy)
 	mux.HandleFunc("POST /admin/policies/dry-run-compare", s.dryRunPolicyCompare)
+	mux.HandleFunc("POST /admin/policies/dry-run-replay", s.dryRunPolicyReplay)
 	mux.HandleFunc("GET /admin/policies/{id}/revisions", s.listPolicyRevisions)
 	mux.HandleFunc("GET /admin/policies/{id}/revisions/{revision}", s.getPolicyRevision)
 	mux.HandleFunc("POST /admin/policies/{id}/revisions/{revision}/rollback", s.rollbackPolicy)

@@ -267,6 +267,17 @@ class ApiClient {
     return PolicyDryRunCompare.fromJson(response);
   }
 
+  Future<PolicyReplayResult> dryRunPolicyReplay(
+    Map<String, dynamic> body,
+  ) async {
+    final response = await _send(
+      'POST',
+      '/admin/policies/dry-run-replay',
+      body: body,
+    );
+    return PolicyReplayResult.fromJson(response);
+  }
+
   Future<Map<String, dynamic>> exportPolicies() =>
       _send('GET', '/admin/policies/export');
 
