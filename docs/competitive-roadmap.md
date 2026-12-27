@@ -72,7 +72,7 @@ Relay 当前最有价值的差异化不是「支持多少种协议互转」，�
 - **Downstream 限速与配额**：PG 分钟/UTC 日窗口观测配额；Downstream `rpm` 经 Redis Lua 跨实例固定分钟桶共享（失败降级本地计数），`max_concurrency` 为单实例并发门控；限速 429 输出 `X-RateLimit-Limit`/`X-RateLimit-Remaining`/`Retry-After` 并落日志 `status=429, error=rate_limit_exceeded`、trace 终态 `rejected`。
 - **PG 故障降级与多实例 pin**：PG 不可用时读本地配置快照、写本地 `localOp`（捕获 `at` 时间戳保证重放确定性），恢复后重放并与 PG 状态机共用 `applyOpToState`；`sticky_failover` 共享 pin 落 PG，多实例可见且默认不自动回切。
 - **成本估算与横比观测**：`EstimateRequestCost` 在 `cache_read_micros_per_million == 0` 时回退普通输入价；提供 `GET /admin/usage/policy-comparison` 横比（成功率、重试率、切换次数、TTFT P50/P95、估算成本）与 `/metrics` Prometheus 指标（仅挂管理监听面）。
-- **配置生命周期工具**：Policy dry-run、改前/改后对比（共用同一 `offset` 与 `activeID`，只读 `CurrentOffset`、绝不预留游标/写 PG/请求上游）、版本历史与回滚（`policy_revisions` 快照）、导入导出（不含 API Key、整批事务回滚）、409 引用保护（`details.downstreams` 列出引用下游 id/name）。
+- **配置生命周期工具**：Policy dry-run、改前/改后对比（共用同一 `offset` 与 `activeID`，只读 `CurrentOffset`、绝不预留游标/写 PG/请求上游）、版本历史与回滚（`policy_revisions` 快照）、409 引用保护（`details.downstreams` 列出引用下游 id/name）。
 
 ---
 
@@ -218,7 +218,7 @@ Relay 当前最有价值的差异化不是「支持多少种协议互转」，�
 > **状态：已实现**（2026-12-25）：策略表单顶部新增「场景模板」下拉 +「应用模板」+ 预览/回退摘要与 401/403 透明说明；只填本地草稿不自动保存、不改已选成员与顺序，脏表单/已有成员弹确认框；模板展开后可继续编辑、dry-run 对比与手动保存。Flutter analyze、全量 widget 测试与变异验证已通过。
 
 - **竞品依据**：Portkey `config-object` 用声明式 JSON 组合 `retry`/`fallback`/`loadbalance`/`cache`/`canary` 策略，用户按「目标场景」拼装；Kong AI Gateway 2.0 `AI Model` 实体提供按场景命名的 balancer 配置模板。它们的共同优点是**给用户一个能跑起来的正确起点**，而不是让用户面对 20 个空字段发呆。
-- **为什么做成纯前端模板而非新运行时 mode**：Relay 已有 12 个 mode，再引入 `profile: "ha"` 之类的运行时概念会造成「mode 与 profile 谁覆盖谁」的双重真相。模板只在**策略表单层**把一组经过推敲的 `mode + config + 成员顺序建议` 展开填进现有表单，用户保存后落库的就是标准 `PolicyInput`，dry-run、版本回滚、导入导出天然全部兼容。
+- **为什么做成纯前端模板而非新运行时 mode**：Relay 已有 12 个 mode，再引入 `profile: "ha"` 之类的运行时概念会造成「mode 与 profile 谁覆盖谁」的双重真相。模板只在**策略表单层**把一组经过推敲的 `mode + config + 成员顺序建议` 展开填进现有表单，用户保存后落库的就是标准 `PolicyInput`，dry-run、版本回滚天然全部兼容。
 - **设计要点**：
   - 位置：策略新建/编辑表单顶部「场景模板」下拉 +「应用模板」按钮 + 一行说明文字。**只填充本地表单 state，不自动保存**，用户可继续改每个参数后点保存。
   - 若表单已有非空成员或自定义配置，点击应用时弹确认框「将覆盖当前表单中的模式与调度参数（不改动已选上游成员，除非模板含顺序建议）」，避免误清空用户已填内容。
@@ -230,7 +230,7 @@ Relay 当前最有价值的差异化不是「支持多少种协议互转」，�
     5. **成本优先（`cost_first`）**：`mode: cost_first`，提示需在各 Upstream `routing.pricing` 填写声明价（含缓存读取价，0 回退输入价）；说明「按声明单价估算成本从低到高排序，成本为本网关估算而非厂商账单」。
     6. **会话缓存亲和（`session_cache_affinity`）**：`mode: session_affinity`，`affinity` 子配置预填示例会话头（如 `x-session-id`，**显式避开 40 项敏感头**）+ `fallback_order` 指向 `round_robin`；说明「同一 session 尽量固定上游以利用上下文缓存，会话头缺失或目标不可用时回退轮询，绝不因亲和放弃故障切换」。
   - **`retry_on` 透明展示**：每个模板在说明文字里明确写出默认 `retry_on` 是否包含 401/403（上述默认均不含，避免坏凭证掩盖），用户勾选了什么就是什么，保存后所见即所得。
-- **边界契合**：不新增运行时 mode、不落库 profile 名、不自动提交，完全复用 dry-run 改前/改后对比、版本历史回滚和导出导入。
+- **边界契合**：不新增运行时 mode、不落库 profile 名、不自动提交，完全复用 dry-run 改前/改后对比和版本历史回滚。
 - **收益 / 成本**：收益是策略配置上手时间从「读懂 12 个 mode 文档」降到「选一个场景再微调」；成本仅前端一个模板常量文件 + 表单按钮/确认弹窗 + widget 测试。预计 1 天。
 
 来源：<https://docs.portkey.ai/docs/api-reference/inference-api/config-object.md>、<https://developer.konghq.com/ai-gateway/entities/ai-model/>、<https://developer.konghq.com/ai-gateway/load-balancing/>

@@ -704,21 +704,7 @@ func TestHardeningDryRunValidationAndCompareErrors(t *testing.T) {
 	}
 }
 
-func hardPolicyNameSet(t *testing.T, f *fixture) map[string]bool {
-	t.Helper()
-	rec := f.request(t, http.MethodGet, "/admin/policies", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("list policies = %d %s", rec.Code, rec.Body.String())
-	}
-	body := hardJSONMap(t, rec.Body.Bytes())
-	set := map[string]bool{}
-	for _, item := range body["policies"].([]any) {
-		set[item.(map[string]any)["name"].(string)] = true
-	}
-	return set
-}
-
-func TestHardeningRevisionExportImportHTTPWorkflow(t *testing.T) {
+func TestHardeningRevisionHTTPWorkflow(t *testing.T) {
 	f := newFixture(t)
 	suffix := hardMustID(t)
 	secret := "sk-live-hardening-secret-" + suffix
@@ -848,167 +834,12 @@ func TestHardeningRevisionExportImportHTTPWorkflow(t *testing.T) {
 		t.Fatalf("revisions after rollback = %+v", listAfterRb.Revisions)
 	}
 
-	// Export omits api keys and uses upstream_name.
-	expRec := f.request(t, http.MethodGet, "/admin/policies/export", nil)
-	if expRec.Code != http.StatusOK {
-		t.Fatalf("export = %d %s", expRec.Code, expRec.Body.String())
-	}
-	if !strings.Contains(expRec.Body.String(), `"upstream_name"`) || strings.Contains(expRec.Body.String(), secret) || strings.Contains(expRec.Body.String(), `"api_key"`) {
-		t.Fatalf("export body secret leak or missing upstream_name: %s", expRec.Body.String())
-	}
-	exported := decodeBody[domain.PolicyExport](t, expRec)
-	if exported.Version != 1 {
-		t.Fatalf("export version = %d, want 1", exported.Version)
-	}
-
-	// Import: 2 items (upsert p + insert new policy), items share createPolicy shape.
-	impNewName := "imp-new-" + suffix
-	importBody := domain.PolicyExport{
-		Version: 1,
-		Policies: []domain.PolicyExportItem{
-			{
-				Name: p.Name, Note: "导入更新备注", Enabled: true, Mode: domain.OrderFailover,
-				Config: &domain.StrategyConfig{MaxAttempts: 2, RetryOn: domain.DefaultRetryConditions()},
-				Upstreams: []domain.PolicyMemberExport{
-					{UpstreamName: u1.Name, UpstreamID: "stale-foreign-upstream-id", Enabled: true, Weight: 9},
-					{UpstreamName: u2.Name, Enabled: true, Weight: 8},
-				},
-			},
-			{
-				Name: impNewName, Note: "brand new", Enabled: true, Mode: domain.OrderFailover,
-				Config: &domain.StrategyConfig{MaxAttempts: 2, RetryOn: domain.DefaultRetryConditions()},
-				Upstreams: []domain.PolicyMemberExport{
-					{UpstreamName: u2.Name, UpstreamID: "another-stale-id", Enabled: true, Weight: 5},
-				},
-			},
-		},
-	}
-	impRec := f.request(t, http.MethodPost, "/admin/policies/import", importBody)
-	if impRec.Code != http.StatusOK {
-		t.Fatalf("import = %d %s", impRec.Code, impRec.Body.String())
-	}
-	if strings.Contains(impRec.Body.String(), secret) || strings.Contains(impRec.Body.String(), `"api_key"`) {
-		t.Fatalf("import response leaked api key")
-	}
-	impMap := hardJSONMap(t, impRec.Body.Bytes())
-	if !reflect.DeepEqual(hardSortedKeys(impMap), []string{"imported", "policies"}) {
-		t.Fatalf("import top-level keys = %v", hardSortedKeys(impMap))
-	}
-	if impMap["imported"] != float64(2) {
-		t.Fatalf("import imported = %v, want 2", impMap["imported"])
-	}
-	impPolicies, ok := impMap["policies"].([]any)
-	if !ok || impPolicies == nil || len(impPolicies) != 2 {
-		t.Fatalf("import policies = %v", impMap["policies"])
-	}
-	seenExisting, seenNew := false, false
-	for _, item := range impPolicies {
-		m := item.(map[string]any)
-		if !reflect.DeepEqual(hardSortedKeys(m), createKeys) {
-			t.Fatalf("import item top-level keys = %v, want %v", hardSortedKeys(m), createKeys)
-		}
-		firstUp := m["upstreams"].([]any)[0].(map[string]any)
-		if _, hasUpID := firstUp["upstream_id"]; !hasUpID {
-			t.Fatalf("import item member missing upstream_id: %v", firstUp)
-		}
-		upObj := firstUp["upstream"].(map[string]any)
-		if upObj["api_key_configured"] != true {
-			t.Fatalf("import item nested upstream must have api_key_configured=true: %v", upObj)
-		}
-		switch m["name"] {
-		case p.Name:
-			seenExisting = true
-			if m["id"] != p.ID || m["note"] != "导入更新备注" || firstUp["upstream_id"] != u1.ID || firstUp["weight"] != float64(9) {
-				t.Fatalf("upsert item did not update existing policy: %v", m)
-			}
-		case impNewName:
-			seenNew = true
-			if firstUp["upstream_id"] != u2.ID {
-				t.Fatalf("name-based resolution did not bind u2: %v", firstUp)
-			}
-		}
-	}
-	if !seenExisting || !seenNew {
-		t.Fatalf("import items missing expected policies: existing=%v new=%v", seenExisting, seenNew)
-	}
-
-	// Import validation and atomic rollback.
-	versionErr := f.request(t, http.MethodPost, "/admin/policies/import", domain.PolicyExport{Version: 2, Policies: importBody.Policies})
-	if versionErr.Code != http.StatusBadRequest {
-		t.Fatalf("version 2 import = %d", versionErr.Code)
-	}
-	if _, field, _ := hardErrorInfo(t, versionErr); field != "version" {
-		t.Fatalf("version 2 field = %q, want version", field)
-	}
-	emptyPoliciesErr := f.request(t, http.MethodPost, "/admin/policies/import", domain.PolicyExport{Version: 1, Policies: []domain.PolicyExportItem{}})
-	if emptyPoliciesErr.Code != http.StatusBadRequest {
-		t.Fatalf("empty policies import = %d", emptyPoliciesErr.Code)
-	}
-	if _, field, _ := hardErrorInfo(t, emptyPoliciesErr); field != "policies" {
-		t.Fatalf("empty policies field = %q, want policies", field)
-	}
-
-	beforeNames := hardPolicyNameSet(t, f)
-	partialNameA := "imp-partial-a-" + suffix
-	unresolvedRec := f.request(t, http.MethodPost, "/admin/policies/import", domain.PolicyExport{
-		Version: 1,
-		Policies: []domain.PolicyExportItem{
-			{
-				Name: partialNameA, Enabled: true, Mode: domain.OrderFailover,
-				Upstreams: []domain.PolicyMemberExport{{UpstreamName: u1.Name, Enabled: true, Weight: 1}},
-			},
-			{
-				Name: "imp-partial-bad-" + suffix, Enabled: true, Mode: domain.OrderFailover,
-				Upstreams: []domain.PolicyMemberExport{{UpstreamName: "no-such-upstream-999", Enabled: true, Weight: 1}},
-			},
-		},
-	})
-	if unresolvedRec.Code != http.StatusBadRequest {
-		t.Fatalf("unresolved import = %d %s", unresolvedRec.Code, unresolvedRec.Body.String())
-	}
-	if _, field, msg := hardErrorInfo(t, unresolvedRec); field != "policies" || !strings.Contains(msg, "no-such-upstream-999") {
-		t.Fatalf("unresolved import error = field %q msg %q", field, msg)
-	}
-	afterNames := hardPolicyNameSet(t, f)
-	if len(afterNames) != len(beforeNames) || afterNames[partialNameA] {
-		t.Fatalf("unresolved import wrote partial policies: %v", afterNames)
-	}
-
-	// Mid-transaction failure (invalid mode on 2nd item) also rolls back the 1st item.
-	partialNameC := "imp-partial-c-" + suffix
-	midTxBody := map[string]any{
-		"version": 1,
-		"policies": []any{
-			map[string]any{
-				"name": partialNameC, "note": "", "enabled": true, "mode": "failover",
-				"upstreams": []any{map[string]any{"upstream_name": u1.Name, "enabled": true, "weight": 1}},
-			},
-			map[string]any{
-				"name": "imp-partial-badmode-" + suffix, "note": "", "enabled": true, "mode": "not-a-valid-mode",
-				"upstreams": []any{map[string]any{"upstream_name": u1.Name, "enabled": true, "weight": 1}},
-			},
-		},
-	}
-	midTxRec := f.request(t, http.MethodPost, "/admin/policies/import", midTxBody)
-	if midTxRec.Code != http.StatusBadRequest {
-		t.Fatalf("mid-tx import = %d %s", midTxRec.Code, midTxRec.Body.String())
-	}
-	if _, field, _ := hardErrorInfo(t, midTxRec); field != "mode" {
-		t.Fatalf("mid-tx import field = %q, want mode", field)
-	}
-	afterMidNames := hardPolicyNameSet(t, f)
-	if len(afterMidNames) != len(beforeNames) || afterMidNames[partialNameC] {
-		t.Fatalf("mid-tx failure wrote partial policies")
-	}
-
-	// All 7 new routes require Bearer authentication.
+	// All policy tool routes require Bearer authentication.
 	authRoutes := []struct {
 		method string
 		path   string
 		body   string
 	}{
-		{http.MethodGet, "/admin/policies/export", ""},
-		{http.MethodPost, "/admin/policies/import", `{}`},
 		{http.MethodPost, "/admin/policies/dry-run", `{}`},
 		{http.MethodPost, "/admin/policies/dry-run-compare", `{}`},
 		{http.MethodGet, "/admin/policies/" + p.ID + "/revisions", ""},

@@ -256,19 +256,6 @@ func TestRollbackAndImportMixedRejectedAtomically(t *testing.T) {
 		t.Fatalf("failed rollback wrote a revision (%d -> %d)", revBefore, after)
 	}
 
-	// Import: item 1 valid (would create new policy), item 2 mixed -> entire import rolls back.
-	export := domain.PolicyExport{Version: 1, Policies: []domain.PolicyExportItem{
-		{Name: "import-good-first", Enabled: true, Mode: domain.OrderFailover, Upstreams: []domain.PolicyMemberExport{
-			{UpstreamID: c1.ID, UpstreamName: c1.Name, Enabled: true, Weight: 1}}},
-		{Name: "import-bad-mixed", Enabled: true, Mode: domain.OrderFailover, Upstreams: []domain.PolicyMemberExport{
-			{UpstreamID: c1.ID, UpstreamName: c1.Name, Enabled: true, Weight: 1},
-			{UpstreamID: a1.ID, UpstreamName: a1.Name, Enabled: true, Weight: 1}}},
-	}}
-	_, _, err = st.ImportPolicies(ctx, export)
-	requireGuardField(t, err, "upstreams")
-	if n := countStoreRows(t, st, `SELECT count(*) FROM policies WHERE name = 'import-good-first'`); n != 0 {
-		t.Fatalf("import was not atomic: good item persisted (%d rows)", n)
-	}
 }
 
 func TestConcurrentProtocolChangeAndMembershipNeverCommitMixedPolicy(t *testing.T) {

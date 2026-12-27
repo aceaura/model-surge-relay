@@ -594,44 +594,9 @@ POST /admin/downstreams/{id}/dry-run
 - `limitations` 固定包含上述 6 条中文口径说明；若草稿 `config.rule.rules[].when[]` 中存在 `source`（忽略大小写与首尾空白）为 `header` 或 `text` 的条件，末尾会按「先 header 后 text」各追加一条专项提示（说明历史未持久化请求头/原始正文，回放时为空导致相关规则命中必然近似）。客户端/调用方**必须展示 `limitations`**，不得只展示变化率。
 - **只读保证**：本接口只读 PG `request_logs` 与既有快照读取接口，绝不调用 `ReserveOffset` 推游标、不写会话 pin、不改 `policy_active_upstreams`、不占探针租约、不写 `request_logs`、不向任何上游 URL 发出 HTTP 请求（已被自动化测试在多次回放前后核对游标 offset/行数、日志行数与上游 HTTP 调用计数不变所验证）。
 
-## 策略版本历史、回滚与导入导出
+## 策略版本历史与回滚
 
 均需 `Authorization: Bearer <admin-key>`。
-
-### 导出与导入
-
-```http
-GET /admin/policies/export
-POST /admin/policies/import
-```
-
-`GET /admin/policies/export` 返回 200 `PolicyExport`（按名称稳定排序；**绝不包含任何上游 `api_key` 等凭据**）：
-
-```json
-{
-  "version": 1,
-  "exported_at": "2026-12-25T08:00:00Z",
-  "policies": [
-    {
-      "name": "主分组",
-      "note": "",
-      "enabled": true,
-      "mode": "failover",
-      "config": {"max_attempts": 3, "retry_on": ["transport"]},
-      "upstreams": [{"upstream_id": "u1", "upstream_name": "上游A", "enabled": true, "weight": 1}]
-    }
-  ]
-}
-```
-
-`upstreams` 每项只有 `upstream_id`（可省）、`upstream_name`、`enabled`（导入缺省 `true`）、`weight` 四个键。
-
-`POST /admin/policies/import` 请求体为上述 `PolicyExport`（顶层只接受 `version`、`exported_at`、`policies`；`policies[].config` 可省）：
-
-- `version` 必须为 `1`（否则 400，`field="version"`）；`policies` 长度须在 1–500 之间（否则 400，`field="policies"`）。
-- 成员解析**优先按 `upstream_name` 精确匹配当前环境上游名称**，匹配不到时再按 `upstream_id` 兜底匹配当前环境上游 ID——因此跨环境迁移只要上游名称一致即可正确绑定，无需关心 UUID 不同。
-- 全部成员解析成功后，在**单个 PG 事务**内按 `name` upsert：同名已存在策略走更新（生成新 revision，执行停用引用保护），不同名新建。任一成员上游名无法解析时**整体回滚、不写任何数据**，返回 400 `invalid_request`（`field="policies"`，`message` 含未解析上游名称列表 `unresolved upstream names: ...`）；任一策略触发停用引用冲突则整批回滚并返回 409。
-- 成功返回 200：`{"imported": <条数>, "policies": [<PolicyDetailRead>, ...]}`（`policies` 非 null 数组，元素为完整策略详情含 `upstreams`）。
 
 ### 版本历史与回滚
 

@@ -134,61 +134,6 @@ void main() {
       },
     );
 
-    test('exportPolicies：GET /admin/policies/export 且不带请求体', () async {
-      http.Request? seen;
-      final payload = {
-        'version': 1,
-        'exported_at': '2026-12-24T08:00:00Z',
-        'policies': const [
-          {'name': '主分组', 'mode': 'failover', 'upstreams': []},
-        ],
-      };
-      final client = ApiClient(
-        baseUrl: 'http://relay.test',
-        adminKey: 'admin-key',
-        httpClient: MockClient((request) async {
-          seen = request;
-          return _json(payload);
-        }),
-      );
-      final exported = await client.exportPolicies();
-      expect(seen!.method, 'GET');
-      expect(seen!.url.path, '/admin/policies/export');
-      expect(seen!.body, isEmpty);
-      expect(exported, payload);
-    });
-
-    test(
-      'importPolicies：POST /admin/policies/import 发送 payload 并返回响应 map',
-      () async {
-        http.Request? seen;
-        final client = ApiClient(
-          baseUrl: 'http://relay.test',
-          adminKey: 'admin-key',
-          httpClient: MockClient((request) async {
-            seen = request;
-            return _json({
-              'imported': 2,
-              'policies': [_policyJson(), _policyJson()],
-            });
-          }),
-        );
-        final payload = {
-          'version': 1,
-          'exported_at': '2026-12-24T08:00:00Z',
-          'policies': [
-            {'name': '主分组', 'mode': 'failover', 'upstreams': const []},
-          ],
-        };
-        final result = await client.importPolicies(payload);
-        expect(seen!.method, 'POST');
-        expect(seen!.url.path, '/admin/policies/import');
-        expect(jsonDecode(seen!.body), payload);
-        expect(result['imported'], 2);
-        expect((result['policies'] as List).length, 2);
-      },
-    );
-
     test(
       'listPolicyRevisions：GET /admin/policies/{id}/revisions 转义路径段',
       () async {
@@ -352,34 +297,10 @@ void main() {
           expect(list.map((item) => item['name']), ['生产下游A', '生产下游B']);
         }
 
-        final importClient = ApiClient(
-          baseUrl: 'http://relay.test',
-          adminKey: 'admin-key',
-          httpClient: MockClient(
-            (_) async => _json({
-              'error': {
-                'code': 'invalid_request',
-                'field': 'policies',
-                'message': '上游不存在：缺失上游',
-              },
-            }, 400),
-          ),
-        );
-        try {
-          await importClient.importPolicies(const {
-            'version': 1,
-            'policies': [],
-          });
-          fail('应当抛出 ValidationException');
-        } on ValidationException catch (error) {
-          expect(error.field, 'policies');
-          expect(error.message, contains('缺失上游'));
-          expect(error.details, isNull);
-        }
       },
     );
 
-    test('8 个新方法遇到 401 统一抛 UnauthorizedException', () async {
+    test('6 个方法遇到 401 统一抛 UnauthorizedException', () async {
       final client = ApiClient(
         baseUrl: 'http://relay.test',
         adminKey: 'bad-key',
@@ -393,8 +314,6 @@ void main() {
       final calls = <Future<Object?> Function()>[
         () => client.dryRunPolicyDraft(const {'protocol': 'chat_completions'}),
         () => client.dryRunPolicyCompare(const {'policy_id': 'p1'}),
-        () => client.exportPolicies(),
-        () => client.importPolicies(const {'version': 1, 'policies': []}),
         () => client.listPolicyRevisions('p1'),
         () => client.getPolicyRevision('p1', 1),
         () => client.rollbackPolicy('p1', 1),

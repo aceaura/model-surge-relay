@@ -323,12 +323,6 @@ class ApiClient {
     return PolicyReplayResult.fromJson(response);
   }
 
-  Future<Map<String, dynamic>> exportPolicies() =>
-      _send('GET', '/admin/policies/export');
-
-  Future<Map<String, dynamic>> importPolicies(Map<String, dynamic> payload) =>
-      _send('POST', '/admin/policies/import', body: payload);
-
   Future<List<PolicyRevision>> listPolicyRevisions(String policyId) async {
     final body = await _send(
       'GET',

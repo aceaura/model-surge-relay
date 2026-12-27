@@ -193,49 +193,6 @@ type PolicyRevision struct {
 	CreatedAt time.Time   `json:"created_at"`
 }
 
-type PolicyMemberExport struct {
-	UpstreamID   string `json:"upstream_id,omitempty"`
-	UpstreamName string `json:"upstream_name"`
-	Enabled      bool   `json:"enabled"`
-	Weight       int    `json:"weight"`
-}
-
-func (m *PolicyMemberExport) UnmarshalJSON(data []byte) error {
-	var raw struct {
-		UpstreamID   string `json:"upstream_id,omitempty"`
-		UpstreamName string `json:"upstream_name"`
-		Enabled      *bool  `json:"enabled"`
-		Weight       int    `json:"weight"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&raw); err != nil {
-		return err
-	}
-	enabled := true
-	if raw.Enabled != nil {
-		enabled = *raw.Enabled
-	}
-	*m = PolicyMemberExport{UpstreamID: raw.UpstreamID, UpstreamName: raw.UpstreamName, Enabled: enabled, Weight: raw.Weight}
-	return nil
-}
-
-// PolicyExportItem contains no credentials; members resolve by upstream_name.
-type PolicyExportItem struct {
-	Name      string               `json:"name"`
-	Note      string               `json:"note"`
-	Enabled   bool                 `json:"enabled"`
-	Mode      SelectionOrder       `json:"mode"`
-	Config    *StrategyConfig      `json:"config,omitempty"`
-	Upstreams []PolicyMemberExport `json:"upstreams"`
-}
-
-type PolicyExport struct {
-	Version    int                `json:"version"`
-	ExportedAt time.Time          `json:"exported_at"`
-	Policies   []PolicyExportItem `json:"policies"`
-}
-
 type PolicyInput struct {
 	Name      string                       `json:"name"`
 	Note      string                       `json:"note"`

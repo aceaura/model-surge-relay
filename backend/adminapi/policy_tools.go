@@ -215,35 +215,6 @@ func (s *Server) dryRunPolicyCompare(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, buildDryRunCompareResponse(savedResult, draftResult))
 }
 
-func (s *Server) exportPolicies(w http.ResponseWriter, r *http.Request) {
-	out, err := s.Store.ExportPolicies(r.Context())
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-func (s *Server) importPolicies(w http.ResponseWriter, r *http.Request) {
-	var body domain.PolicyExport
-	if !decode(w, r, &body) {
-		return
-	}
-	imported, details, err := s.Store.ImportPolicies(r.Context(), body)
-	if err != nil {
-		if writePolicyError(w, err) {
-			return
-		}
-		writeError(w, err)
-		return
-	}
-	reads := make([]domain.PolicyDetailRead, 0, len(details))
-	for _, detail := range details {
-		reads = append(reads, detail.Read())
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"imported": imported, "policies": reads})
-}
-
 func (s *Server) listPolicyRevisions(w http.ResponseWriter, r *http.Request) {
 	revisions, err := s.Store.ListPolicyRevisions(r.Context(), r.PathValue("id"))
 	if err != nil {
