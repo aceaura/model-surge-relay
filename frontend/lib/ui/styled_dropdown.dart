@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../theme.dart';
@@ -22,6 +23,7 @@ class StyledDropdown extends StatefulWidget {
     this.toolbar = false,
     this.prefixIcon,
     this.maxToolbarWidth = 170.0,
+    this.maxFitWidth,
   });
 
   final String? value;
@@ -40,6 +42,9 @@ class StyledDropdown extends StatefulWidget {
   final IconData? prefixIcon;
   final double maxToolbarWidth;
 
+  /// 仅限制触发器 fitContent 宽度上限（默认 null 仍封顶 420），展开菜单宽度不受影响。
+  final double? maxFitWidth;
+
   @override
   State<StyledDropdown> createState() => _StyledDropdownState();
 }
@@ -50,6 +55,7 @@ class _StyledDropdownState extends State<StyledDropdown> {
   OverlayEntry? _entry;
   OverlayEntry? _tooltipEntry;
   Timer? _tooltipTimer;
+  bool _overlayRebuildScheduled = false;
 
   String _label(String option) => widget.labelOf?.call(option) ?? option;
   bool get _open => _entry != null;
@@ -58,9 +64,17 @@ class _StyledDropdownState extends State<StyledDropdown> {
   void didUpdateWidget(StyledDropdown oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.value != widget.value ||
-        oldWidget.options != widget.options) {
+        !listEquals(oldWidget.options, widget.options)) {
       _hideTooltip();
-      _entry?.markNeedsBuild();
+      // OverlayEntry 属于独立子树，不能在父级 build 阶段同步 markNeedsBuild；
+      // 合并去重到 post-frame 回调里刷新，避免菜单打开跨 setState 触发框架断言。
+      if (_entry != null && !_overlayRebuildScheduled) {
+        _overlayRebuildScheduled = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _overlayRebuildScheduled = false;
+          if (mounted && _entry != null) _entry!.markNeedsBuild();
+        });
+      }
     }
     if (oldWidget.enabled && !widget.enabled && _open) _close();
   }
@@ -104,7 +118,7 @@ class _StyledDropdownState extends State<StyledDropdown> {
       width = math.max(width, painter.width);
       painter.dispose();
     }
-    return math.min(width + 54, 420.0);
+    return math.min(width + 54, widget.maxFitWidth ?? 420.0);
   }
 
   void _show() {

@@ -46,6 +46,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
 
     expect(find.text('ModelSurge Relay'), findsOneWidget);
+    expect(find.text('Relay 配置中心 v$kAppVersion'), findsOneWidget);
+    expect(find.text('独立网关 v$kAppVersion'), findsNothing);
     expect(find.text('管理'), findsWidgets);
     expect(find.text('系统'), findsOneWidget);
     expect(find.text('上游'), findsWidgets);

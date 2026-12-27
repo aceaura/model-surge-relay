@@ -3,7 +3,9 @@ package settings
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +19,7 @@ type Service struct {
 	managementKey string
 	current       atomic.Pointer[Settings]
 	applyMu       sync.Mutex
+	syncFailing   atomic.Bool
 }
 
 // Load initializes an absent row from seed, then always reads the authoritative
@@ -62,6 +65,7 @@ func (s *Service) Apply(ctx context.Context, in Input) (Settings, error) {
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
 	if err := Validate(in, s.managementKey); err != nil {
+		slog.Warn("apply settings failed", "component", "proxy", "error", safeLogText(err), "stage", "validate")
 		return Settings{}, err
 	}
 	previous := s.Current()
@@ -70,10 +74,12 @@ func (s *Service) Apply(ctx context.Context, in Input) (Settings, error) {
 	updatedAt, err := s.repo.Update(ctx, next)
 	if err != nil {
 		s.current.Store(&previous)
+		slog.Warn("apply settings failed", "component", "proxy", "error", safeLogText(err), "stage", "persist")
 		return Settings{}, err
 	}
 	next.UpdatedAt = updatedAt.UTC()
 	s.current.Store(&next)
+	logAppliedSettings("local", previous, next)
 	return next, nil
 }
 
@@ -82,7 +88,13 @@ func (s *Service) Apply(ctx context.Context, in Input) (Settings, error) {
 func (s *Service) SyncOnce(ctx context.Context) error {
 	next, err := s.repo.Get(ctx)
 	if err != nil {
+		if s.syncFailing.CompareAndSwap(false, true) {
+			slog.Warn("settings sync deferred", "component", "server", "error", safeLogText(err))
+		}
 		return err
+	}
+	if s.syncFailing.CompareAndSwap(true, false) {
+		slog.Info("settings sync recovered", "component", "server")
 	}
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
@@ -91,6 +103,7 @@ func (s *Service) SyncOnce(ctx context.Context) error {
 	// inside applyMu prevents a pre-Apply Get from overwriting a newer local write.
 	if next.UpdatedAt.After(current.UpdatedAt) {
 		s.current.Store(&next)
+		logAppliedSettings("sync", current, next)
 	}
 	return nil
 }
@@ -109,11 +122,46 @@ func (s *Service) StartSync(ctx context.Context, interval time.Duration) {
 			return
 		case <-ticker.C:
 			pollCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			err := s.SyncOnce(pollCtx)
+			_ = s.SyncOnce(pollCtx)
 			cancel()
-			if err != nil {
-				slog.Debug("settings sync deferred", "error", err)
-			}
 		}
 	}
+}
+
+func logAppliedSettings(origin string, prev, next Settings) {
+	gwKeyState := "unchanged"
+	if next.GatewayKey != prev.GatewayKey {
+		gwKeyState = "changed"
+	}
+	cooldownSec := int(next.CooldownDuration / time.Second)
+	headerSec := int(next.ResponseHeaderTimeout / time.Second)
+	idleSec := streamIdleSeconds(next.StreamIdleTimeout)
+	msg := fmt.Sprintf(
+		"applied settings capture_bodies=%t cooldown_duration_seconds=%d cooldown_threshold=%d gateway_key=%s log_retention_days=%d origin=%s response_header_timeout_seconds=%d stream_idle_timeout_seconds=%d",
+		next.CaptureBodies, cooldownSec, next.CooldownThreshold, gwKeyState, next.LogRetentionDays, origin, headerSec, idleSec,
+	)
+	slog.Info(msg,
+		"component", "proxy",
+		"capture_bodies", next.CaptureBodies,
+		"cooldown_duration_seconds", cooldownSec,
+		"cooldown_threshold", next.CooldownThreshold,
+		"gateway_key", gwKeyState,
+		"log_retention_days", next.LogRetentionDays,
+		"origin", origin,
+		"response_header_timeout_seconds", headerSec,
+		"stream_idle_timeout_seconds", idleSec,
+		"_svclog_raw", true,
+	)
+}
+
+func safeLogText(err error) string {
+	if err == nil {
+		return ""
+	}
+	s := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(err.Error())
+	runes := []rune(s)
+	if len(runes) > 200 {
+		runes = runes[:200]
+	}
+	return string(runes)
 }

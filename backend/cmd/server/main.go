@@ -38,10 +38,6 @@ func main() {
 	}
 }
 
-func run(log *slog.Logger) error {
-	return runWithRing(log, svclog.NewRing(svclog.DefaultCapacity))
-}
-
 func runWithRing(log *slog.Logger, ring *svclog.Ring) error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -85,7 +81,7 @@ func runWithRing(log *slog.Logger, ring *svclog.Ring) error {
 		Store: st, Runtime: states, Client: proxy.NewClient(func() time.Duration {
 			return settingsService.Current().ResponseHeaderTimeout
 		}), Settings: settingsService, Logs: logWriter, Logger: logging,
-		RateLimiter: ratelimit.New(redisBackend), AffinityPins: affinityPins,
+		RateLimiter: ratelimit.New(redisBackend), AffinityPins: affinityPins, DebugSink: ring,
 	}
 	chatService := chat.New(st.Pool(), st, dataPlane)
 	management := &adminapi.Server{Store: st, Runtime: states, AdminKey: cfg.AdminKey,
@@ -93,8 +89,8 @@ func runWithRing(log *slog.Logger, ring *svclog.Ring) error {
 		AffinityPins: affinityPins}
 	api := &httpapi.Server{Gateway: dataPlane.Handler(), Admin: httpapi.RequestLogger(log, management.Handler()), Store: st, Cache: configurationCache, ConfigurationReady: true,
 		Metrics: metrics.New(st.Pool(), states, logWriter, time.Now())}
-	adminServer := &http.Server{Addr: cfg.AdminListen, Handler: api.AdminHandler(), ReadHeaderTimeout: 10 * time.Second}
-	gatewayServer := &http.Server{Addr: cfg.GatewayListen, Handler: api.GatewayHandler(), ReadHeaderTimeout: 10 * time.Second}
+	adminServer := &http.Server{Addr: cfg.AdminListen, Handler: api.AdminHandler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelError)}
+	gatewayServer := &http.Server{Addr: cfg.GatewayListen, Handler: api.GatewayHandler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelError)}
 	errCh := make(chan error, 2)
 	listen := func(plane string, server *http.Server) {
 		go func() {

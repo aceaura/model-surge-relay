@@ -116,7 +116,7 @@ func (w *Writer) warnDropped(dropped uint64) {
 	}
 	if w.lastDropWarn.CompareAndSwap(previous, now) {
 		w.hasDropWarn.Store(true)
-		w.logger.Warn("request log queue full; dropping new logs", "dropped", dropped)
+		w.logger.Warn("request log queue full; dropping new logs", "component", "misc", "dropped", dropped)
 	}
 }
 
@@ -198,12 +198,12 @@ func (w *Writer) flush(ctx context.Context, batch []RequestLog) {
 	}
 	if w.repo == nil {
 		w.failedBatches.Add(1)
-		w.logger.Warn("request log batch failed", "error", "repository is nil", "requests", len(batch))
+		w.logger.Warn("request log batch failed", "component", "misc", "error", "repository is nil", "requests", len(batch))
 		return
 	}
 	if err := w.repo.writeBatch(ctx, batch); err != nil {
 		w.failedBatches.Add(1)
-		w.logger.Warn("request log batch failed", "error", err, "requests", len(batch))
+		w.logger.Warn("request log batch failed", "component", "misc", "error", err, "requests", len(batch))
 		return
 	}
 	w.written.Add(uint64(len(batch)))
@@ -243,12 +243,12 @@ func (w *Writer) Close(ctx context.Context) error {
 		// left behind. Normally the run loop has already emptied the channel.
 		w.flushRemaining(ctx)
 		if err := ctx.Err(); err != nil {
-			w.logger.Warn("request log close timed out", "queued", len(w.ch))
+			w.logger.Warn("request log close timed out", "component", "misc", "queued", len(w.ch))
 			return err
 		}
 		return nil
 	case <-ctx.Done():
-		w.logger.Warn("request log close timed out", "queued", len(w.ch))
+		w.logger.Warn("request log close timed out", "component", "misc", "queued", len(w.ch))
 		return ctx.Err()
 	}
 }

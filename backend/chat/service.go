@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -109,6 +111,7 @@ func (s *Service) Send(ctx context.Context, id string, in SendInput) ([]Message,
 	}
 	route, err := s.validateRoute(ctx, downstreamID, proto)
 	if err != nil {
+		slog.Warn("chat route rejected", "component", "chat", "session_id", id, "protocol", string(proto), "error", chatLogText(err.Error()))
 		return nil, err
 	}
 	effortName := strings.TrimSpace(in.Effort)
@@ -129,6 +132,7 @@ func (s *Service) Send(ctx context.Context, id string, in SendInput) ([]Message,
 		return nil, apperr.Field(apperr.InvalidRequest, "content", "unable to build chat request body")
 	}
 	if err := checkRequestCapabilities(route, proto, body); err != nil {
+		slog.Warn("chat capability rejected", "component", "chat", "model", route.Downstream.Name, "session_id", id, "protocol", string(proto), "error", chatLogText(err.Error()))
 		return nil, err
 	}
 
@@ -156,6 +160,7 @@ func (s *Service) Send(ctx context.Context, id string, in SendInput) ([]Message,
 	}
 
 	if s.gateway == nil {
+		s.logChatTurnFailed(route.Downstream.Name, "", id, string(proto), 0, 0, "", "gateway_not_configured")
 		return s.persistError(ctx, user, "", Metadata{}, errors.New("chat gateway is not configured"))
 	}
 	started := time.Now()
@@ -168,14 +173,17 @@ func (s *Service) Send(ctx context.Context, id string, in SendInput) ([]Message,
 		EffectiveEffort: effectiveEffort, EffortAdjusted: effortAdjusted,
 	}
 	if gatewayErr != nil {
+		s.logChatTurnFailed(route.Downstream.Name, upstreamName, id, string(proto), status, durationMS, requestID, "upstream_gateway_error")
 		return s.persistError(ctx, user, requestID, meta, gatewayErr)
 	}
 	if status < 200 || status >= 300 {
+		s.logChatTurnFailed(route.Downstream.Name, upstreamName, id, string(proto), status, durationMS, requestID, "upstream_status_"+strconv.Itoa(status))
 		return s.persistError(ctx, user, requestID, meta, fmt.Errorf("%s", gatewayErrorMessage(status, response)))
 	}
 
 	text, usage, err := parseAssistantResponse(proto, response)
 	if err != nil {
+		s.logChatTurnFailed(route.Downstream.Name, upstreamName, id, string(proto), status, durationMS, requestID, "unparseable_response")
 		return s.persistError(ctx, user, requestID, meta, errUnparseableResponse)
 	}
 	meta.InputTokens = usage.InputTokens
@@ -191,6 +199,7 @@ func (s *Service) Send(ctx context.Context, id string, in SendInput) ([]Message,
 	if assistant.Attachments == nil {
 		assistant.Attachments = []Attachment{}
 	}
+	slog.Info("chat turn completed", "component", "chat", "model", route.Downstream.Name, "upstream", upstreamName, "session_id", id, "protocol", string(proto), "status", status, "duration_ms", durationMS, "input_tokens", meta.InputTokens, "output_tokens", meta.OutputTokens, "request_id", requestID)
 	return []Message{user, assistant}, nil
 }
 
@@ -280,4 +289,27 @@ func firstRunes(value string, limit int) string {
 		runes = runes[:limit]
 	}
 	return string(runes)
+}
+
+func chatLogText(s string) string {
+	s = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(s)
+	r := []rune(s)
+	if len(r) > 200 {
+		r = r[:200]
+	}
+	return string(r)
+}
+
+func (s *Service) logChatTurnFailed(model, upstream, sessionID, proto string, status int, durationMS int64, requestID, cause string) {
+	slog.Warn("chat turn failed",
+		"component", "chat",
+		"model", model,
+		"upstream", upstream,
+		"session_id", sessionID,
+		"protocol", proto,
+		"status", status,
+		"duration_ms", durationMS,
+		"request_id", requestID,
+		"error", cause,
+	)
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"regexp"
@@ -76,6 +77,7 @@ func (s *Store) NotePGFailure(err error) {
 			return
 		}
 		if s.pgCircuitUntil.CompareAndSwap(cur, until) {
+			slog.Warn("pg circuit open; using local snapshots", "component", "misc", "cooldown_ms", int64(pgCircuitCooldown/time.Millisecond), "error", pgLogError(err))
 			return
 		}
 	}
@@ -83,7 +85,9 @@ func (s *Store) NotePGFailure(err error) {
 
 // NotePGSuccess closes the circuit as soon as any authoritative PG operation succeeds.
 func (s *Store) NotePGSuccess() {
-	s.pgCircuitUntil.Store(0)
+	if s.pgCircuitUntil.Swap(0) != 0 {
+		slog.Info("pg circuit closed; primary store recovered", "component", "misc")
+	}
 }
 
 // Open pings PostgreSQL before returning and idempotently initializes or
@@ -613,4 +617,16 @@ func isUnique(err error) bool {
 func isForeignKey(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
+
+func pgLogError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(err.Error())
+	runes := []rune(msg)
+	if len(runes) > 200 {
+		runes = runes[:200]
+	}
+	return string(runes)
 }

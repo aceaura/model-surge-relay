@@ -70,7 +70,7 @@ func (j *Janitor) Run(ctx context.Context) {
 			return
 		case <-timer:
 			if err := j.Cleanup(ctx); err != nil && ctx.Err() == nil {
-				j.logger.Warn("request log retention cleanup failed", "error", err)
+				j.logger.Warn("request log retention cleanup failed", "component", "misc", "error", err)
 			}
 			if ctx.Err() != nil {
 				return

@@ -5,10 +5,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:msr_admin/models.dart';
 import 'package:msr_admin/pages/downstream_form.dart';
-import 'package:msr_admin/pages/logs_page.dart';
 import 'package:msr_admin/pages/policies_page.dart';
 import 'package:msr_admin/pages/policy_form.dart';
 import 'package:msr_admin/pages/request_log_detail.dart';
+import 'package:msr_admin/pages/request_logs_browser.dart';
 import 'package:msr_admin/pages/settings_page.dart';
 import 'package:msr_admin/pages/usage_page.dart';
 import 'package:msr_admin/settings_store.dart';
@@ -781,7 +781,7 @@ void main() {
       }
     });
 
-    await pumpPage(tester, LogsPage(client: client));
+    await pumpPage(tester, RequestLogsBrowser(client: client));
     final statusText = find.text('上游异常 (200)');
     expect(statusText, findsOneWidget);
     final statusWidget = tester.widget<Text>(statusText);

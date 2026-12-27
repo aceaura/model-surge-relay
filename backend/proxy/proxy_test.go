@@ -216,7 +216,7 @@ func (*chunkBody) Close() error { return nil }
 
 func TestExecuteMetricsUseFirstReadAndGenerationDuration(t *testing.T) {
 	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	times := []time.Time{start, start.Add(150 * time.Millisecond), start.Add(650 * time.Millisecond)}
+	times := []time.Time{start, start.Add(150 * time.Millisecond), start.Add(650 * time.Millisecond), start.Add(650 * time.Millisecond)}
 	attempt := Attempt{
 		Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return &http.Response{
@@ -261,7 +261,7 @@ func TestExecuteZeroGenerationDurationDoesNotInventThroughput(t *testing.T) {
 
 func TestInterruptedBodyHasTTFTButNoThroughputSample(t *testing.T) {
 	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	times := []time.Time{start, start.Add(time.Second)}
+	times := []time.Time{start, start.Add(time.Second), start.Add(time.Second)}
 	attempt := Attempt{
 		Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: &chunkBody{

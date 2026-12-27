@@ -47,6 +47,7 @@ func (r *Ring) Append(entry Entry) Entry {
 	if entry.Source == "" {
 		entry.Source = "server"
 	}
+	entry.Level = normalizeStringLevel(entry.Level)
 	entry = cloneEntry(entry)
 	index := (r.head + r.count) % r.capacity
 	if r.count == r.capacity {
@@ -132,4 +133,10 @@ func cloneAttrs(attrs map[string]any) map[string]any {
 		}
 	}
 	return cloned
+}
+
+// Push appends a preformatted debug line with string level and source.
+// It satisfies the EventSink interface used by proxy and gateway.
+func (r *Ring) Push(level, source, msg string) {
+	r.Append(Entry{Level: level, Source: source, Message: msg})
 }

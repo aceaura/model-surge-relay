@@ -7,6 +7,8 @@ import 'pages/chat_page.dart';
 import 'pages/downstreams_page.dart';
 import 'pages/logs_page.dart';
 import 'pages/policies_page.dart';
+import 'pages/request_log_detail.dart';
+import 'pages/request_logs_browser.dart';
 import 'pages/settings_page.dart';
 import 'pages/usage_page.dart';
 import 'pages/upstreams_page.dart';
@@ -67,7 +69,6 @@ class _AdminShellState extends State<AdminShell> {
   String _page = 'upstreams';
   final DraftGuardRegistry _draftGuards = DraftGuardRegistry();
   final ValueNotifier<RuntimeSeed?> _runtimeSeed = ValueNotifier(null);
-  final ValueNotifier<LogFilter?> _logSeed = ValueNotifier(null);
   final ValueNotifier<PolicyDraftSeed?> _policyDraftSeed = ValueNotifier(null);
 
   @override
@@ -120,10 +121,104 @@ class _AdminShellState extends State<AdminShell> {
   }
 
   Future<void> _openLogs(LogFilter filter) async {
-    if (!await _draftGuards.confirmLeave(_page, '查看请求日志')) return;
-    if (!mounted) return;
-    _logSeed.value = filter;
-    setState(() => _page = 'logs');
+    final client = _client;
+    if (client == null || !mounted) return;
+    final requestId = filter.requestId?.trim() ?? '';
+    if (requestId.isNotEmpty) {
+      // 与 RequestLogsBrowser._openDetail 完全一致的右贴详情抽屉样式
+      await showDialog<void>(
+        context: context,
+        barrierColor: Colors.black26,
+        builder: (dialogContext) => Align(
+          alignment: Alignment.centerRight,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: SizedBox(
+              width: MediaQuery.sizeOf(dialogContext).width,
+              height: double.infinity,
+              child: Material(
+                elevation: 16,
+                child: RequestLogDetailDrawer(
+                  client: client,
+                  requestId: requestId,
+                  onClose: () => Navigator.of(dialogContext).pop(),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        final size = MediaQuery.sizeOf(dialogContext);
+        final dialogWidth = size.width * 0.92 > 1280
+            ? 1280.0
+            : size.width * 0.92;
+        final dialogHeight = size.height * 0.88;
+        final tokens = context.tokens;
+        return Dialog(
+          clipBehavior: Clip.antiAlias,
+          insetPadding: const EdgeInsets.all(24),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: SizedBox(
+            width: dialogWidth,
+            height: dialogHeight,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 12, 12),
+                  child: Row(
+                    children: [
+                      Text(
+                        '请求日志',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: tokens.ink,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '不切换当前页面，关闭后回到原视图',
+                        style: TextStyle(fontSize: 12, color: tokens.faint),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        key: const Key('request-logs-dialog-close'),
+                        tooltip: '关闭',
+                        onPressed: () => Navigator.of(dialogContext).pop(),
+                        icon: const Icon(Icons.close, size: 18),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+                    child: RequestLogsBrowser(
+                      client: client,
+                      active: true,
+                      initialFilter: filter,
+                      onOpenSettings: () {
+                        Navigator.of(dialogContext).pop();
+                        _openSettings();
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Future<void> _openPolicyDraftSeed(PolicyDraftSeed seed) async {
@@ -160,7 +255,6 @@ class _AdminShellState extends State<AdminShell> {
   @override
   void dispose() {
     _runtimeSeed.dispose();
-    _logSeed.dispose();
     _policyDraftSeed.dispose();
     _client?.close();
     super.dispose();
@@ -266,7 +360,6 @@ class _AdminShellState extends State<AdminShell> {
                           client: client,
                           onOpenSettings: _openSettings,
                           active: current.id == 'logs',
-                          seed: _logSeed,
                         ),
                       ),
                       KeyedSubtree(
@@ -331,7 +424,7 @@ class _AdminShellState extends State<AdminShell> {
                           ),
                         ),
                         Text(
-                          '独立网关 v$kAppVersion',
+                          'Relay 配置中心 v$kAppVersion',
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 11, color: t.faint),
                         ),

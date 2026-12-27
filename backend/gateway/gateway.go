@@ -34,15 +34,25 @@ import (
 )
 
 type LogEntry struct {
-	RequestID  string
-	Model      string
-	Protocol   domain.Protocol
-	PolicyID   string
-	UpstreamID string
-	Attempts   int
-	Status     int
-	Duration   time.Duration
-	Error      string
+	RequestID       string
+	Model           string
+	Protocol        domain.Protocol
+	PolicyID        string
+	UpstreamID      string
+	Attempts        int
+	Status          int
+	Duration        time.Duration
+	Error           string
+	Source          string // 新增
+	RejectSource    string // 新增
+	PolicyName      string // 新增
+	Mode            string // 新增
+	UpstreamName    string // 新增
+	Stream          bool   // 新增
+	TTFBMS          *int64 // 新增
+	InputTokens     int64  // 新增
+	OutputTokens    int64  // 新增
+	CacheReadTokens int64  // 新增
 }
 
 type Logger interface {
@@ -62,6 +72,7 @@ type Server struct {
 	Logger       Logger
 	RateLimiter  *ratelimit.Limiter
 	AffinityPins *affinitypin.Store
+	DebugSink    EventSink // 新增
 
 	affinityPinsOnce     sync.Once
 	affinityPinsFallback *affinitypin.Store
@@ -121,7 +132,8 @@ func requireGatewayKey(key func() string, adapter protocol.Adapter, logger Logge
 			}
 			if logger != nil {
 				logger.GatewayRequest(LogEntry{RequestID: requestID, Protocol: adapter.Protocol(),
-					Status: http.StatusUnauthorized, Duration: time.Since(started), Error: string(apperr.Unauthorized)})
+					Status: http.StatusUnauthorized, Duration: time.Since(started), Error: string(apperr.Unauthorized),
+					Source: "gateway", RejectSource: "proxy"})
 			}
 			return
 		}
@@ -156,7 +168,7 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		*target = requestID
 	}
 	recorder := trace.Start(requestID, source, adapter.Protocol(), started)
-	entry := LogEntry{RequestID: requestID, Protocol: adapter.Protocol(), Status: http.StatusInternalServerError}
+	entry := LogEntry{RequestID: requestID, Protocol: adapter.Protocol(), Status: http.StatusInternalServerError, Source: source}
 	var raw []byte
 	var capturedRequest json.RawMessage
 	var totalUsage domain.Usage
@@ -167,6 +179,16 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 	defer func() {
 		entry.Duration = time.Since(started)
 		decision := recorder.Finish(entry.Status, entry.Error, totalUsage, time.Now())
+		entry.Stream = decision.Facts.Stream
+		if len(decision.Attempts) > 0 {
+			last := decision.Attempts[len(decision.Attempts)-1]
+			if last.Outcome != nil {
+				entry.TTFBMS = last.Outcome.TTFBMS
+			}
+		}
+		entry.InputTokens = totalUsage.InputTokens
+		entry.OutputTokens = totalUsage.OutputTokens
+		entry.CacheReadTokens = totalUsage.CacheReadTokens
 		if s.Logs != nil {
 			encoded, marshalErr := decision.Marshal()
 			if marshalErr == nil {
@@ -248,18 +270,24 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 
 	raw, err = io.ReadAll(r.Body)
 	if err != nil {
-		if r.Context().Err() == nil {
+		entry.RejectSource = "proxy"
+		if r.Context().Err() != nil {
+			entry.Status = 0
+			entry.Error = "client_canceled"
+		} else {
 			writeError(http.StatusBadRequest, string(apperr.InvalidRequest), "read request body")
 		}
 		return
 	}
 	model, stream, err := adapter.ParseRequest(raw)
 	if err != nil {
+		entry.RejectSource = "proxy"
 		writeError(http.StatusBadRequest, string(apperr.InvalidRequest), err.Error())
 		return
 	}
 	route, err = s.Store.Route(r.Context(), model)
 	if err != nil {
+		entry.RejectSource = "resolve"
 		e := apperr.From(err)
 		writeError(apperr.Status(e.Code), string(e.Code), e.Message)
 		return
@@ -268,12 +296,16 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 	// attacker-controlled text and could otherwise be used to inject secrets.
 	entry.Model = route.Downstream.Name
 	entry.PolicyID = route.Policy.Policy.ID
+	entry.PolicyName = route.Policy.Policy.Name
+	entry.Mode = string(route.Policy.Policy.Mode)
+	s.pushResolveSelected(route, model, stream, adapter.Protocol(), requestID)
 	for _, edge := range route.Policy.Upstreams {
 		if edge.Upstream.ID != "" {
 			namesByID[edge.Upstream.ID] = edge.Upstream.Name
 		}
 	}
 	if !route.Downstream.Enabled {
+		entry.RejectSource = "policy"
 		writeError(http.StatusForbidden, string(apperr.Disabled), "downstream model is disabled")
 		return
 	}
@@ -287,6 +319,7 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 			w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
 		}
 		if !allowed {
+			entry.RejectSource = "policy"
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfterSec))
 			if route.Downstream.RPM > 0 {
 				w.Header().Set("X-RateLimit-Limit", strconv.Itoa(route.Downstream.RPM))
@@ -310,6 +343,7 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 	}
 	facts, err := BuildRequestFactsChecked(raw, adapter.Protocol(), stream, r.Header, affinity)
 	if err != nil {
+		entry.RejectSource = "proxy"
 		writeError(http.StatusBadRequest, string(apperr.InvalidRequest), "invalid request capability fields")
 		return
 	}
@@ -323,6 +357,7 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 	if ProtocolEligibleCount(route, adapter.Protocol()) > 0 && len(capableIDs) == 0 {
 		entry.Status = http.StatusBadRequest
 		entry.Error = string(apperr.CapabilityUnsupported)
+		entry.RejectSource = "policy"
 		recorder.Terminate(trace.TerminalAllExcluded, &preSelection)
 		adapter.WriteError(w, http.StatusBadRequest, string(apperr.CapabilityUnsupported), "no enabled upstream supports requested capabilities", capabilityParam(facts.Requirements, preSelection))
 		return
@@ -374,7 +409,11 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 	recorder.Context(options.Offset, seed, options.ActiveUpstreamID, router.NeedsOffset(policy, facts))
 	tried := make(map[string]bool)
 	unavailable := make(map[string]bool)
-	attempt := proxy.Attempt{Client: s.Client, Adapter: adapter, RetryPolicy: retryPolicy}
+	attempt := proxy.Attempt{
+		Client: s.Client, Adapter: adapter, RetryPolicy: retryPolicy,
+		DebugSink: s.DebugSink, Model: route.Downstream.Name,
+		Policy: route.Policy.Policy.Name, RequestID: requestID,
+	}
 	if s.Settings != nil {
 		attempt.StreamIdleTimeout = func() time.Duration { return s.Settings.Current().StreamIdleTimeout }
 	}
@@ -424,6 +463,16 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		tried[upstream.ID] = true
 		entry.Attempts++
 		entry.UpstreamID = upstream.ID
+		entry.UpstreamName = upstream.Name
+		if entry.UpstreamName == "" {
+			entry.UpstreamName = upstream.ID
+		}
+		attempt.AttemptNum = entry.Attempts
+		upName := upstream.Name
+		if upName == "" {
+			upName = upstream.ID
+		}
+		s.pushPolicyChosen(route.Downstream.Name, upName, upstream.NativeModel, policy.Name, string(policy.Mode), entry.Attempts, len(selected.Candidates), len(selected.Excluded), requestID)
 		attemptStarted := time.Now()
 		credentialFP := domain.CredentialFingerprint(upstream.APIKey)
 		attemptSeq := recorder.AttemptStart(selected, chosen, attemptStarted)
@@ -448,7 +497,11 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		}()
 		attemptUsages[attemptSeq] = result.Usage
 		recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
-		outcome := trace.AttemptOutcome{TTFB: result.Metrics.TTFT, Duration: time.Since(attemptStarted), Status: result.Status, Committed: result.Committed}
+		attemptDuration := result.Duration
+		if attemptDuration <= 0 {
+			attemptDuration = time.Since(attemptStarted)
+		}
+		outcome := trace.AttemptOutcome{TTFB: result.Metrics.TTFT, Duration: attemptDuration, Status: result.Status, Committed: result.Committed}
 
 		var localErr *proxy.LocalParameterError
 		switch {
@@ -624,6 +677,7 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 			if retryPolicyCfg != nil {
 				backoff = retryPolicyCfg.NextBackoff(backoffMS, entry.Attempts, failureCategory, retryAfter, time.Now(), mathrand.Float64())
 			}
+			s.pushRetryDecision(route.Downstream.Name, upName, policy.Name, entry.Attempts+1, maxAttempts, backoff, responded, result.Status, failureReason, requestID)
 			if backoff > 0 {
 				timer := time.NewTimer(backoff)
 				select {

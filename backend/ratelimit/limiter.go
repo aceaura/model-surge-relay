@@ -3,8 +3,10 @@ package ratelimit
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aceaura/model-surge-relay/backend/cache"
@@ -41,8 +43,9 @@ type limiterShard struct {
 // partitioned into fixed FNV-hashed buckets so unrelated downstreams never
 // contend on a single mutex.
 type Limiter struct {
-	backend cache.Backend
-	shards  [limiterShards]limiterShard
+	backend       cache.Backend
+	shards        [limiterShards]limiterShard
+	redisFallback atomic.Bool
 }
 
 func New(backend cache.Backend) *Limiter {
@@ -134,6 +137,7 @@ func (l *Limiter) Acquire(ctx context.Context, downstreamID string, rpm, maxConc
 	}
 
 	count, allowed, ok := l.redisCount(ctx, downstreamID, minute, rpm)
+	l.noteRedisResult(ok)
 	if !ok {
 		count, allowed = l.localAcquire(downstreamID, minute, rpm)
 	}
@@ -189,4 +193,15 @@ func (l *Limiter) localAcquire(downstreamID string, minute int64, rpm int) (int,
 	}
 	sh.localCounts[key]++
 	return sh.localCounts[key], true
+}
+
+func (l *Limiter) noteRedisResult(ok bool) {
+	if l.backend == nil {
+		return
+	}
+	if !ok && l.redisFallback.CompareAndSwap(false, true) {
+		slog.Warn("redis rate limit unavailable; falling back to local rpm", "component", "misc")
+	} else if ok && l.redisFallback.CompareAndSwap(true, false) {
+		slog.Info("redis rate limit recovered; using redis rpm", "component", "misc")
+	}
 }

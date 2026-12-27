@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:msr_admin/models.dart';
-import 'package:msr_admin/pages/logs_page.dart';
+import 'package:msr_admin/pages/request_logs_browser.dart';
 import 'package:msr_admin/pages/usage_page.dart';
 import 'package:msr_admin/ui/policy_reason_labels.dart';
 
@@ -446,7 +446,7 @@ void main() {
         }
       });
 
-      await pumpPage(tester, LogsPage(client: client));
+      await pumpPage(tester, RequestLogsBrowser(client: client));
 
       expect(find.text('请求参数/格式错误 400'), findsOneWidget);
       expect(find.text('模型或接口路径不存在 404'), findsOneWidget);

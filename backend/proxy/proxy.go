@@ -31,6 +31,9 @@ type Result struct {
 	Metrics     domain.AttemptMetrics
 	RetryAfter  *time.Time
 	Err         error
+	// Duration 为本次上游尝试耗时：不含 RetryStatus drain 与退出日志响应体格式化/序列化（含上行请求日志格式化与 defer Close 耗时）；
+	// result.Duration（落 PG 的 DurationMS 来源）与 ← duration_ms= 共用同一 dur。
+	Duration time.Duration
 }
 
 const (
@@ -74,6 +77,11 @@ type Attempt struct {
 	RetryPolicy       RetryPolicy
 	Capture           io.Writer
 	StreamIdleTimeout func() time.Duration
+	DebugSink         EventSink // 新增：调试事件接收器，nil 时零开销静默
+	Model             string    // 新增：公开模型名
+	Policy            string    // 新增：命中的策略分组名称
+	RequestID         string    // 新增：网关请求 ID
+	AttemptNum        int       // 新增：当前尝试序号（从 1 开始）
 	now               func() time.Time
 }
 
@@ -170,32 +178,55 @@ type LocalParameterError struct{ message string }
 
 func (e *LocalParameterError) Error() string { return e.message }
 
-func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *http.Request, upstream domain.Upstream, raw []byte, stream bool) Result {
+func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *http.Request, upstream domain.Upstream, raw []byte, stream bool) (result Result) {
+	startedAt := a.currentTime()
+	var debugCap debugCappedBuffer
+	var (
+		sentToUpstream      bool
+		retryBodySkipped    bool
+		responseContentType = "-"
+		stage               = "rewrite_model"
+	)
+	// 计时 defer 在 defer body Close 之后、pushAttemptExitLine 退出响应体格式化/序列化之前计算一次 dur：
+	// dur 不含 RetryStatus drain 与退出响应体格式化（含上行请求日志格式化与 Close 耗时），result.Duration 与 ← duration_ms= 共用同一 dur。
+	defer func() {
+		dur := a.currentTime().Sub(startedAt)
+		result.Duration = dur
+		if a.DebugSink != nil {
+			a.pushAttemptExitLine(upstream, result, dur, responseContentType, debugCap.bufBytes(), retryBodySkipped, sentToUpstream, stage)
+		}
+	}()
 	body, err := a.Adapter.RewriteModel(raw, upstream.NativeModel)
 	if err != nil {
 		return Result{Err: &LocalParameterError{message: "rewrite native model"}}
 	}
+	stage = "apply_body"
 	body, err = ApplyUpstreamBody(body, upstream)
 	if err != nil {
 		return Result{Err: &LocalParameterError{message: "apply upstream parameters"}}
 	}
+	stage = "endpoint"
 	endpoint, err := a.Adapter.Endpoint(upstream.BaseURL)
 	if err != nil {
 		return Result{Err: errors.New("build upstream endpoint")}
 	}
+	stage = "new_request"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return Result{Err: errors.New("build upstream request")}
 	}
 	copyRequestHeaders(request.Header, inbound.Header)
 	applyUpstreamHeaders(request.Header, upstream.Headers)
+	stage = "apply_auth"
 	if err := a.Adapter.ApplyAuth(request.Header, upstream); err != nil {
 		return Result{Err: errors.New("apply upstream authentication")}
 	}
 	request.Host = ""
 
 	metrics := domain.AttemptMetrics{RawBytes: int64(len(body))}
-	startedAt := a.currentTime()
+	stage = "transport"
+	sentToUpstream = true
+	a.pushRequestLine(upstream, request, endpoint, body)
 	response, err := a.Client.Do(request)
 	if err != nil {
 		result := Result{Transport: true, Metrics: metrics, Err: errors.New("upstream transport failure")}
@@ -206,8 +237,13 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 		return result
 	}
 	defer response.Body.Close()
+	responseContentType = mediaTypeOf(response.Header.Get("Content-Type"))
+	stage = ""
 	retryAfter := a.Adapter.RetryAfter(response.Header, time.Now().UTC())
 	if a.RetryPolicy.RetryStatus(response.StatusCode) {
+		// 绝不读取/drain，由上方 defer response.Body.Close() 在 return 时单次立即关闭：
+		// 重试故障转移延迟不被慢上游 body 拖住，也不影响下次 TTFT。
+		retryBodySkipped = true
 		return Result{
 			Status:     response.StatusCode,
 			RetryAfter: retryAfter,
@@ -326,6 +362,9 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 				chunk := c.data
 				if a.Capture != nil {
 					_, _ = a.Capture.Write(chunk)
+				}
+				if a.DebugSink != nil {
+					_, _ = debugCap.Write(c.data)
 				}
 				if streaming {
 					observer.Observe(chunk)

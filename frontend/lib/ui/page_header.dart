@@ -15,6 +15,8 @@ class PageHeader extends StatelessWidget {
     this.onCrumbTap,
     this.avatar,
     this.expandedTrailing = false,
+    this.trailingSpacing = 6.0,
+    this.trailingRunSpacing = 6.0,
   });
 
   final String title;
@@ -28,6 +30,10 @@ class PageHeader extends StatelessWidget {
 
   /// 右侧控件较多时占满标题外的剩余宽度并右对齐折行，不挤破页头内边距。
   final bool expandedTrailing;
+
+  /// 仅作用于 expandedTrailing: true 分支右侧 Wrap 的横向/纵向间距（默认 6，不影响其它分支）。
+  final double trailingSpacing;
+  final double trailingRunSpacing;
 
   @override
   Widget build(BuildContext context) {
@@ -64,8 +70,8 @@ class PageHeader extends StatelessWidget {
               child: Wrap(
                 alignment: WrapAlignment.end,
                 crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 6,
-                runSpacing: 6,
+                spacing: trailingSpacing,
+                runSpacing: trailingRunSpacing,
                 children: trailing,
               ),
             ),

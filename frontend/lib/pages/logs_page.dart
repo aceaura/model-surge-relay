@@ -1,16 +1,15 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../api_client.dart';
 import '../models.dart';
 import '../theme.dart';
-import '../ui/auto_refresh.dart';
+import '../ui/confirm_dialog.dart';
 import '../ui/feedback.dart';
-import '../ui/log_filter_bar.dart';
 import '../ui/page_header.dart';
-import '../ui/policy_reason_labels.dart';
-import '../ui/segmented_tabs.dart';
-import 'request_log_detail.dart';
-import 'service_log_tab.dart';
+import '../ui/styled_dropdown.dart';
 
 class LogsPage extends StatefulWidget {
   const LogsPage({
@@ -18,666 +17,583 @@ class LogsPage extends StatefulWidget {
     required this.client,
     this.onOpenSettings,
     this.active = true,
-    this.seed,
-    this.initialFilter = const LogFilter(),
   });
 
   final ApiClient client;
   final VoidCallback? onOpenSettings;
-  final bool active;
 
-  /// Usage and chat navigation can push a new filter without rebuilding the page.
-  final ValueNotifier<LogFilter?>? seed;
-  final LogFilter initialFilter;
+  /// 当前是否停留在本页：离开页签时停轮询，避免后台空转。
+  final bool active;
 
   @override
   State<LogsPage> createState() => _LogsPageState();
 }
 
-class _LogsPageState extends State<LogsPage>
-    with SingleTickerProviderStateMixin {
-  late LogFilter _filter = widget.seed?.value ?? widget.initialFilter;
-  late final TabController _tabController;
-  int _tabIndex = 0;
+class _LogsPageState extends State<LogsPage> {
+  static const _pollInterval = Duration(milliseconds: 1500);
+  static const _entryCap = 2000;
+  static const _levelOptions = ['all', 'info', 'warn', 'error'];
+  static const _levelLabels = {
+    'all': '全部级别',
+    'info': 'info',
+    'warn': 'warn',
+    'error': 'error',
+  };
+  static const _sourceSeed = [
+    'proxy',
+    'resolve',
+    'policy',
+    'chat',
+    'http',
+    'server',
+    'misc',
+  ];
+  static const double _colTime = 64.0;
+  static const double _colLevel = 52.0;
+  static const double _colSource = 68.0;
+  static const double _colGap = 12.0;
+
+  static final _quotedModelRe = RegExp(r'(?:^|\s)model="((?:[^"\\]|\\.)*)"');
+  static final _bareModelRe = RegExp(r'(?:^|\s)model=([^\s"]+)');
+  static final _quotedUpstreamRe = RegExp(
+    r'(?:^|\s)upstream="((?:[^"\\]|\\.)*)"',
+  );
+  static final _bareUpstreamRe = RegExp(r'(?:^|\s)upstream=([^\s"]+)');
+
+  final List<ServiceLogEntry> _entries = [];
+  final ScrollController _scroll = ScrollController();
+  Timer? _timer;
+  int _since = 0;
+  bool _polling = false;
+  int _pollGeneration = 0;
+
+  String _level = 'all';
+  String _modelFilter = 'all';
+  String _upstreamFilter = 'all';
+  String _sourceFilter = 'all';
+
+  List<String> _knownModels = [];
+  List<String> _knownUpstreams = [];
+
+  bool _follow = true;
+  bool _autoPaused = false;
+  bool _loading = true;
+  Object? _error;
+  bool _clearing = false;
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
-    widget.seed?.addListener(_adoptSeed);
+    _scroll.addListener(_onUserScroll);
+    _loadFilterChoices();
+    _reload();
   }
 
   @override
   void didUpdateWidget(LogsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.seed != widget.seed) {
-      oldWidget.seed?.removeListener(_adoptSeed);
-      widget.seed?.addListener(_adoptSeed);
-      _adoptSeed();
-    } else if (oldWidget.initialFilter != widget.initialFilter) {
-      setState(() => _filter = widget.initialFilter);
+    if (oldWidget.active != widget.active) {
+      _syncTimer();
+      if (widget.active) _loadFilterChoices();
     }
   }
 
   @override
   void dispose() {
-    widget.seed?.removeListener(_adoptSeed);
-    _tabController.dispose();
+    _timer?.cancel();
+    _scroll.removeListener(_onUserScroll);
+    _scroll.dispose();
     super.dispose();
   }
 
-  void _adoptSeed() {
-    final seed = widget.seed?.value;
-    if (seed == null || !mounted) return;
+  void _syncTimer() {
+    if (widget.active && _timer == null && _error == null) {
+      _timer = Timer.periodic(_pollInterval, (_) => _poll());
+    } else if (!widget.active && _timer != null) {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+
+  Future<void> _reload() async {
+    final gen = ++_pollGeneration;
     setState(() {
-      _filter = seed;
-      _tabIndex = 0;
+      _loading = true;
+      _error = null;
     });
-    _tabController.animateTo(0);
+    try {
+      final batch = await widget.client.listServiceLogs(
+        since: 0,
+        limit: _entryCap,
+      );
+      if (!mounted || gen != _pollGeneration) return;
+      setState(() {
+        _replaceEntries(batch.entries);
+        _since = batch.next;
+        _loading = false;
+        _error = null;
+      });
+      _followToEnd();
+      _syncTimer();
+    } catch (e) {
+      if (!mounted || gen != _pollGeneration) return;
+      setState(() {
+        _error = e;
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _poll() async {
+    if (_polling || _loading) return;
+    _polling = true;
+    try {
+      final gen = _pollGeneration;
+      final cursor = _since;
+      final batch = await widget.client.listServiceLogs(
+        since: cursor,
+        limit: _entryCap,
+      );
+      if (!mounted || gen != _pollGeneration) return;
+      final hasNewEntries =
+          batch.entries.isNotEmpty &&
+          batch.entries.any(
+            (e) => !_entries.any((existing) => existing.seq == e.seq),
+          );
+      if (!batch.reset && !hasNewEntries && _error == null) {
+        _since = batch.next;
+        return;
+      }
+      setState(() {
+        if (batch.reset) {
+          _replaceEntries(batch.entries);
+        } else {
+          final merged = <int, ServiceLogEntry>{
+            for (final e in _entries) e.seq: e,
+          };
+          for (final e in batch.entries) {
+            merged[e.seq] = e;
+          }
+          final keys = merged.keys.toList()..sort();
+          final start = keys.length > _entryCap ? keys.length - _entryCap : 0;
+          _entries
+            ..clear()
+            ..addAll([for (final k in keys.sublist(start)) merged[k]!]);
+        }
+        _since = batch.next;
+      });
+      _followToEnd();
+    } catch (_) {
+      // 轮询失败静默保留现有列表，下一轮自动重试。
+    } finally {
+      _polling = false;
+    }
+  }
+
+  void _replaceEntries(List<ServiceLogEntry> items) {
+    final map = <int, ServiceLogEntry>{for (final e in items) e.seq: e};
+    final keys = map.keys.toList()..sort();
+    final start = keys.length > _entryCap ? keys.length - _entryCap : 0;
+    _entries
+      ..clear()
+      ..addAll([for (final k in keys.sublist(start)) map[k]!]);
+  }
+
+  Future<void> _loadFilterChoices() async {
+    Future<void> loadUpstreams() async {
+      try {
+        final list = await widget.client.listUpstreams();
+        if (!mounted) return;
+        setState(() {
+          _knownUpstreams = [
+            for (final u in list)
+              if (u.name.isNotEmpty) u.name,
+          ];
+        });
+      } catch (_) {}
+    }
+
+    Future<void> loadDownstreams() async {
+      try {
+        final list = await widget.client.listDownstreams();
+        if (!mounted) return;
+        setState(() {
+          _knownModels = [
+            for (final d in list)
+              if (d.name.isNotEmpty) d.name,
+          ];
+        });
+      } catch (_) {}
+    }
+
+    await Future.wait([loadUpstreams(), loadDownstreams()]);
+  }
+
+  List<String> _choices(
+    List<String> seed,
+    String? Function(ServiceLogEntry) extract,
+  ) {
+    final set = <String>{};
+    for (final s in seed) {
+      if (s.isNotEmpty && s != 'all') set.add(s);
+    }
+    for (final e in _entries) {
+      final v = extract(e);
+      if (v != null && v.isNotEmpty && v != 'all') set.add(v);
+    }
+    return set.toList();
+  }
+
+  String _unquoteGroup(String inner) {
+    try {
+      final decoded = jsonDecode('"$inner"');
+      return decoded is String ? decoded : inner;
+    } catch (_) {
+      return inner;
+    }
+  }
+
+  String? _modelOf(ServiceLogEntry e) {
+    String? v;
+    final m = _quotedModelRe.firstMatch(e.message);
+    if (m != null) {
+      v = _unquoteGroup(m.group(1)!);
+    } else {
+      final b = _bareModelRe.firstMatch(e.message);
+      if (b != null) v = b.group(1);
+    }
+    if (v == null || v.isEmpty || v == '-') return null;
+    return v;
+  }
+
+  String? _upstreamOf(ServiceLogEntry e) {
+    String? v;
+    final m = _quotedUpstreamRe.firstMatch(e.message);
+    if (m != null) {
+      v = _unquoteGroup(m.group(1)!);
+    } else {
+      final b = _bareUpstreamRe.firstMatch(e.message);
+      if (b != null) v = b.group(1);
+    }
+    if (v == null || v.isEmpty || v == '-') return null;
+    return v;
+  }
+
+  List<ServiceLogEntry> get _filtered => _entries.where((e) {
+    if (_level != 'all' && e.level != _level) return false;
+    if (_sourceFilter != 'all' && e.source != _sourceFilter) return false;
+    if (_modelFilter != 'all' && _modelOf(e) != _modelFilter) return false;
+    if (_upstreamFilter != 'all' && _upstreamOf(e) != _upstreamFilter) {
+      return false;
+    }
+    return true;
+  }).toList();
+
+  void _followToEnd() {
+    if (!_follow) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+    });
+  }
+
+  void _onUserScroll() {
+    if (!_scroll.hasClients) return;
+    final p = _scroll.position;
+    final atEnd = p.pixels >= p.maxScrollExtent - 40;
+    if (_follow && !atEnd) {
+      setState(() {
+        _follow = false;
+        _autoPaused = true;
+      });
+    } else if (!_follow && _autoPaused && atEnd) {
+      setState(() {
+        _follow = true;
+        _autoPaused = false;
+      });
+    }
+  }
+
+  Future<void> _clear() async {
+    if (_clearing) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => const ConfirmDialog(
+        title: '清空日志',
+        message: '将清空服务端缓冲中本次运行的日志，界面上已展示的内容一并消失。',
+        confirmLabel: '清空',
+        severity: ConfirmSeverity.warning,
+      ),
+    );
+    if (ok != true) return;
+    if (!mounted) return;
+    setState(() => _clearing = true);
+    try {
+      await widget.client.clearServiceLogs();
+      if (!mounted) return;
+      setState(() {
+        _pollGeneration++;
+        _entries.clear();
+        _since = 0;
+      });
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _clearing = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final t = context.tokens;
     return Column(
       children: [
         PageHeader(
           title: '日志',
+          count: _filtered.length,
+          expandedTrailing: true,
+          trailingSpacing: 8,
+          trailingRunSpacing: 8,
           trailing: [
-            if (_tabIndex == 0) ...[
-              LogFilterField(
-                field: 'source',
-                filter: _filter,
-                onChanged: (filter) => setState(() => _filter = filter),
-              ),
-              const SizedBox(width: 8),
-            ],
-            SegmentedTabs(
-              items: const [
-                SegmentedTabItem(label: '请求日志'),
-                SegmentedTabItem(label: '服务日志'),
+            StyledDropdown(
+              key: const ValueKey('logs-source-filter'),
+              value: _sourceFilter,
+              options: [
+                'all',
+                ..._choices(_sourceSeed.toList(), (e) => e.source),
               ],
-              selectedIndex: _tabIndex,
-              onSelected: (index) {
-                _tabController.animateTo(index);
-                setState(() => _tabIndex = index);
-              },
+              labelOf: (o) => o == 'all' ? '全部来源' : o,
+              onChanged: (v) => setState(() => _sourceFilter = v ?? 'all'),
+              fitContent: true,
+              maxFitWidth: 124,
+            ),
+            StyledDropdown(
+              key: const ValueKey('logs-upstream-filter'),
+              value: _upstreamFilter,
+              options: ['all', ..._choices(_knownUpstreams, _upstreamOf)],
+              labelOf: (o) => o == 'all' ? '全部上游' : o,
+              onChanged: (v) => setState(() => _upstreamFilter = v ?? 'all'),
+              fitContent: true,
+              maxFitWidth: 124,
+            ),
+            StyledDropdown(
+              key: const ValueKey('logs-model-filter'),
+              value: _modelFilter,
+              options: ['all', ..._choices(_knownModels, _modelOf)],
+              labelOf: (o) => o == 'all' ? '全部模型' : o,
+              onChanged: (v) => setState(() => _modelFilter = v ?? 'all'),
+              fitContent: true,
+              maxFitWidth: 124,
+            ),
+            StyledDropdown(
+              key: const ValueKey('logs-level-filter'),
+              value: _level,
+              options: _levelOptions,
+              labelOf: (o) => _levelLabels[o] ?? o,
+              onChanged: (v) => setState(() => _level = v ?? 'all'),
+              fitContent: true,
+              maxFitWidth: 124,
+            ),
+            Tooltip(
+              message: _follow ? '自动跟随：开（点击释放）' : '自动跟随：关（点击激活）',
+              child: OutlinedButton(
+                key: const Key('logs-follow-button'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: _follow ? t.primaryInk : null,
+                ),
+                onPressed: () {
+                  setState(() {
+                    _follow = !_follow;
+                    _autoPaused = false;
+                  });
+                  if (_follow) _followToEnd();
+                },
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      _follow
+                          ? Icons.vertical_align_bottom_rounded
+                          : Icons.pause_circle_outline_rounded,
+                      size: 15,
+                    ),
+                    const SizedBox(width: 6),
+                    const Text('跟随'),
+                  ],
+                ),
+              ),
+            ),
+            OutlinedButton(
+              key: const Key('logs-clear-button'),
+              onPressed: _clear,
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.delete_sweep_outlined, size: 15),
+                  SizedBox(width: 6),
+                  Text('清空'),
+                ],
+              ),
             ),
           ],
         ),
         Expanded(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
-            child: IndexedStack(
-              index: _tabIndex,
-              children: [
-                _RequestLogsTab(
-                  client: widget.client,
-                  active: widget.active && _tabIndex == 0,
-                  filter: _filter,
-                  onFilterChanged: (filter) => setState(() => _filter = filter),
-                  onOpenSettings: widget.onOpenSettings,
-                ),
-                ServiceLogTab(
-                  client: widget.client,
-                  active: widget.active && _tabIndex == 1,
-                  onOpenSettings: widget.onOpenSettings,
-                ),
-              ],
-            ),
+            child: _body(t),
           ),
         ),
       ],
     );
   }
-}
 
-class _RequestLogsTab extends StatefulWidget {
-  const _RequestLogsTab({
-    required this.client,
-    required this.active,
-    required this.filter,
-    required this.onFilterChanged,
-    this.onOpenSettings,
-  });
-
-  final ApiClient client;
-  final bool active;
-  final LogFilter filter;
-  final ValueChanged<LogFilter> onFilterChanged;
-  final VoidCallback? onOpenSettings;
-
-  @override
-  State<_RequestLogsTab> createState() => _RequestLogsTabState();
-}
-
-class _RequestLogsTabState extends State<_RequestLogsTab> {
-  final _requestIdController = TextEditingController();
-  List<RequestLogSummary>? _logs;
-  List<Downstream> _downstreams = const [];
-  List<Policy> _policies = const [];
-  List<Upstream> _upstreams = const [];
-  String? _nextCursor;
-  Object? _error;
-  Object? _optionsError;
-  bool _loading = false;
-  bool _loadingMore = false;
-  bool _clearing = false;
-  int _generation = 0;
-  int _autoRefreshSeconds = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _requestIdController.text = widget.filter.requestId ?? '';
-    if (widget.active) {
-      _load();
-      _loadOptions();
+  Widget _body(AppTokens t) {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
     }
-  }
-
-  @override
-  void didUpdateWidget(_RequestLogsTab oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.filter != widget.filter) {
-      final requestId = widget.filter.requestId ?? '';
-      if (_requestIdController.text != requestId) {
-        _requestIdController.value = TextEditingValue(
-          text: requestId,
-          selection: TextSelection.collapsed(offset: requestId.length),
-        );
-      }
-      if (widget.active) _load();
-    }
-    if (!oldWidget.active && widget.active) {
-      _load();
-      _loadOptions();
-    }
-  }
-
-  @override
-  void dispose() {
-    _requestIdController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _loadOptions() async {
-    final downstreamsFuture = widget.client.listDownstreams();
-    final policiesFuture = widget.client.listPolicies();
-    final upstreamsFuture = widget.client.listUpstreams();
-    try {
-      final downstreams = await downstreamsFuture;
-      final policies = await policiesFuture;
-      final upstreams = await upstreamsFuture;
-      if (!mounted) return;
-      setState(() {
-        _downstreams = downstreams;
-        _policies = policies;
-        _upstreams = upstreams;
-        _optionsError = null;
-      });
-    } catch (error) {
-      if (mounted) setState(() => _optionsError = error);
-    }
-  }
-
-  Future<void> _load({bool loadMore = false}) async {
-    if (loadMore) {
-      if (_loading || _loadingMore || _nextCursor == null) return;
-    }
-    final generation = loadMore ? _generation : ++_generation;
-    setState(() {
-      if (loadMore) {
-        _loadingMore = true;
-      } else {
-        _loading = true;
-        _loadingMore = false;
-      }
-      _error = null;
-    });
-    try {
-      final page = await widget.client.listRequestLogs(
-        widget.filter,
-        cursor: loadMore ? _nextCursor : null,
-        limit: 50,
+    if (_error != null) {
+      return ErrorPanel(
+        error: _error!,
+        onRetry: _reload,
+        onOpenSettings: widget.onOpenSettings,
       );
-      if (!mounted || generation != _generation) return;
-      setState(() {
-        _logs = loadMore ? [...?_logs, ...page.items] : page.items;
-        _nextCursor = page.nextCursor;
-      });
-    } catch (error) {
-      if (mounted && generation == _generation) {
-        setState(() => _error = error);
-      }
-    } finally {
-      if (mounted && generation == _generation) {
-        setState(() {
-          _loading = false;
-          _loadingMore = false;
-        });
-      }
     }
-  }
-
-  Future<void> _clear() async {
-    if (_clearing) return;
-    final confirmed = await confirm(
-      context,
-      title: '清空全部请求日志？',
-      message: '将永久删除全部请求日志及其路由尝试记录，不影响服务日志。此操作无法撤销。',
-      confirmLabel: '确认清空',
-    );
-    if (!confirmed || !mounted) return;
-    setState(() => _clearing = true);
-    try {
-      await widget.client.clearRequestLogs();
-      if (!mounted) return;
-      await _load();
-      if (mounted) showInfo(context, '请求日志已清空');
-    } catch (error) {
-      if (mounted) showError(context, error);
-    } finally {
-      if (mounted) setState(() => _clearing = false);
+    final rows = _filtered;
+    if (rows.isEmpty) {
+      return Center(
+        child: Text(
+          _entries.isEmpty ? '暂无日志条目，服务产生事件后会自动出现' : '当前筛选条件下暂无日志',
+          style: TextStyle(fontSize: 13, color: t.faint),
+        ),
+      );
     }
-  }
-
-  void _lookupRequestId() {
-    final value = _requestIdController.text.trim();
-    final next = widget.filter.copyWith(
-      requestId: value.isEmpty ? null : value,
-    );
-    if (next == widget.filter) {
-      _load();
-    } else {
-      widget.onFilterChanged(next);
-    }
-  }
-
-  Future<void> _openDetail(RequestLogSummary log) async {
-    await showDialog<void>(
-      context: context,
-      barrierColor: Colors.black26,
-      builder: (dialogContext) => Align(
-        alignment: Alignment.centerRight,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 560),
-          child: SizedBox(
-            width: MediaQuery.sizeOf(dialogContext).width,
-            height: double.infinity,
-            child: Material(
-              elevation: 16,
-              child: RequestLogDetailDrawer(
-                client: widget.client,
-                requestId: log.id,
-                onClose: () => Navigator.of(dialogContext).pop(),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.tokens;
-    final logs = _logs;
-    return Column(
-      children: [
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              LogFilterField(
-                field: 'range',
-                filter: widget.filter,
-                onChanged: widget.onFilterChanged,
-              ),
-              LogFilterField(
-                field: 'downstream',
-                filter: widget.filter,
-                onChanged: widget.onFilterChanged,
-                downstreams: _downstreams,
-              ),
-              LogFilterField(
-                field: 'policy',
-                filter: widget.filter,
-                onChanged: widget.onFilterChanged,
-                policies: _policies,
-              ),
-              LogFilterField(
-                field: 'upstream',
-                filter: widget.filter,
-                onChanged: widget.onFilterChanged,
-                upstreams: _upstreams,
-              ),
-              LogFilterField(
-                field: 'status',
-                filter: widget.filter,
-                onChanged: widget.onFilterChanged,
-              ),
-              LogFilterField(
-                field: 'retried',
-                filter: widget.filter,
-                onChanged: widget.onFilterChanged,
-              ),
-              SizedBox(
-                width: 220,
-                child: TextField(
-                  key: const Key('request-id-search'),
-                  controller: _requestIdController,
-                  onSubmitted: (_) => _lookupRequestId(),
-                  decoration: InputDecoration(
-                    hintText: 'request_id 精确查找',
-                    isDense: true,
-                    constraints: const BoxConstraints(
-                      minHeight: 34,
-                      maxHeight: 34,
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 0,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    prefixIcon: const Icon(Icons.search, size: 16),
-                    prefixIconConstraints: const BoxConstraints(
-                      minWidth: 30,
-                      minHeight: 34,
-                    ),
-                    suffixIcon: IconButton(
-                      key: const Key('request-id-search-submit'),
-                      tooltip: '查找',
-                      onPressed: _lookupRequestId,
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(
-                        minWidth: 30,
-                        minHeight: 34,
-                      ),
-                      icon: const Icon(Icons.arrow_forward, size: 15),
-                    ),
-                  ),
-                ),
-              ),
-              AutoRefresh(
-                seconds: _autoRefreshSeconds,
-                active: widget.active,
-                onChanged: (seconds) =>
-                    setState(() => _autoRefreshSeconds = seconds),
-                onRefresh: _load,
-              ),
-              OutlinedButton.icon(
-                key: const Key('refresh-request-logs'),
-                onPressed: _loading ? null : () => _load(),
-                style: compactToolbarButtonStyle(),
-                icon: const Icon(Icons.refresh, size: 14),
-                label: const Text('刷新'),
-              ),
-              OutlinedButton.icon(
-                key: const Key('clear-request-logs'),
-                onPressed: _clearing ? null : _clear,
-                style: compactToolbarButtonStyle(),
-                icon: _clearing
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.delete_sweep_outlined, size: 14),
-                label: const Text('清空'),
-              ),
-              if (_loading && logs != null)
-                const SizedBox(
-                  width: 17,
-                  height: 17,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-            ],
-          ),
-        ),
-        if (_optionsError != null)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: _loadOptions,
-              icon: const Icon(Icons.warning_amber_rounded, size: 15),
-              label: Text('筛选选项加载失败：${describeError(_optionsError!)}'),
-            ),
-          ),
-        if (_error != null && logs != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    describeError(_error!),
-                    style: TextStyle(color: t.danger, fontSize: 12),
-                  ),
-                ),
-                TextButton(onPressed: () => _load(), child: const Text('重试')),
-              ],
-            ),
-          ),
-        const SizedBox(height: 10),
-        Expanded(
-          child: logs == null && _error != null
-              ? ErrorPanel(
-                  error: _error!,
-                  onRetry: () => _load(),
-                  onOpenSettings: widget.onOpenSettings,
-                )
-              : logs == null
-              ? const Center(child: CircularProgressIndicator())
-              : logs.isEmpty
-              ? _empty()
-              : Container(
-                  decoration: BoxDecoration(
-                    color: t.surface,
-                    border: Border.all(color: t.border),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    children: [
-                      Expanded(
-                        child: SingleChildScrollView(
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: _table(logs),
-                          ),
-                        ),
-                      ),
-                      if (_nextCursor != null)
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            border: Border(top: BorderSide(color: t.border)),
-                          ),
-                          child: Center(
-                            child: OutlinedButton.icon(
-                              key: const Key('load-more-request-logs'),
-                              onPressed: _loadingMore
-                                  ? null
-                                  : () => _load(loadMore: true),
-                              icon: _loadingMore
-                                  ? const SizedBox(
-                                      width: 15,
-                                      height: 15,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(Icons.expand_more, size: 15),
-                              label: Text(_loadingMore ? '加载中…' : '加载更多'),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-        ),
-      ],
-    );
-  }
-
-  Widget _empty() {
-    final t = context.tokens;
-    return Center(
+    return Card(
+      clipBehavior: Clip.antiAlias,
       child: Column(
-        mainAxisSize: MainAxisSize.min,
         children: [
-          Text('该区间暂无请求', style: TextStyle(fontSize: 13, color: t.faint)),
-          if (widget.filter.requestId?.isNotEmpty ?? false) ...[
-            const SizedBox(height: 6),
-            Text(
-              '请核对完整 request_id 或调整其他筛选条件',
-              style: TextStyle(color: t.faint, fontSize: 12),
+          _columnHead(t),
+          const Divider(height: 1),
+          Expanded(
+            child: ListView.separated(
+              key: const Key('service-log-list'),
+              controller: _scroll,
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              itemCount: rows.length,
+              separatorBuilder: (_, _) =>
+                  const Divider(height: 1, indent: 16, endIndent: 16),
+              itemBuilder: (_, i) => _row(t, rows[i]),
             ),
-          ],
+          ),
         ],
       ),
     );
   }
 
-  Widget _table(List<RequestLogSummary> logs) {
-    final t = context.tokens;
-    return DataTable(
-      headingRowColor: WidgetStatePropertyAll(t.bg),
-      headingTextStyle: TextStyle(
-        fontSize: 12,
-        fontWeight: FontWeight.w600,
-        color: t.faint,
-      ),
-      dataTextStyle: TextStyle(fontSize: 12, color: t.ink),
-      headingRowHeight: 40,
-      dataRowMinHeight: 42,
-      dataRowMaxHeight: 48,
-      dividerThickness: 1,
-      border: TableBorder(horizontalInside: BorderSide(color: t.border)),
-      columnSpacing: 20,
-      horizontalMargin: 16,
-      columns: const [
-        DataColumn(label: Text('时间')),
-        DataColumn(label: Text('来源')),
-        DataColumn(label: Text('下游')),
-        DataColumn(label: Text('分组')),
-        DataColumn(label: Text('最终上游')),
-        DataColumn(label: Text('尝试'), numeric: true),
-        DataColumn(label: Text('状态')),
-        DataColumn(label: Text('首字节'), numeric: true),
-        DataColumn(label: Text('总耗时'), numeric: true),
-        DataColumn(label: Text('输入 / 输出 tokens'), numeric: true),
-      ],
-      rows: [
-        for (final log in logs)
-          DataRow(
-            key: ValueKey('request-log-row-${log.id}'),
-            cells: [
-              _cell(log, Text(_stamp(log.createdAt))),
-              _cell(log, Text(_sourceLabel(log.source))),
-              _cell(log, _nameCell(log.downstreamName, log.downstreamId)),
-              _cell(log, _nameCell(log.policyName, log.policyId)),
-              _cell(log, _nameCell(log.upstreamName, log.upstreamId)),
-              _cell(log, Text('${log.attempts}')),
-              _cell(log, _status(log)),
-              _cell(log, Text(log.ttfbMs == null ? '—' : '${log.ttfbMs} ms')),
-              _cell(log, Text('${log.durationMs} ms')),
-              _cell(
-                log,
-                Tooltip(
-                  message: '缓存读取 ${log.cacheReadTokens} tokens',
-                  child: Text('${log.inputTokens} / ${log.outputTokens}'),
-                ),
-              ),
-            ],
+  Widget _columnHead(AppTokens t) {
+    const head = TextStyle(fontSize: 11, fontWeight: FontWeight.w600);
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      color: t.bg,
+      child: const Row(
+        children: [
+          SizedBox(
+            width: _colTime,
+            child: Text('时间', style: head),
           ),
-      ],
-    );
-  }
-
-  DataCell _cell(RequestLogSummary log, Widget child) =>
-      DataCell(child, onTap: () => _openDetail(log));
-
-  Widget _nameCell(String? name, String? id) {
-    final label = name?.isNotEmpty == true ? name! : id;
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 180),
-      child: Text(
-        label?.isNotEmpty == true ? label! : '—',
-        overflow: TextOverflow.ellipsis,
+          SizedBox(width: _colGap),
+          SizedBox(
+            width: _colLevel,
+            child: Text('级别', style: head),
+          ),
+          SizedBox(width: _colGap),
+          SizedBox(
+            width: _colSource,
+            child: Text('来源', style: head),
+          ),
+          SizedBox(width: _colGap),
+          Text('内容', style: head),
+        ],
       ),
     );
   }
 
-  Widget _status(RequestLogSummary log) {
-    final t = context.tokens;
-    final errorColor = Theme.of(context).colorScheme.error;
-    final passthrough =
-        isClientPassthroughStatus(log.status, log.statusClass) ||
-        log.statusClass == 'client_error';
-    final clientLabel = clientErrorSemanticLabelZh(
-      log.status,
-      errorCode: log.errorCode,
-    );
-    final (label, color) = switch (log.statusClass) {
-      'success' => (statusClassLabelZh('success'), t.success),
-      'client_error' => (clientLabel, t.warnInk),
-      'rejected' => (statusClassLabelZh('rejected'), t.warnInk),
-      'canceled' => (statusClassLabelZh('canceled'), t.dim),
-      'upstream_error' => (statusClassLabelZh('upstream_error'), errorColor),
-      _ when log.statusClass.isNotEmpty => (log.statusClass, errorColor),
-      _ when log.status >= 200 && log.status < 300 => ('成功', t.success),
-      _
-          when log.status >= 400 &&
-              log.status < 500 &&
-              log.status != 401 &&
-              log.status != 403 &&
-              log.status != 429 =>
-        (clientLabel, t.warnInk),
-      _ when log.status >= 400 && log.status < 500 => (
-        statusClassLabelZh('rejected'),
-        t.warnInk,
+  Widget _row(AppTokens t, ServiceLogEntry e) {
+    final time = e.time == null ? '--:--:--' : _formatTime(e.time!.toLocal());
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 5, 16, 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: _colTime,
+            child: Text(
+              time,
+              style: TextStyle(
+                fontSize: 11.5,
+                color: t.faint,
+                fontFamily: AppConst.fontMono,
+              ),
+            ),
+          ),
+          const SizedBox(width: _colGap),
+          SizedBox(
+            width: _colLevel,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: _levelChip(t, e.level),
+            ),
+          ),
+          const SizedBox(width: _colGap),
+          SizedBox(
+            width: _colSource,
+            child: Text(
+              e.source,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                color: t.dim,
+                fontFamily: AppConst.fontMono,
+              ),
+            ),
+          ),
+          const SizedBox(width: _colGap),
+          Expanded(
+            child: SelectableText(
+              e.message,
+              style: TextStyle(fontSize: 12.5, color: t.ink, height: 1.45),
+            ),
+          ),
+        ],
       ),
-      _ => (statusClassLabelZh('upstream_error'), errorColor),
+    );
+  }
+
+  static String _formatTime(DateTime at) {
+    String p2(int v) => v.toString().padLeft(2, '0');
+    return '${p2(at.hour)}:${p2(at.minute)}:${p2(at.second)}';
+  }
+
+  Widget _levelChip(AppTokens t, String level) {
+    final (bg, fg) = switch (level) {
+      'warn' => (t.warn.withValues(alpha: .14), t.warn),
+      'error' => (t.dangerSoft, t.danger),
+      _ => (t.bg, t.dim),
     };
-    final errorMessage = log.errorMessage?.trim() ?? '';
-    final tooltipMessage = passthrough
-        ? (errorMessage.isEmpty
-              ? clientErrorExplanationZh(log.status, errorCode: log.errorCode)
-              : '${clientErrorExplanationZh(log.status, errorCode: log.errorCode)}\n上游返回信息：$errorMessage')
-        : (log.errorMessage ?? log.errorCode ?? 'HTTP ${log.status}');
-    return Tooltip(
-      message: tooltipMessage,
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(6),
+      ),
       child: Text(
-        log.statusClass == 'upstream_error'
-            ? '$label (${log.status})'
-            : '$label ${log.status}',
+        level,
         style: TextStyle(
-          color: color,
-          fontSize: 12,
-          fontWeight: FontWeight.w500,
+          fontSize: 10.5,
+          fontWeight: FontWeight.w600,
+          color: fg,
+          fontFamily: AppConst.fontMono,
         ),
       ),
     );
   }
 }
-
-String _stamp(DateTime? value) {
-  if (value == null) return '—';
-  final local = value.toLocal();
-  String two(int number) => number.toString().padLeft(2, '0');
-  return '${local.month}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
-}
-
-String _sourceLabel(String source) => switch (source) {
-  'gateway' => '网关',
-  'chat' => '对话',
-  _ => source.isEmpty ? '—' : source,
-};
