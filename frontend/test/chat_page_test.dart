@@ -468,7 +468,7 @@ void main() {
 
     expect(find.text('新建会话'), findsNothing);
     expect(find.byKey(const Key('chat-session-s2')), findsOneWidget);
-    expect(find.text('向当前模型提问'), findsOneWidget);
+    expect(find.text('向当前模型提问，支持 Ctrl+V 粘贴截图'), findsOneWidget);
     final downstreamPicker = tester.widget<StyledDropdown>(
       find.byKey(const Key('chat-downstream-picker')),
     );
@@ -551,7 +551,7 @@ void main() {
     await tester.tap(find.text('确认清除'));
     await tester.pumpAndSettle();
     expect(server.messages, isEmpty);
-    expect(find.text('向当前模型提问'), findsOneWidget);
+    expect(find.text('向当前模型提问，支持 Ctrl+V 粘贴截图'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('chat-session-delete-s1')));
     await tester.pumpAndSettle();
@@ -1239,5 +1239,55 @@ void main() {
     await tester.tap(find.byKey(const Key('chat-image-preview-close')));
     await _advance(tester);
     expect(find.byKey(const Key('chat-image-preview')), findsNothing);
+  });
+
+  testWidgets('输入卡对齐 Upstream 排版：内框圆角、附件钮在发送钮左、窄窗折行不溢出', (tester) async {
+    await _pump(tester, _Server());
+    await _advance(tester);
+
+    final cardFinder = find.byKey(const Key('chat-input-card'));
+    final inputFinder = find.byKey(const Key('chat-input'));
+    final attachFinder = find.byKey(const Key('chat-attach-image'));
+    final sendFinder = find.byKey(const Key('chat-send'));
+    final protocolFinder = find.byKey(const Key('chat-protocol-picker'));
+
+    final cardRect = tester.getRect(cardFinder);
+    final inputRect = tester.getRect(inputFinder);
+    expect(
+      cardRect.contains(inputRect.topLeft) &&
+          cardRect.contains(inputRect.bottomRight),
+      isTrue,
+    );
+    expect(inputRect.bottom <= tester.getTopLeft(attachFinder).dy, isTrue);
+
+    final decorator = tester.widget<InputDecorator>(
+      find.descendant(of: inputFinder, matching: find.byType(InputDecorator)),
+    );
+    expect(decorator.decoration.enabledBorder, isA<OutlineInputBorder>());
+
+    final attachLeft = tester.getTopLeft(attachFinder).dx;
+    expect(
+      attachLeft > tester.getTopRight(protocolFinder).dx,
+      isTrue,
+      reason: '附件钮位于下拉胶囊右侧',
+    );
+    expect(
+      tester.getTopRight(attachFinder).dx <= tester.getTopLeft(sendFinder).dx,
+      isTrue,
+    );
+    expect(
+      (tester.getCenter(attachFinder).dy - tester.getCenter(sendFinder).dy)
+          .abs(),
+      lessThan(8),
+    );
+
+    for (final width in [1000.0, 880.0]) {
+      tester.view.physicalSize = Size(width, 900);
+      await _advance(tester);
+      expect(tester.takeException(), isNull, reason: '窄窗宽度 $width 不应溢出');
+      final narrowCard = tester.getRect(cardFinder);
+      expect(tester.getRect(sendFinder).right <= narrowCard.right, isTrue);
+      expect(tester.getRect(attachFinder).right <= narrowCard.right, isTrue);
+    }
   });
 }

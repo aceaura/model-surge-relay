@@ -866,7 +866,10 @@ class _ChatPageState extends State<ChatPage> {
           children: [
             Icon(Icons.forum_outlined, size: 40, color: t.faint),
             const SizedBox(height: 12),
-            Text('向当前模型提问', style: TextStyle(fontSize: 13, color: t.faint)),
+            Text(
+              '向当前模型提问，支持 Ctrl+V 粘贴截图',
+              style: TextStyle(fontSize: 13, color: t.faint),
+            ),
           ],
         ),
       );
@@ -898,46 +901,58 @@ class _ChatPageState extends State<ChatPage> {
   Widget _pendingThumb(int index) {
     final t = context.tokens;
     final image = _pending[index];
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: t.bg,
-        border: Border.all(color: t.border),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+    return SizedBox(
+      width: 62,
+      height: 62,
+      child: Stack(
+        clipBehavior: Clip.none,
         children: [
           InkWell(
             key: Key('chat-pending-image-$index'),
-            borderRadius: BorderRadius.circular(5),
+            borderRadius: BorderRadius.circular(8),
             onTap: () => _openImagePreview(context, image.bytes),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(5),
-              child: Image.memory(
-                image.bytes,
-                width: 52,
-                height: 52,
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => const SizedBox(
-                  width: 52,
-                  height: 52,
-                  child: Center(
-                    child: Icon(Icons.broken_image_outlined, size: 20),
+            child: Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                border: Border.all(color: t.border),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(7),
+                child: Image.memory(
+                  image.bytes,
+                  width: 56,
+                  height: 56,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => const SizedBox(
+                    width: 56,
+                    height: 56,
+                    child: Center(
+                      child: Icon(Icons.broken_image_outlined, size: 20),
+                    ),
                   ),
                 ),
               ),
             ),
           ),
-          IconButton(
-            key: Key('chat-remove-pending-$index'),
-            tooltip: '移除图片',
-            onPressed: _sending ? null : () => _removePending(index),
-            icon: const Icon(Icons.close_rounded, size: 15),
-            splashRadius: 14,
-            visualDensity: VisualDensity.compact,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+          Positioned(
+            top: -4,
+            right: 0,
+            child: GestureDetector(
+              key: Key('chat-remove-pending-$index'),
+              onTap: _sending ? null : () => _removePending(index),
+              child: Container(
+                width: 18,
+                height: 18,
+                decoration: BoxDecoration(
+                  color: t.ink,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: t.surface, width: 1.5),
+                ),
+                child: Icon(Icons.close, size: 11, color: t.surface),
+              ),
+            ),
           ),
         ],
       ),
@@ -959,199 +974,222 @@ class _ChatPageState extends State<ChatPage> {
       borderRadius: BorderRadius.circular(16),
       borderSide: BorderSide.none,
     );
-    return Container(
-      key: const Key('chat-input-card'),
-      margin: const EdgeInsets.fromLTRB(20, 4, 20, 16),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: t.surface,
-        border: Border.all(color: t.border),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (_pending.isNotEmpty) ...[
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (var i = 0; i < _pending.length; i++) _pendingThumb(i),
-              ],
-            ),
-            const SizedBox(height: 8),
-          ],
-          Focus(
-            onKeyEvent: _onInputKey,
-            child: TextField(
-              key: const Key('chat-input'),
-              controller: _input,
-              enabled: session != null && !_sessionBusy,
-              minLines: 1,
-              maxLines: 5,
-              keyboardType: TextInputType.multiline,
-              textInputAction: TextInputAction.newline,
-              decoration: InputDecoration(
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                disabledBorder: InputBorder.none,
-                isCollapsed: true,
-                hintText: _sending
-                    ? '正在思考，请稍候…'
-                    : '输入消息… Enter 发送，Shift+Enter 换行',
-              ),
-              onChanged: (_) => setState(() {}),
-            ),
-          ),
-          if (_effortConflict) ...[
-            const SizedBox(height: 8),
-            Row(
-              key: const Key('chat-effort-conflict'),
-              children: [
-                Icon(Icons.warning_amber_rounded, size: 16, color: t.danger),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    '当前图片/历史与所选推理档不兼容，未发送；请调整档位',
-                    style: TextStyle(fontSize: 12, color: t.dangerInk),
-                  ),
-                ),
-              ],
-            ),
-          ],
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              IconButton(
-                key: const Key('chat-attach-image'),
-                tooltip: '添加图片',
-                onPressed: _sending || _sessionBusy ? null : _pickImages,
-                icon: Icon(Icons.attach_file_rounded, size: 19, color: t.dim),
-                splashRadius: 18,
-                visualDensity: VisualDensity.compact,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-              ),
-              const SizedBox(width: 6),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+      child: Container(
+        key: const Key('chat-input-card'),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: t.surface,
+          border: Border.all(color: t.border),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_pending.isNotEmpty) ...[
               SizedBox(
-                width: 200,
-                child: StyledDropdown(
-                  key: const Key('chat-downstream-picker'),
-                  value: downstreamId,
-                  options: [
-                    for (final downstream in _enabledDownstreams) downstream.id,
+                height: 66,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.only(top: 6),
+                  children: [
+                    for (var i = 0; i < _pending.length; i++)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 10),
+                        child: _pendingThumb(i),
+                      ),
                   ],
-                  labelOf: _downstreamLabel,
-                  showValue: downstreamId != null,
-                  enabled: selectorsEnabled,
-                  dropUp: true,
-                  decoration: InputDecoration(
-                    isDense: true,
-                    filled: true,
-                    fillColor: t.bg,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    border: capsuleBorder,
-                  ),
-                  onChanged: (value) {
-                    if (value == null) return;
-                    final supported = _protocolsFor(value);
-                    setState(() {
-                      _newDownstreamId = value;
-                      _newProtocol = supported.isEmpty ? null : supported.first;
-                      _restoreEffort();
-                    });
-                  },
                 ),
               ),
-              if (protocolOptions.isNotEmpty) ...[
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 136,
-                  child: StyledDropdown(
-                    key: const Key('chat-effort-picker'),
-                    value: _effort,
-                    options: effortOptions,
-                    labelOf: (value) => value.isEmpty ? '自动（不指定）' : value,
-                    enabled: selectorsEnabled,
-                    dropUp: true,
-                    decoration: InputDecoration(
-                      isDense: true,
-                      filled: true,
-                      fillColor: t.bg,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      border: capsuleBorder,
-                    ),
-                    onChanged: (value) {
-                      final next = value ?? '';
-                      setState(() {
-                        _effort = next;
-                        _effortByRoute[_effortRouteKey(
-                              _newDownstreamId,
-                              _newProtocol,
-                            )] =
-                            next;
-                      });
-                    },
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Icon(Icons.info_outline_rounded, size: 12, color: t.faint),
+                  const SizedBox(width: 4),
+                  Text(
+                    '图片需模型支持视觉输入，最多 $maxPendingImages 张（支持 Ctrl+V 粘贴）',
+                    style: TextStyle(fontSize: 11, color: t.faint),
                   ),
-                ),
-              ],
-              if (protocolOptions.isNotEmpty) ...[
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 108,
-                  child: StyledDropdown(
-                    key: const Key('chat-protocol-picker'),
-                    value: protocol,
-                    options: protocolOptions,
-                    labelOf: protocolLabel,
-                    enabled: selectorsEnabled,
-                    dropUp: true,
-                    decoration: InputDecoration(
-                      isDense: true,
-                      filled: true,
-                      fillColor: t.bg,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      border: capsuleBorder,
-                    ),
-                    onChanged: (value) => setState(() {
-                      _newProtocol = value;
-                      _restoreEffort();
-                    }),
-                  ),
-                ),
-              ],
-              const Spacer(),
-              FilledButton(
-                key: const Key('chat-send'),
-                onPressed: _canSend ? _send : null,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(34, 34),
-                  padding: EdgeInsets.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  shape: const CircleBorder(),
-                ),
-                child: _sending
-                    ? const SizedBox(
-                        width: 15,
-                        height: 15,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.send_rounded, size: 16),
+                ],
               ),
             ],
-          ),
-        ],
+            Focus(
+              onKeyEvent: _onInputKey,
+              child: TextField(
+                key: const Key('chat-input'),
+                controller: _input,
+                enabled: session != null && !_sessionBusy,
+                minLines: 1,
+                maxLines: 5,
+                keyboardType: TextInputType.multiline,
+                textInputAction: TextInputAction.newline,
+                decoration: InputDecoration(
+                  border: InputBorder.none,
+                  isCollapsed: true,
+                  hintText: _sending
+                      ? '正在思考，请稍候…'
+                      : '输入消息… Enter 发送，Shift+Enter 换行',
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+            if (_effortConflict) ...[
+              const SizedBox(height: 8),
+              Row(
+                key: const Key('chat-effort-conflict'),
+                children: [
+                  Icon(Icons.warning_amber_rounded, size: 16, color: t.danger),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '当前图片/历史与所选推理档不兼容，未发送；请调整档位',
+                      style: TextStyle(fontSize: 12, color: t.dangerInk),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      SizedBox(
+                        width: 200,
+                        child: StyledDropdown(
+                          key: const Key('chat-downstream-picker'),
+                          value: downstreamId,
+                          options: [
+                            for (final downstream in _enabledDownstreams)
+                              downstream.id,
+                          ],
+                          labelOf: _downstreamLabel,
+                          showValue: downstreamId != null,
+                          enabled: selectorsEnabled,
+                          dropUp: true,
+                          decoration: InputDecoration(
+                            isDense: true,
+                            filled: true,
+                            fillColor: t.bg,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            border: capsuleBorder,
+                          ),
+                          onChanged: (value) {
+                            if (value == null) return;
+                            final supported = _protocolsFor(value);
+                            setState(() {
+                              _newDownstreamId = value;
+                              _newProtocol = supported.isEmpty
+                                  ? null
+                                  : supported.first;
+                              _restoreEffort();
+                            });
+                          },
+                        ),
+                      ),
+                      if (protocolOptions.isNotEmpty) ...[
+                        SizedBox(
+                          width: 136,
+                          child: StyledDropdown(
+                            key: const Key('chat-effort-picker'),
+                            value: _effort,
+                            options: effortOptions,
+                            labelOf: (value) =>
+                                value.isEmpty ? '自动（不指定）' : value,
+                            enabled: selectorsEnabled,
+                            dropUp: true,
+                            decoration: InputDecoration(
+                              isDense: true,
+                              filled: true,
+                              fillColor: t.bg,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              border: capsuleBorder,
+                            ),
+                            onChanged: (value) {
+                              final next = value ?? '';
+                              setState(() {
+                                _effort = next;
+                                _effortByRoute[_effortRouteKey(
+                                      _newDownstreamId,
+                                      _newProtocol,
+                                    )] =
+                                    next;
+                              });
+                            },
+                          ),
+                        ),
+                        SizedBox(
+                          width: 168,
+                          child: StyledDropdown(
+                            key: const Key('chat-protocol-picker'),
+                            value: protocol,
+                            options: protocolOptions,
+                            labelOf: protocolLabel,
+                            enabled: selectorsEnabled,
+                            dropUp: true,
+                            decoration: InputDecoration(
+                              isDense: true,
+                              filled: true,
+                              fillColor: t.bg,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              border: capsuleBorder,
+                            ),
+                            onChanged: (value) => setState(() {
+                              _newProtocol = value;
+                              _restoreEffort();
+                            }),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  key: const Key('chat-attach-image'),
+                  tooltip: '添加图片（也可 Ctrl+V 粘贴截图）',
+                  onPressed: _sending || _sessionBusy ? null : _pickImages,
+                  icon: Icon(Icons.attach_file_rounded, size: 18, color: t.dim),
+                  splashRadius: 17,
+                  visualDensity: VisualDensity.compact,
+                ),
+                const SizedBox(width: 4),
+                FilledButton(
+                  key: const Key('chat-send'),
+                  onPressed: _canSend ? _send : null,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(34, 34),
+                    padding: EdgeInsets.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: const CircleBorder(),
+                  ),
+                  child: _sending
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.send_rounded, size: 16),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
