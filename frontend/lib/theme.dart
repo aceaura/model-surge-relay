@@ -12,7 +12,8 @@ abstract final class AppConst {
 
 /// 主题色板（ThemeExtension）：浅色/深色两套，组件经 context.tokens 取色。
 /// 中性色与 Upstream 端完全一致（近白灰底、白卡、浅边框），
-/// 主色与 Upstream 一致采用翡翠绿，形成同一配置中心的高保真视觉语言。
+/// 主色与 Relay 品牌 LOGO（ICON）的蓝紫色系对齐（同 Upstream 绿 Logo 配绿主色、
+/// Proxy 青蓝 Logo 配青蓝主色的规则一致）。
 class AppTokens extends ThemeExtension<AppTokens> {
   final Color bg, surface, border, ink, dim, faint;
   final Color primary, primaryInk, primarySoft;
@@ -50,7 +51,7 @@ class AppTokens extends ThemeExtension<AppTokens> {
     required this.brandB,
   });
 
-  /// 浅色（中性色与 Upstream 一致；主色翡翠绿）。
+  /// 浅色（中性色与 Upstream 一致；主色对齐品牌蓝紫 ICON）。
   static const light = AppTokens(
     bg: Color(0xFFF5F6F8),
     surface: Color(0xFFFFFFFF),
@@ -58,9 +59,9 @@ class AppTokens extends ThemeExtension<AppTokens> {
     ink: Color(0xFF171B24),
     dim: Color(0xFF57606E),
     faint: Color(0xFF7A8494),
-    primary: Color(0xFF16A34A),
-    primaryInk: Color(0xFF15803D),
-    primarySoft: Color(0xFFDDF2E4),
+    primary: Color(0xFF4F5AFB),
+    primaryInk: Color(0xFF4338CA),
+    primarySoft: Color(0xFFE8EAFE),
     success: Color(0xFF1E9E62),
     successSoft: Color(0xFFE4F6EC),
     warn: Color(0xFFC98A0B),
@@ -70,8 +71,8 @@ class AppTokens extends ThemeExtension<AppTokens> {
     dangerSoft: Color(0xFFFBEAEA),
     dangerInk: Color(0xFFA12B2B),
     violet: Color(0xFF7A5AF8),
-    brandA: Color(0xFF16A34A),
-    brandB: Color(0xFF15803D),
+    brandA: Color(0xFF4F5AFB),
+    brandB: Color(0xFF6B5AF9),
   );
 
   /// 深色（跟随系统）。
@@ -82,9 +83,9 @@ class AppTokens extends ThemeExtension<AppTokens> {
     ink: Color(0xFFE9EDF5),
     dim: Color(0xFFB4BDCC),
     faint: Color(0xFF98A2B6),
-    primary: Color(0xFF34C77B),
-    primaryInk: Color(0xFF9BE7C2),
-    primarySoft: Color(0xFF173627),
+    primary: Color(0xFF6366F1),
+    primaryInk: Color(0xFFC7D2FE),
+    primarySoft: Color(0xFF252A4A),
     success: Color(0xFF3FBF7F),
     successSoft: Color(0xFF15362B),
     warn: Color(0xFFE0A83C),
@@ -94,8 +95,8 @@ class AppTokens extends ThemeExtension<AppTokens> {
     dangerSoft: Color(0xFF3D2020),
     dangerInk: Color(0xFFF1AFAF),
     violet: Color(0xFF9E8CFC),
-    brandA: Color(0xFF34C77B),
-    brandB: Color(0xFF16A34A),
+    brandA: Color(0xFF6366F1),
+    brandB: Color(0xFF8B8CF8),
   );
 
   @override
@@ -116,7 +117,7 @@ ThemeData _build(AppTokens t, Brightness brightness) {
       : ThemeData.light(useMaterial3: true);
   final scheme = (isDark ? ColorScheme.dark : ColorScheme.light)(
     primary: t.primary,
-    onPrimary: isDark ? const Color(0xFF101528) : Colors.white,
+    onPrimary: Colors.white,
     primaryContainer: t.primarySoft,
     onPrimaryContainer: t.primaryInk,
     surface: t.bg,
@@ -179,7 +180,7 @@ ThemeData _build(AppTokens t, Brightness brightness) {
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         backgroundColor: t.primary,
-        foregroundColor: isDark ? const Color(0xFF101528) : Colors.white,
+        foregroundColor: Colors.white,
         // 显式钉字体族：按钮 textStyle 若缺 fontFamily，合并链上会丢掉
         // textTheme 的族设置回退 Roboto（中文 tofu）
         textStyle: const TextStyle(

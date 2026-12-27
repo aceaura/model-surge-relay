@@ -435,9 +435,10 @@ func TestPolicyAggregateCRUDOrderingCustomAndRollback(t *testing.T) {
 	config := &domain.StrategyConfig{MaxAttempts: 3,
 		RetryOn:  []domain.RetryCondition{domain.RetryTransport, domain.RetryStatus429, domain.RetryStatus5xx},
 		Adaptive: &selection.AdaptiveConfig{MinSamples: 5, ExploreEvery: 11, DefaultOutputTokens: 512}}
+	wantConfig := domain.PolicyInput{Config: config}.Normalized().Config
 	updated, err := st.UpdatePolicy(ctx, created.ID, domain.PolicyInput{Name: "adaptive primary", Note: "new note", Enabled: true,
 		Mode: domain.OrderAdaptive, Config: config, Upstreams: updatedMembers})
-	if err != nil || !reflect.DeepEqual(updated.Config, config) || updated.Name != "adaptive primary" || updated.Note != "new note" ||
+	if err != nil || !reflect.DeepEqual(updated.Config, wantConfig) || updated.Name != "adaptive primary" || updated.Note != "new note" ||
 		!updated.CreatedAt.Equal(created.CreatedAt) || updated.UpdatedAt.Equal(created.UpdatedAt) {
 		t.Fatalf("updated configured policy = %+v, %v", updated, err)
 	}
@@ -488,7 +489,7 @@ func TestPolicyAggregateCRUDOrderingCustomAndRollback(t *testing.T) {
 	}
 	summaries, err := st.ListPolicies(ctx)
 	if err != nil || len(summaries) != 1 || summaries[0].ID != created.ID || summaries[0].Mode != domain.OrderAdaptive ||
-		summaries[0].UpstreamCount != 2 || summaries[0].DownstreamCount != 1 || !reflect.DeepEqual(summaries[0].Config, config) {
+		summaries[0].UpstreamCount != 2 || summaries[0].DownstreamCount != 1 || !reflect.DeepEqual(summaries[0].Config, wantConfig) {
 		t.Fatalf("policy summaries = %+v, %v", summaries, err)
 	}
 	locations, err := st.UpstreamPolicies(ctx)
@@ -497,6 +498,15 @@ func TestPolicyAggregateCRUDOrderingCustomAndRollback(t *testing.T) {
 		t.Fatalf("UpstreamPolicies = %+v, %v", locations, err)
 	}
 
+	_, err = st.UpdatePolicy(ctx, created.ID, domain.PolicyInput{Name: "disabled empty", Enabled: false,
+		Mode: domain.OrderRoundRobin, Upstreams: nil})
+	var disableRefErr *store.PolicyReferenceError
+	if !errors.As(err, &disableRefErr) || disableRefErr.Kind != "disable" {
+		t.Fatalf("disable referenced policy error = %v, want disable PolicyReferenceError", err)
+	}
+	if _, err := st.UpdateDownstream(ctx, downstream.ID, downstream.Name, downstream.Note, false, created.ID); err != nil {
+		t.Fatal(err)
+	}
 	disabled, err := st.UpdatePolicy(ctx, created.ID, domain.PolicyInput{Name: "disabled empty", Enabled: false,
 		Mode: domain.OrderRoundRobin, Upstreams: nil})
 	if err != nil || disabled.Upstreams == nil || len(disabled.Upstreams) != 0 || disabled.Config != nil {

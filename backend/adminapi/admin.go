@@ -8,21 +8,49 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+
+	"github.com/aceaura/model-surge-relay/backend/affinitypin"
+	"github.com/aceaura/model-surge-relay/backend/chat"
+	"github.com/aceaura/model-surge-relay/backend/config"
+	"github.com/aceaura/model-surge-relay/backend/reqlog"
+	"github.com/aceaura/model-surge-relay/backend/settings"
+	"github.com/aceaura/model-surge-relay/backend/svclog"
 
 	"github.com/aceaura/model-surge-relay/backend/apperr"
 	"github.com/aceaura/model-surge-relay/backend/domain"
-	"github.com/aceaura/model-surge-relay/backend/gateway"
-	"github.com/aceaura/model-surge-relay/backend/protocol"
-	"github.com/aceaura/model-surge-relay/backend/router"
 	"github.com/aceaura/model-surge-relay/backend/runtime"
-	"github.com/aceaura/model-surge-relay/backend/selection"
 	"github.com/aceaura/model-surge-relay/backend/store"
 )
 
+type WriterStatsProvider interface {
+	Stats() reqlog.WriterStats
+}
+
 type Server struct {
-	Store    *store.Store
-	Runtime  *runtime.Manager
-	AdminKey string
+	Store       *store.Store
+	Runtime     *runtime.Manager
+	AdminKey    string
+	Settings    *settings.Service
+	Config      *config.Config
+	Logs        *reqlog.Repo
+	LogWriter   WriterStatsProvider
+	ServiceLogs *svclog.Ring
+	Chat        *chat.Service
+
+	AffinityPins         *affinitypin.Store
+	affinityPinsOnce     sync.Once
+	affinityPinsFallback *affinitypin.Store
+}
+
+func (s *Server) affinityPinStore() *affinitypin.Store {
+	if s.AffinityPins != nil {
+		return s.AffinityPins
+	}
+	s.affinityPinsOnce.Do(func() {
+		s.affinityPinsFallback = affinitypin.New(nil)
+	})
+	return s.affinityPinsFallback
 }
 
 func (s *Server) Handler() http.Handler {
@@ -36,6 +64,14 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /admin/policies", s.listPolicies)
 	mux.HandleFunc("POST /admin/policies", s.createPolicy)
+	mux.HandleFunc("GET /admin/policies/export", s.exportPolicies)
+	mux.HandleFunc("POST /admin/policies/import", s.importPolicies)
+	mux.HandleFunc("POST /admin/policies/dry-run", s.dryRunPolicy)
+	mux.HandleFunc("POST /admin/policies/dry-run-compare", s.dryRunPolicyCompare)
+	mux.HandleFunc("POST /admin/policies/dry-run-replay", s.dryRunPolicyReplay)
+	mux.HandleFunc("GET /admin/policies/{id}/revisions", s.listPolicyRevisions)
+	mux.HandleFunc("GET /admin/policies/{id}/revisions/{revision}", s.getPolicyRevision)
+	mux.HandleFunc("POST /admin/policies/{id}/revisions/{revision}/rollback", s.rollbackPolicy)
 	mux.HandleFunc("GET /admin/policies/{id}", s.getPolicy)
 	mux.HandleFunc("PUT /admin/policies/{id}", s.updatePolicy)
 	mux.HandleFunc("DELETE /admin/policies/{id}", s.deletePolicy)
@@ -49,6 +85,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /admin/runtime", s.listRuntime)
 	mux.HandleFunc("DELETE /admin/runtime/{upstream_id}", s.resetRuntime)
+	s.registerSystemRoutes(mux)
 	return requireBearer(s.AdminKey, mux)
 }
 
@@ -110,10 +147,25 @@ func (s *Server) updateUpstream(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &input) {
 		return
 	}
-	upstream, err := s.Store.UpdateUpstream(r.Context(), r.PathValue("id"), input)
+	id := r.PathValue("id")
+	prevKnown := false
+	prevFP := ""
+	if s.Runtime != nil {
+		if prev, err := s.Store.GetUpstream(r.Context(), id); err == nil {
+			prevKnown = true
+			prevFP = domain.CredentialFingerprint(prev.APIKey)
+		}
+	}
+	upstream, err := s.Store.UpdateUpstream(r.Context(), id, input)
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	if s.Runtime != nil {
+		newFP := domain.CredentialFingerprint(upstream.APIKey)
+		if !prevKnown || prevFP != newFP {
+			s.Runtime.NoteCredentialChanged(upstream.ID, newFP)
+		}
 	}
 	writeJSON(w, http.StatusOK, upstream.Read())
 }
@@ -188,6 +240,9 @@ func (s *Server) updatePolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	policy, err := s.Store.UpdatePolicy(r.Context(), r.PathValue("id"), input)
 	if err != nil {
+		if writePolicyError(w, err) {
+			return
+		}
 		writeError(w, err)
 		return
 	}
@@ -211,16 +266,7 @@ type adminError struct {
 func (s *Server) deletePolicy(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := s.Store.DeletePolicy(r.Context(), id); err != nil {
-		var referenceError *store.PolicyReferenceError
-		if errors.As(err, &referenceError) {
-			references := make([]downstreamReference, 0, len(referenceError.Downstreams))
-			for _, downstream := range referenceError.Downstreams {
-				references = append(references, downstreamReference{ID: downstream.ID, Name: downstream.Name})
-			}
-			e := apperr.From(err)
-			writeJSON(w, apperr.Status(e.Code), map[string]any{"error": adminError{
-				Error: e, Details: &policyDeleteDetails{Downstreams: references},
-			}})
+		if writePolicyError(w, err) {
 			return
 		}
 		writeError(w, err)
@@ -229,12 +275,32 @@ func (s *Server) deletePolicy(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// writePolicyError renders PolicyReferenceError with the downstream references
+// list attached under error.details.downstreams.
+func writePolicyError(w http.ResponseWriter, err error) bool {
+	var referenceError *store.PolicyReferenceError
+	if !errors.As(err, &referenceError) {
+		return false
+	}
+	references := make([]downstreamReference, 0, len(referenceError.Downstreams))
+	for _, downstream := range referenceError.Downstreams {
+		references = append(references, downstreamReference{ID: downstream.ID, Name: downstream.Name})
+	}
+	e := apperr.From(err)
+	writeJSON(w, apperr.Status(e.Code), map[string]any{"error": adminError{
+		Error: e, Details: &policyDeleteDetails{Downstreams: references},
+	}})
+	return true
+}
+
 // Public downstream model CRUD with exactly one policy reference.
 type downstreamBody struct {
-	Name     string `json:"name"`
-	Note     string `json:"note"`
-	Enabled  bool   `json:"enabled"`
-	PolicyID string `json:"policy_id"`
+	Name           string `json:"name"`
+	Note           string `json:"note"`
+	Enabled        bool   `json:"enabled"`
+	PolicyID       string `json:"policy_id"`
+	RPM            int    `json:"rpm"`
+	MaxConcurrency int    `json:"max_concurrency"`
 }
 
 type downstreamPolicySummary struct {
@@ -290,7 +356,10 @@ func (s *Server) createDownstream(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	downstream, err := s.Store.CreateDownstream(r.Context(), body.Name, body.Note, body.Enabled, body.PolicyID)
+	downstream, err := s.Store.CreateDownstreamWithLimits(r.Context(), domain.DownstreamInput{
+		Name: body.Name, Note: body.Note, Enabled: body.Enabled, PolicyID: body.PolicyID,
+		RPM: body.RPM, MaxConcurrency: body.MaxConcurrency,
+	})
 	if err != nil {
 		writeError(w, err)
 		return
@@ -322,7 +391,10 @@ func (s *Server) updateDownstream(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	downstream, err := s.Store.UpdateDownstream(r.Context(), r.PathValue("id"), body.Name, body.Note, body.Enabled, body.PolicyID)
+	downstream, err := s.Store.UpdateDownstreamWithLimits(r.Context(), r.PathValue("id"), domain.DownstreamInput{
+		Name: body.Name, Note: body.Note, Enabled: body.Enabled, PolicyID: body.PolicyID,
+		RPM: body.RPM, MaxConcurrency: body.MaxConcurrency,
+	})
 	if err != nil {
 		writeError(w, err)
 		return
@@ -341,150 +413,6 @@ func (s *Server) deleteDownstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Protocol domain.Protocol   `json:"protocol"`
-		TriedIDs []string          `json:"tried_ids,omitempty"`
-		Headers  map[string]string `json:"headers,omitempty"`
-		Body     json.RawMessage   `json:"body,omitempty"`
-		Seed     int64             `json:"seed,omitempty"`
-	}
-	if !decode(w, r, &input) {
-		return
-	}
-	if !input.Protocol.Valid() {
-		writeError(w, apperr.Field(apperr.InvalidRequest, "protocol", "unknown protocol"))
-		return
-	}
-	route, err := s.Store.RouteByID(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	if !route.Downstream.Enabled {
-		writeError(w, apperr.New(apperr.Disabled, "downstream is disabled"))
-		return
-	}
-	raw := input.Body
-	if len(raw) == 0 {
-		raw, err = json.Marshal(map[string]string{"model": route.Downstream.Name})
-		if err != nil {
-			writeError(w, apperr.New(apperr.Internal, "build dry-run request"))
-			return
-		}
-	}
-	_, stream, err := protocol.For(input.Protocol).ParseRequest(raw)
-	if err != nil {
-		writeError(w, apperr.Field(apperr.InvalidRequest, "body", "invalid native request body"))
-		return
-	}
-	headers := make(http.Header, len(input.Headers))
-	for name, value := range input.Headers {
-		headers.Set(name, value)
-	}
-	policy := route.Policy.Policy
-	var affinity *selection.AffinityConfig
-	if policy.Config != nil {
-		affinity = policy.Config.Affinity
-	}
-	facts := gateway.BuildRequestFacts(raw, input.Protocol, stream, headers, affinity)
-	states, err := s.Runtime.States(r.Context())
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	windows, err := s.Runtime.CurrentUsageWindows(r.Context())
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	effective := policy.EffectiveStrategy()
-	options := router.SelectionOptions{
-		Seed: input.Seed, Request: facts, Inflight: s.Runtime.InflightSnapshot(),
-		Usage: dryRunUsageSnapshot(windows),
-	}
-	if policy.Mode == domain.OrderStickyFailover {
-		options.ActiveUpstreamID, err = s.Store.ActiveUpstream(r.Context(), policy.ID, input.Protocol)
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-	}
-	if router.NeedsOffset(policy, facts) {
-		// CurrentOffset is deliberately read-only: dry-run never reserves or
-		// advances scheduling state and never contacts an upstream.
-		options.Offset, err = s.Store.CurrentOffset(r.Context(), policy.ID, input.Protocol)
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-	}
-	tried := make(map[string]bool, len(input.TriedIDs))
-	for _, id := range input.TriedIDs {
-		tried[id] = true
-	}
-	selected := router.Select(route, states, input.Protocol, tried, options)
-	if selected.Err != nil {
-		writeError(w, apperr.New(apperr.NoAvailableUpstream, "no available upstream for this protocol"))
-		return
-	}
-	type candidate struct {
-		ID          string          `json:"id"`
-		Name        string          `json:"name"`
-		Protocol    domain.Protocol `json:"protocol"`
-		NativeModel string          `json:"native_model"`
-		Position    int             `json:"position"`
-		Active      bool            `json:"active"`
-		Weight      int             `json:"weight"`
-		Inflight    int64           `json:"inflight"`
-		PolicyID    string          `json:"policy_id"`
-		PolicyName  string          `json:"policy_name"`
-	}
-	candidates := make([]candidate, 0, len(selected.Candidates))
-	for _, item := range selected.Candidates {
-		upstream := item.Upstream
-		candidates = append(candidates, candidate{
-			ID: upstream.ID, Name: upstream.Name, Protocol: upstream.Protocol,
-			NativeModel: upstream.NativeModel, Position: item.UpstreamPosition, Active: item.Active,
-			Weight: item.Weight, Inflight: item.Inflight,
-			PolicyID: item.PolicyID, PolicyName: item.PolicyName,
-		})
-	}
-	maxAttempts := effective.Config.MaxAttempts
-	if maxAttempts == 0 {
-		maxAttempts = len(candidates)
-	}
-	excluded := append([]router.Excluded{}, selected.Excluded...)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"policy_id": policy.ID, "policy_name": policy.Name, "mode": policy.Mode,
-		"effective_order": effective.Mode, "max_attempts": maxAttempts,
-		"offset": options.Offset, "seed": input.Seed, "active_upstream_id": options.ActiveUpstreamID,
-		"matched_rule": selected.MatchedRule, "session_key_found": selected.SessionKeyFound,
-		"candidates": candidates, "excluded": excluded,
-	})
-}
-
-func dryRunUsageSnapshot(windows map[string]runtime.UsageWindows) map[string]selection.UsageWindows {
-	snapshot := make(map[string]selection.UsageWindows, len(windows))
-	for upstreamID, window := range windows {
-		usage := selection.UsageWindows{}
-		if window.Minute != nil {
-			usage.MinuteRequests = window.Minute.RequestCount
-			usage.MinuteTokens = dryRunWindowTokens(*window.Minute)
-		}
-		if window.Day != nil {
-			usage.DayRequests = window.Day.RequestCount
-			usage.DayTokens = dryRunWindowTokens(*window.Day)
-		}
-		snapshot[upstreamID] = usage
-	}
-	return snapshot
-}
-
-func dryRunWindowTokens(usage domain.Usage) int64 {
-	return usage.InputTokens + usage.OutputTokens
 }
 
 func (s *Server) listRuntime(w http.ResponseWriter, r *http.Request) {

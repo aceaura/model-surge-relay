@@ -62,5 +62,14 @@ func Select(order string, candidates []Candidate, request RequestFacts, options 
 	if result.Excluded == nil {
 		result.Excluded = make([]Exclusion, 0)
 	}
+	if err == nil && result.Fallback == nil {
+		result.Fallback = &FallbackInfo{Used: false}
+	}
+	if err == nil && options.Explain {
+		explainResult(order, ordered, request, options, offset, seed, &result)
+		if order == OrderRuleBased {
+			result.RuleTrace = ExplainRuleTrace(options.Rule, ordered, request, offset)
+		}
+	}
 	return result, err
 }

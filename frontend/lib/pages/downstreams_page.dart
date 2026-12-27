@@ -6,6 +6,7 @@ import '../theme.dart';
 import '../ui/draft_guard.dart';
 import '../ui/feedback.dart';
 import '../ui/hover_card.dart';
+import '../ui/icon_tag.dart';
 import '../ui/page_header.dart';
 import '../ui/summary_band.dart';
 import 'downstream_form.dart';
@@ -288,7 +289,6 @@ class DownstreamsPageState extends State<DownstreamsPage> {
       children: [
         PageHeader(
           title: '下游',
-          crumb: '管理',
           count: downstreams.length,
           trailing: [
             FilledButton.icon(
@@ -302,7 +302,7 @@ class DownstreamsPageState extends State<DownstreamsPage> {
         SummaryBand(
           summary: '已配置 ${downstreams.length} 个下游',
           stats: [
-            BandStat('启用', enabled, tone: BandTone.success),
+            BandStat('启用', enabled),
             BandStat('禁用', downstreams.length - enabled),
             for (var index = 0; index < selectionOrders.length; index++)
               if (downstreams.any(
@@ -315,11 +315,6 @@ class DownstreamsPageState extends State<DownstreamsPage> {
                         (item) => item.policyMode == selectionOrders[index],
                       )
                       .length,
-                  tone: switch (index) {
-                    0 => BandTone.primary,
-                    1 => BandTone.violet,
-                    _ => BandTone.warn,
-                  },
                 ),
           ],
           searchHint: '搜索公开模型、分组或备注，空格分隔多关键字取交集',
@@ -448,7 +443,7 @@ class DownstreamsPageState extends State<DownstreamsPage> {
             CircleAvatar(
               radius: 20,
               backgroundColor: t.primarySoft,
-              child: Icon(Icons.public_outlined, size: 20, color: t.primaryInk),
+              child: Icon(Icons.arrow_downward, size: 20, color: t.primaryInk),
             ),
             const SizedBox(width: 13),
             Expanded(
@@ -469,24 +464,25 @@ class DownstreamsPageState extends State<DownstreamsPage> {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      StatusPill(
-                        label: policyModeLabel(downstream.policyMode),
-                        color: t.primaryInk,
-                        background: t.primarySoft,
-                      ),
+                      IconTag(label: policyModeLabel(downstream.policyMode)),
                     ],
                   ),
-                  const SizedBox(height: 5),
+                  const SizedBox(height: 4),
                   Text(
-                    '分组 ${downstream.policyName} · ${downstream.upstreamCount} 个上游模型',
+                    [
+                      '分组 ${downstream.policyName}',
+                      '${downstream.upstreamCount} 个上游模型',
+                      if (downstream.rpm > 0 ||
+                          downstream.maxConcurrency > 0) ...[
+                        'RPM ${downstream.rpm > 0 ? downstream.rpm : '不限'}',
+                        '并发 ${downstream.maxConcurrency > 0 ? downstream.maxConcurrency : '不限'}',
+                      ],
+                      if (downstream.note.trim().isNotEmpty)
+                        downstream.note.trim(),
+                    ].join(' · '),
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: t.dim),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    downstream.note.isEmpty ? '无备注' : downstream.note,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5, color: t.faint),
+                    style: TextStyle(fontSize: 12, color: t.faint),
                   ),
                 ],
               ),
@@ -535,7 +531,6 @@ class DownstreamsPageState extends State<DownstreamsPage> {
               '删除下游',
               busy ? null : () => _delete(downstream),
               t,
-              danger: true,
             ),
           ],
         ),
@@ -547,11 +542,10 @@ class DownstreamsPageState extends State<DownstreamsPage> {
     IconData icon,
     String tooltip,
     VoidCallback? onPressed,
-    AppTokens t, {
-    bool danger = false,
-  }) => IconButton(
+    AppTokens t,
+  ) => IconButton(
     tooltip: tooltip,
-    icon: Icon(icon, size: 18, color: danger ? t.danger : t.faint),
+    icon: Icon(icon, size: 18, color: t.faint),
     splashRadius: 18,
     visualDensity: VisualDensity.compact,
     onPressed: onPressed,

@@ -567,10 +567,12 @@ func invalidate(ctx context.Context, c *cache.Cache) {
 		return
 	}
 	c.Invalidate(ctx, store.RoutesCacheKey)
-	// Invalidate every readable legacy snapshot during a coordinated offline
-	// upgrade; current processes use v5 while older processes may still use v4/v3.
-	c.Invalidate(ctx, "msr:v4:routes")
-	c.Invalidate(ctx, cache.RoutesKey())
+	// Invalidate every legacy route snapshot during a coordinated offline
+	// upgrade; current processes use RoutesCacheKey while older processes may
+	// still read v6, v5, v4 or v3 snapshots.
+	for _, legacy := range []string{"msr:v6:routes", "msr:v5:routes", "msr:v4:routes", cache.RoutesKey()} {
+		c.Invalidate(ctx, legacy)
+	}
 }
 
 // String deliberately contains counts only, never DSNs, upstream keys or headers.

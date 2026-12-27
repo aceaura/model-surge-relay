@@ -103,3 +103,40 @@ func TestStructuredGatewayLogIsCompleteAndSecretFree(t *testing.T) {
 		t.Fatalf("failure log = %s", buffer.String())
 	}
 }
+
+func TestLivezIsProcessOnlyAndMetricsScopeMatchesPlanes(t *testing.T) {
+	st := testenv.Open(t)
+	st.Close()
+	metricsHit := 0
+	api := &Server{
+		Gateway: http.NotFoundHandler(), Admin: http.NotFoundHandler(),
+		Store: st, Cache: nil, ConfigurationReady: true,
+		Metrics: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			metricsHit++
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("msr_up 1\n"))
+		}),
+	}
+	handlers := map[string]http.Handler{
+		"combined": api.Handler(),
+		"admin":    api.AdminHandler(),
+		"gateway":  api.GatewayHandler(),
+	}
+	for name, handler := range handlers {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/livez", nil))
+		if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"status":"ok"`) || !strings.Contains(recorder.Body.String(), `"process":true`) {
+			t.Fatalf("%s /livez with closed DB = %d %s", name, recorder.Code, recorder.Body.String())
+		}
+	}
+	for name, want := range map[string]int{"combined": http.StatusOK, "admin": http.StatusOK, "gateway": http.StatusNotFound} {
+		recorder := httptest.NewRecorder()
+		handlers[name].ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if recorder.Code != want {
+			t.Fatalf("%s /metrics status = %d, want %d", name, recorder.Code, want)
+		}
+	}
+	if metricsHit != 2 {
+		t.Fatalf("metrics handler invoked %d times, want 2", metricsHit)
+	}
+}

@@ -32,6 +32,8 @@ type Config struct {
 	CooldownThreshold     int
 	CooldownDuration      time.Duration
 	ResponseHeaderTimeout time.Duration
+	PGMaxConns            int
+	PGMinConns            int
 }
 
 // Load aggregates every configuration error so deployment can be fixed in one pass.
@@ -49,9 +51,6 @@ func Load() (Config, error) {
 	var errs []string
 	if cfg.PGDSN == "" {
 		errs = append(errs, "MSR_PG_DSN is required")
-	}
-	if strings.TrimSpace(cfg.GatewayKey) == "" {
-		errs = append(errs, "MSR_GATEWAY_KEY is required")
 	}
 	if strings.TrimSpace(cfg.AdminKey) == "" {
 		errs = append(errs, "MSR_ADMIN_KEY is required")
@@ -84,6 +83,18 @@ func Load() (Config, error) {
 	}
 	if cfg.CacheTTL, err = positiveDuration("MSR_CACHE_TTL", defaultCacheTTL); err != nil {
 		errs = append(errs, err.Error())
+	}
+	if cfg.PGMaxConns, err = integer("MSR_PG_MAX_CONNS", 32); err != nil {
+		errs = append(errs, err.Error())
+	}
+	if cfg.PGMinConns, err = integer("MSR_PG_MIN_CONNS", 4); err != nil {
+		errs = append(errs, err.Error())
+	}
+	if cfg.PGMaxConns < 1 {
+		errs = append(errs, "MSR_PG_MAX_CONNS must be at least 1")
+	}
+	if cfg.PGMinConns < 0 || cfg.PGMinConns > cfg.PGMaxConns {
+		errs = append(errs, "MSR_PG_MIN_CONNS must be between 0 and MSR_PG_MAX_CONNS")
 	}
 	if len(errs) != 0 {
 		sort.Strings(errs)

@@ -423,12 +423,19 @@ func TestMigrateInvalidatesRouteCacheAfterCommit(t *testing.T) {
 	if err := backend.Set(ctx, store.RoutesCacheKey, []byte("stale-v5"), time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if err := backend.Set(ctx, "msr:v4:routes", []byte("stale-v4"), time.Minute); err != nil {
-		t.Fatal(err)
+	for key, value := range map[string]string{
+		"msr:v6:routes": "stale-v6",
+		"msr:v5:routes": "stale-v5",
+		"msr:v4:routes": "stale-v4",
+	} {
+		if err := backend.Set(ctx, key, []byte(value), time.Minute); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Cleanup(func() {
-		_ = backend.Del(context.Background(), store.RoutesCacheKey)
-		_ = backend.Del(context.Background(), "msr:v4:routes")
+		for _, key := range []string{store.RoutesCacheKey, "msr:v6:routes", "msr:v5:routes", "msr:v4:routes"} {
+			_ = backend.Del(context.Background(), key)
+		}
 	})
 	if _, err := Migrate(ctx, path, testenv.DSN(t), configured); err != nil {
 		t.Fatal(err)
@@ -436,11 +443,10 @@ func TestMigrateInvalidatesRouteCacheAfterCommit(t *testing.T) {
 	if raw, err := backend.Get(ctx, cache.RoutesKey()); err == nil || len(raw) != 0 {
 		t.Fatalf("legacy route cache was not invalidated after commit: %q, %v", raw, err)
 	}
-	if raw, err := backend.Get(ctx, store.RoutesCacheKey); err == nil || len(raw) != 0 {
-		t.Fatalf("v5 route cache was not invalidated after commit: %q, %v", raw, err)
-	}
-	if raw, err := backend.Get(ctx, "msr:v4:routes"); err == nil || len(raw) != 0 {
-		t.Fatalf("v4 route cache was not invalidated after commit: %q, %v", raw, err)
+	for _, key := range []string{store.RoutesCacheKey, "msr:v6:routes", "msr:v5:routes", "msr:v4:routes"} {
+		if raw, err := backend.Get(ctx, key); err == nil || len(raw) != 0 {
+			t.Fatalf("route cache %s was not invalidated after commit: %q, %v", key, raw, err)
+		}
 	}
 	if _, err := target.GetPolicy(ctx, policyID); err != nil {
 		t.Fatalf("migration did not commit before cache validation: %v", err)

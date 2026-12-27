@@ -9,9 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
+	"os"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,6 +38,56 @@ const schemaLock int64 = 0x4d53525f53434845
 type Store struct {
 	pool  *pgxpool.Pool
 	cache *cache.Cache
+
+	// Process-local degraded snapshots used only while PostgreSQL is unreachable.
+	// Maps are lazily initialized under fallbackMu so zero-value Stores never panic.
+	fallbackMu      sync.Mutex
+	localRoutes     []domain.Route
+	localNextOffset map[string]int64
+	localPins       map[string]string
+
+	// pgCircuitUntil holds a UnixNano deadline while PG is treated as unreachable
+	// (blackhole packets dropped, not RST). CAS-advanced without extension so a
+	// fixed window always allows the next post-outage attempt to probe PG.
+	pgCircuitUntil atomic.Int64
+}
+
+const (
+	pgDataQueryTimeout = 1200 * time.Millisecond
+	pgCircuitCooldown  = 2 * time.Second
+)
+
+// PGCircuitOpen reports whether PG reads/writes on degraded data paths should
+// short-circuit to local snapshots for this cooldown window.
+func (s *Store) PGCircuitOpen() bool {
+	return time.Now().UnixNano() < s.pgCircuitUntil.Load()
+}
+
+// NotePGFailure opens the shared data-plane circuit for a fixed cooldown after
+// a non-benign PG error (timeouts, network failures; ignores ErrNoRows and caller cancel).
+func (s *Store) NotePGFailure(err error) {
+	if err == nil || errors.Is(err, pgx.ErrNoRows) || errors.Is(err, context.Canceled) {
+		return
+	}
+	now := time.Now().UnixNano()
+	until := now + int64(pgCircuitCooldown)
+	for {
+		cur := s.pgCircuitUntil.Load()
+		if now < cur {
+			return
+		}
+		if s.pgCircuitUntil.CompareAndSwap(cur, until) {
+			slog.Warn("pg circuit open; using local snapshots", "component", "misc", "cooldown_ms", int64(pgCircuitCooldown/time.Millisecond), "error", pgLogError(err))
+			return
+		}
+	}
+}
+
+// NotePGSuccess closes the circuit as soon as any authoritative PG operation succeeds.
+func (s *Store) NotePGSuccess() {
+	if s.pgCircuitUntil.Swap(0) != 0 {
+		slog.Info("pg circuit closed; primary store recovered", "component", "misc")
+	}
 }
 
 // Open pings PostgreSQL before returning and idempotently initializes or
@@ -41,7 +96,27 @@ func Open(ctx context.Context, dsn string, caches ...*cache.Cache) (*Store, erro
 	if strings.TrimSpace(dsn) == "" {
 		return nil, errors.New("postgres DSN is required")
 	}
-	pool, err := pgxpool.New(ctx, dsn)
+	poolConfig, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, errors.New("open postgres connection pool")
+	}
+	maxConns := envInt("MSR_PG_MAX_CONNS", 32)
+	if maxConns < 1 {
+		maxConns = 32
+	}
+	minConns := envInt("MSR_PG_MIN_CONNS", 4)
+	if minConns < 0 {
+		minConns = 4
+	}
+	if minConns > maxConns {
+		minConns = maxConns
+	}
+	poolConfig.MaxConns = int32(maxConns)
+	poolConfig.MinConns = int32(minConns)
+	if poolConfig.ConnConfig.ConnectTimeout <= 0 || poolConfig.ConnConfig.ConnectTimeout > 2*time.Second {
+		poolConfig.ConnConfig.ConnectTimeout = 2 * time.Second
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		return nil, errors.New("open postgres connection pool")
 	}
@@ -80,19 +155,45 @@ func (s *Store) migrate(ctx context.Context) error {
 	return tx.Commit(ctx)
 }
 
-func (s *Store) Pool() *pgxpool.Pool            { return s.pool }
-func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
-func (s *Store) Close() error                   { s.pool.Close(); return nil }
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
+// Ping checks PostgreSQL directly with a bounded timeout and never degrades to a
+// local snapshot, so /healthz accurately reports database outages.
+func (s *Store) Ping(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	err := s.pool.Ping(ctx)
+	if err == nil {
+		s.NotePGSuccess()
+	}
+	return err
+}
+
+func (s *Store) Close() error { s.pool.Close(); return nil }
 
 func (s *Store) invalidateRoutes(ctx context.Context) {
 	// A committed write must still invalidate when the caller disconnects. The
 	// same advisory lock as route refills makes this DEL ordered after any old SET.
-	ctx = context.WithoutCancel(ctx)
+	// Bound the total time so a slow/unavailable PG never hangs admin handlers.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
 	_ = s.routeCacheLock(ctx, func(pgx.Tx) error {
 		// Invalidation remains best effort; PostgreSQL is still the authority.
 		s.cache.Invalidate(ctx, RoutesCacheKey)
 		return nil
 	})
+}
+
+func envInt(name string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	return value
 }
 
 type scanner interface {
@@ -119,7 +220,7 @@ func validateDownstreamName(name string) error {
 // Upstream CRUD. Upstreams remain independent of every Policy.
 const upstreamColumns = `id, name, protocol, base_url, api_key, native_model, logo, routing,
 	headers_json, defaults, overrides, efforts, effort_format, effort_in, effort_off,
-	effort_budgets, effort_enabled, strip, enabled, created_at, updated_at`
+	effort_budgets, effort_enabled, capabilities, strip, enabled, created_at, updated_at`
 
 func (s *Store) CreateUpstream(ctx context.Context, input domain.UpstreamInput) (domain.Upstream, error) {
 	input, err := domain.NormalizeUpstreamEffort(input)
@@ -129,6 +230,10 @@ func (s *Store) CreateUpstream(ctx context.Context, input domain.UpstreamInput) 
 	input.Routing, err = domain.NormalizeUpstreamRouting(input.Routing)
 	if err != nil {
 		return domain.Upstream{}, err
+	}
+	input.Capabilities, err = domain.NormalizeCapabilities(input.Capabilities)
+	if err != nil {
+		return domain.Upstream{}, apperr.Field(apperr.InvalidRequest, "capabilities", err.Error())
 	}
 	if err := validateUpstream(input); err != nil {
 		return domain.Upstream{}, err
@@ -145,16 +250,17 @@ func (s *Store) CreateUpstream(ctx context.Context, input domain.UpstreamInput) 
 	overrides, _ := json.Marshal(nonNilObject(input.Overrides))
 	efforts, _ := json.Marshal(input.Efforts)
 	effortBudgets, _ := json.Marshal(input.EffortBudgets)
+	capabilities, _ := json.Marshal(input.Capabilities)
 	strip, _ := json.Marshal(nonNilStrip(input.Strip))
 	upstream, err := scanUpstream(s.pool.QueryRow(ctx, `INSERT INTO upstreams
 		(id, name, protocol, base_url, api_key, native_model, logo, routing, headers_json, defaults, overrides,
-		 efforts, effort_format, effort_in, effort_off, effort_budgets, effort_enabled, strip, enabled, created_at, updated_at)
+		 efforts, effort_format, effort_in, effort_off, effort_budgets, effort_enabled, capabilities, strip, enabled, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb,
-			$12::jsonb, $13, $14, $15, $16::jsonb, $17, $18::jsonb, $19, $20, $21)
+			$12::jsonb, $13, $14, $15, $16::jsonb, $17, $18::jsonb, $19::jsonb, $20, $21, $22)
 		RETURNING `+upstreamColumns, id, strings.TrimSpace(input.Name), input.Protocol, cleanBaseURL(input.BaseURL), *input.APIKey,
 		strings.TrimSpace(input.NativeModel), string(logo), string(routing), string(headers), string(defaults), string(overrides),
 		string(efforts), input.EffortFormat, input.EffortIn, input.EffortOff, string(effortBudgets), input.EffortEnabled,
-		string(strip), input.Enabled, now, now))
+		string(capabilities), string(strip), input.Enabled, now, now))
 	if err != nil {
 		return domain.Upstream{}, err
 	}
@@ -189,6 +295,10 @@ func (s *Store) UpdateUpstream(ctx context.Context, id string, input domain.Upst
 	if err != nil {
 		return domain.Upstream{}, err
 	}
+	input.Capabilities, err = domain.NormalizeCapabilities(input.Capabilities)
+	if err != nil {
+		return domain.Upstream{}, apperr.Field(apperr.InvalidRequest, "capabilities", err.Error())
+	}
 	if err := validateUpstream(input); err != nil {
 		return domain.Upstream{}, err
 	}
@@ -200,19 +310,63 @@ func (s *Store) UpdateUpstream(ctx context.Context, id string, input domain.Upst
 	overrides, _ := json.Marshal(nonNilObject(input.Overrides))
 	efforts, _ := json.Marshal(input.Efforts)
 	effortBudgets, _ := json.Marshal(input.EffortBudgets)
+	capabilities, _ := json.Marshal(input.Capabilities)
 	strip, _ := json.Marshal(nonNilStrip(input.Strip))
-	upstream, err := scanUpstream(s.pool.QueryRow(ctx, `UPDATE upstreams SET name = $1, protocol = $2, base_url = $3,
+
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return domain.Upstream{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var oldAPIKey string
+	if err := tx.QueryRow(ctx, `SELECT api_key FROM upstreams WHERE id = $1 FOR UPDATE`, id).Scan(&oldAPIKey); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.Upstream{}, apperr.New(apperr.NotFound, "upstream not found")
+		}
+		return domain.Upstream{}, err
+	}
+	newAPIKey := *input.APIKey
+	oldFP := domain.CredentialFingerprint(oldAPIKey)
+	newFP := domain.CredentialFingerprint(newAPIKey)
+	storedFP := ""
+	var runtimeID string
+	err = tx.QueryRow(ctx, `SELECT upstream_id, credential_fingerprint FROM upstream_runtime WHERE upstream_id = $1`, id).
+		Scan(&runtimeID, &storedFP)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return domain.Upstream{}, err
+	}
+	credentialChanged := oldFP != newFP || (storedFP != "" && storedFP != newFP)
+	switch {
+	case credentialChanged:
+		// Never insert a runtime row here so untouched upstreams keep HasRecord=false.
+		if _, err := tx.Exec(ctx, `UPDATE upstream_runtime SET cooling_until = NULL, probe_until = NULL,
+			consecutive_failures = 0, success_ewma = NULL, cooldown_level = 0, cooldown_reason = '',
+			cooldown_base_seconds = 0, credential_fingerprint = $2 WHERE upstream_id = $1`, id, newFP); err != nil {
+			return domain.Upstream{}, err
+		}
+	case storedFP == "" && runtimeID != "":
+		if _, err := tx.Exec(ctx, `UPDATE upstream_runtime SET credential_fingerprint = $2
+			WHERE upstream_id = $1 AND credential_fingerprint = ''`, id, newFP); err != nil {
+			return domain.Upstream{}, err
+		}
+	}
+
+	upstream, err := scanUpstream(tx.QueryRow(ctx, `UPDATE upstreams SET name = $1, protocol = $2, base_url = $3,
 		api_key = $4, native_model = $5, logo = $6::jsonb, routing = $7::jsonb, headers_json = $8::jsonb, defaults = $9::jsonb,
 		overrides = $10::jsonb, efforts = $11::jsonb, effort_format = $12, effort_in = $13, effort_off = $14,
-		effort_budgets = $15::jsonb, effort_enabled = $16, strip = $17::jsonb, enabled = $18, updated_at = $19 WHERE id = $20
-		RETURNING `+upstreamColumns, strings.TrimSpace(input.Name), input.Protocol, cleanBaseURL(input.BaseURL), *input.APIKey,
+		effort_budgets = $15::jsonb, effort_enabled = $16, capabilities = $17::jsonb, strip = $18::jsonb, enabled = $19, updated_at = $20 WHERE id = $21
+		RETURNING `+upstreamColumns, strings.TrimSpace(input.Name), input.Protocol, cleanBaseURL(input.BaseURL), newAPIKey,
 		strings.TrimSpace(input.NativeModel), string(logo), string(routing), string(headers), string(defaults), string(overrides),
 		string(efforts), input.EffortFormat, input.EffortIn, input.EffortOff, string(effortBudgets), input.EffortEnabled,
-		string(strip), input.Enabled, now, id))
+		string(capabilities), string(strip), input.Enabled, now, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Upstream{}, apperr.New(apperr.NotFound, "upstream not found")
 	}
 	if err != nil {
+		return domain.Upstream{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return domain.Upstream{}, err
 	}
 	s.invalidateRoutes(ctx)
@@ -261,15 +415,15 @@ func scanUpstreams(rows pgx.Rows) ([]domain.Upstream, error) {
 func scanUpstream(row scanner) (domain.Upstream, error) {
 	var upstream domain.Upstream
 	var protocol string
-	var headers, defaults, overrides, efforts, effortBudgets, strip, logo, routing []byte
+	var headers, defaults, overrides, efforts, effortBudgets, capabilities, strip, logo, routing []byte
 	if err := row.Scan(&upstream.ID, &upstream.Name, &protocol, &upstream.BaseURL, &upstream.APIKey,
 		&upstream.NativeModel, &logo, &routing, &headers, &defaults, &overrides, &efforts,
 		&upstream.EffortFormat, &upstream.EffortIn, &upstream.EffortOff, &effortBudgets, &upstream.EffortEnabled,
-		&strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
+		&capabilities, &strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
 		return domain.Upstream{}, err
 	}
 	upstream.Protocol = domain.Protocol(protocol)
-	if err := decodeUpstreamJSON(&upstream, logo, routing, headers, defaults, overrides, efforts, effortBudgets, strip); err != nil {
+	if err := decodeUpstreamJSON(&upstream, logo, routing, headers, defaults, overrides, efforts, effortBudgets, capabilities, strip); err != nil {
 		return domain.Upstream{}, err
 	}
 	upstream.CreatedAt = upstream.CreatedAt.UTC()
@@ -277,7 +431,7 @@ func scanUpstream(row scanner) (domain.Upstream, error) {
 	return upstream, nil
 }
 
-func decodeUpstreamJSON(upstream *domain.Upstream, logo, routing, headers, defaults, overrides, efforts, effortBudgets, strip []byte) error {
+func decodeUpstreamJSON(upstream *domain.Upstream, logo, routing, headers, defaults, overrides, efforts, effortBudgets, capabilities, strip []byte) error {
 	if err := json.Unmarshal(logo, &upstream.Logo); err != nil {
 		return errors.New("decode upstream logo")
 	}
@@ -314,6 +468,14 @@ func decodeUpstreamJSON(upstream *domain.Upstream, logo, routing, headers, defau
 	if upstream.EffortBudgets == nil {
 		upstream.EffortBudgets = make(map[string]int)
 	}
+	if err := json.Unmarshal(capabilities, &upstream.Capabilities); err != nil {
+		return errors.New("decode upstream capabilities")
+	}
+	normalizedCapabilities, err := domain.NormalizeCapabilities(upstream.Capabilities)
+	if err != nil {
+		return errors.New("decode upstream capabilities")
+	}
+	upstream.Capabilities = normalizedCapabilities
 	upstream.Strip = make([]string, 0)
 	if err := json.Unmarshal(strip, &upstream.Strip); err != nil {
 		return errors.New("decode upstream strip")
@@ -455,4 +617,16 @@ func isUnique(err error) bool {
 func isForeignKey(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
+
+func pgLogError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(err.Error())
+	runes := []rune(msg)
+	if len(runes) > 200 {
+		runes = runes[:200]
+	}
+	return string(runes)
 }

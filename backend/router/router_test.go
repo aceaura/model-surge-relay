@@ -143,6 +143,9 @@ func TestSelectAtExclusions(t *testing.T) {
 			wantExcluded := []Excluded{{
 				UpstreamID: "upstream", Name: "upstream", PolicyID: "policy", PolicyName: "policy", Reason: test.want,
 			}}
+			if test.want == Cooling {
+				wantExcluded[0].CoolingUntil = &future
+			}
 			if len(got.Candidates) != 0 || !reflect.DeepEqual(got.Excluded, wantExcluded) {
 				t.Fatalf("selection = %+v, want exclusion %+v", got, wantExcluded)
 			}

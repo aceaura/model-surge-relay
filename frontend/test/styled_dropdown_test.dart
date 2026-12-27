@@ -1,10 +1,27 @@
+import 'dart:io';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/services.dart' show FontLoader;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:msr_admin/theme.dart';
 import 'package:msr_admin/ui/styled_dropdown.dart';
 
 void main() {
+  setUpAll(() async {
+    for (final path in [
+      r'C:\Windows\Fonts\segoeui.ttf',
+      r'C:\Windows\Fonts\segoeuib.ttf',
+    ]) {
+      final file = File(path);
+      if (file.existsSync()) {
+        final loader = FontLoader('Segoe UI')
+          ..addFont(Future.value(file.readAsBytesSync().buffer.asByteData()));
+        await loader.load();
+      }
+    }
+  });
   testWidgets('仓内 StyledDropdown 打开自绘菜单并回报选择', (tester) async {
     String? selected = 'openai_chat';
     await tester.pumpWidget(
@@ -97,6 +114,213 @@ void main() {
     final menu = tester.getRect(find.byType(CompositedTransformFollower));
     expect(menu.top, greaterThanOrEqualTo(0));
     expect(menu.bottom, lessThanOrEqualTo(600));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('菜单打开时父组件多次传入内容相同的新 options List 不报错且菜单只有一份', (tester) async {
+    var options = <String>['a', 'b', 'c'];
+    var selected = 'a';
+    late StateSetter setHostState;
+    final follower = find.byType(CompositedTransformFollower);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              setHostState = setState;
+              return StyledDropdown(
+                value: selected,
+                options: options,
+                onChanged: (value) =>
+                    setHostState(() => selected = value ?? selected),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(StyledDropdown));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(follower, findsOneWidget);
+
+    for (var round = 0; round < 5; round++) {
+      setHostState(() {
+        // 每次全新 List 实例但内容相同（模拟父页轮询 options 重建）。
+        options = List<String>.from(const ['a', 'b', 'c']);
+        if (round.isEven) selected = 'b';
+      });
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(tester.takeException(), isNull, reason: 'round=$round');
+      expect(follower, findsOneWidget, reason: 'round=$round 菜单应仍打开');
+      final items = find.descendant(
+        of: follower,
+        matching: find.byType(InkResponse),
+      );
+      expect(items, findsNWidgets(3), reason: 'round=$round 菜单项不应翻倍');
+      for (final label in ['a', 'b', 'c']) {
+        expect(
+          find.descendant(of: follower, matching: find.text(label)),
+          findsOneWidget,
+          reason: 'round=$round label=$label',
+        );
+      }
+    }
+
+    await tester.tap(find.descendant(of: follower, matching: find.text('b')));
+    await tester.pumpAndSettle();
+    expect(follower, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('菜单打开时 options/value 真变化经 post-frame 刷新菜单且可点击选择', (tester) async {
+    var options = <String>['a', 'b'];
+    var selected = 'a';
+    String? changedValue;
+    late StateSetter setHostState;
+    final follower = find.byType(CompositedTransformFollower);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              setHostState = setState;
+              return StyledDropdown(
+                value: selected,
+                options: options,
+                onChanged: (value) => setHostState(() {
+                  changedValue = value;
+                  selected = value ?? selected;
+                }),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(StyledDropdown));
+    await tester.pumpAndSettle();
+    expect(follower, findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    setHostState(() {
+      options = List<String>.from(const ['a', 'b', 'new-opt']);
+      selected = 'b';
+    });
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(tester.takeException(), isNull);
+    expect(follower, findsOneWidget);
+
+    final newOptInMenu = find.descendant(
+      of: follower,
+      matching: find.text('new-opt'),
+    );
+    expect(newOptInMenu, findsOneWidget, reason: 'post-frame 后菜单应显示新选项');
+    final selectedRowB = find
+        .ancestor(of: find.text('b'), matching: find.byType(InkResponse))
+        .first;
+    final selectedRowA = find
+        .ancestor(of: find.text('a'), matching: find.byType(InkResponse))
+        .first;
+    expect(
+      find.descendant(of: selectedRowB, matching: find.byIcon(Icons.check)),
+      findsOneWidget,
+      reason: '选中勾应移动到 b',
+    );
+    expect(
+      find.descendant(of: selectedRowA, matching: find.byIcon(Icons.check)),
+      findsNothing,
+    );
+
+    final newOptItem = find.descendant(
+      of: follower,
+      matching: find.widgetWithText(InkResponse, 'new-opt'),
+    );
+    expect(newOptItem, findsOneWidget);
+    await tester.ensureVisible(newOptItem);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    await tester.tap(newOptItem);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(changedValue, 'new-opt');
+    expect(selected, 'new-opt');
+    expect(follower, findsNothing, reason: '点击选项后菜单应关闭');
+  });
+
+  testWidgets('maxFitWidth 只限触发器宽度上限，菜单宽度不受影响且长 label 完整可选中', (tester) async {
+    tester.view.physicalSize = const Size(1000, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const longLabel = 'very-long-upstream-option-label-0123456789abcd';
+    String? selected = 'a';
+    final follower = find.byType(CompositedTransformFollower);
+
+    Future<void> pumpHost(double? maxFitWidth) => tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: StyledDropdown(
+              value: selected,
+              options: const ['a', longLabel],
+              fitContent: true,
+              maxFitWidth: maxFitWidth,
+              onChanged: (value) => selected = value,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await pumpHost(124);
+    await tester.pumpAndSettle();
+    final triggerWidth = tester.getSize(find.byType(StyledDropdown)).width;
+    expect(triggerWidth, lessThanOrEqualTo(124.0));
+    expect(triggerWidth, 124.0);
+
+    await tester.tap(find.byType(StyledDropdown));
+    await tester.pumpAndSettle();
+    expect(follower, findsOneWidget);
+    final menuRect = tester.getRect(follower);
+    expect(
+      menuRect.width,
+      greaterThan(triggerWidth + 100),
+      reason: '菜单宽应不受 maxFitWidth: 124 限制',
+    );
+    final menuLabel = find.descendant(
+      of: follower,
+      matching: find.text(longLabel),
+    );
+    expect(menuLabel, findsOneWidget);
+    final paragraph = tester.renderObject<RenderParagraph>(menuLabel);
+    expect(paragraph.didExceedMaxLines, isFalse, reason: '菜单内长 label 应完整显示不省略');
+
+    await tester.tap(menuLabel);
+    await tester.pumpAndSettle();
+    expect(selected, longLabel);
+    expect(follower, findsNothing);
+    expect(tester.takeException(), isNull);
+
+    // 不传 maxFitWidth 时默认仍封顶 420（长 label 宽度 + 54 超过 124）。
+    await pumpHost(null);
+    await tester.pumpAndSettle();
+    final defaultTriggerWidth = tester
+        .getSize(find.byType(StyledDropdown))
+        .width;
+    expect(defaultTriggerWidth, greaterThan(124.0));
+    expect(defaultTriggerWidth, lessThanOrEqualTo(420.0));
     expect(tester.takeException(), isNull);
   });
 }

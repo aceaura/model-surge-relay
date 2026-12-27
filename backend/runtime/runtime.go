@@ -6,10 +6,12 @@ import (
 	"errors"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/aceaura/model-surge-relay/backend/apperr"
 	"github.com/aceaura/model-surge-relay/backend/domain"
 	"github.com/aceaura/model-surge-relay/backend/store"
 )
@@ -21,51 +23,90 @@ type UsageWindows struct {
 	Day    *domain.Usage
 }
 
+// CooldownFunc returns the cooldown policy for the next recorded failure.
+type CooldownFunc func() (int, time.Duration)
+
 type Manager struct {
 	Store            *store.Store
 	FailureThreshold int
 	CooldownDuration time.Duration
 	Now              func() time.Time
+	cooldown         CooldownFunc
 
-	inflightMu sync.RWMutex
-	inflight   map[string]int64
+	inflightShards [inflightShardCount]inflightShard
+
+	flushMu          sync.Mutex
+	localMu          sync.Mutex
+	probeLeases      map[string]time.Time
+	activeProbes     map[string]time.Time
+	unflushed        map[string][]localOp
+	unflushedCount   atomic.Int64
+	localStates      map[string]domain.Runtime
+	credFingerprints map[string]string
+	localWindows     map[string]UsageWindows
+	localWindowsMin  time.Time
+	localWindowsDay  time.Time
+	lastUpstreams    []domain.Upstream
+	lastLocations    map[string][]domain.Policy
+
+	// Lock ordering for window state: winFlushMu -> winMu. Neither is ever
+	// acquired while holding localMu; winMu is never held across PG network I/O.
+	winFlushMu       sync.Mutex
+	winMu            sync.Mutex
+	pendingWindows   map[windowBucketKey]domain.Usage
+	routingWinSnap   *routingWindowsSnapshot
+	winTickerRunning bool
 }
 
-func New(st *store.Store, threshold int, cooldown time.Duration) *Manager {
-	return &Manager{Store: st, FailureThreshold: threshold, CooldownDuration: cooldown, Now: func() time.Time { return time.Now().UTC() }, inflight: make(map[string]int64)}
+// New accepts either the current CooldownFunc or the legacy threshold and
+// duration pair. Keeping both forms allows older embedders to migrate without
+// changing their construction path.
+func New(st *store.Store, thresholdOrCooldown any, legacyCooldown ...time.Duration) *Manager {
+	m := &Manager{Store: st, Now: func() time.Time { return time.Now().UTC() }}
+	switch value := thresholdOrCooldown.(type) {
+	case CooldownFunc:
+		m.cooldown = value
+	case func() (int, time.Duration):
+		m.cooldown = CooldownFunc(value)
+	case int:
+		m.FailureThreshold = value
+		if len(legacyCooldown) > 0 {
+			m.CooldownDuration = legacyCooldown[0]
+		}
+		m.cooldown = func() (int, time.Duration) {
+			return m.FailureThreshold, m.CooldownDuration
+		}
+	default:
+		panic("runtime.New expects a cooldown function or threshold and duration")
+	}
+	return m
+}
+
+func (m *Manager) cooldownConfig() (int, time.Duration) {
+	if m.cooldown != nil {
+		return m.cooldown()
+	}
+	return m.FailureThreshold, m.CooldownDuration
 }
 
 // BeginAttempt accounts for exactly one upstream attempt. The returned release
 // function is idempotent so every gateway return path can safely defer it.
 func (m *Manager) BeginAttempt(upstreamID string) (release func()) {
-	m.inflightMu.Lock()
-	if m.inflight == nil {
-		m.inflight = make(map[string]int64)
-	}
-	m.inflight[upstreamID]++
-	m.inflightMu.Unlock()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			m.inflightMu.Lock()
-			defer m.inflightMu.Unlock()
-			if m.inflight[upstreamID] <= 1 {
-				delete(m.inflight, upstreamID)
-			} else {
-				m.inflight[upstreamID]--
-			}
-		})
-	}
+	return m.BeginAttemptWithReservation(upstreamID, 0)
 }
 
 // InflightSnapshot returns an isolated point-in-time projection for routing.
 func (m *Manager) InflightSnapshot() map[string]int64 {
-	m.inflightMu.RLock()
-	defer m.inflightMu.RUnlock()
-	snapshot := make(map[string]int64, len(m.inflight))
-	for upstreamID, count := range m.inflight {
-		snapshot[upstreamID] = count
+	snapshot := make(map[string]int64)
+	for i := range m.inflightShards {
+		sh := &m.inflightShards[i]
+		sh.mu.RLock()
+		for upstreamID, c := range sh.entries {
+			if count := c.count.Load(); count > 0 {
+				snapshot[upstreamID] = count
+			}
+		}
+		sh.mu.RUnlock()
 	}
 	return snapshot
 }
@@ -77,91 +118,8 @@ func (m *Manager) now() time.Time {
 	return m.Now().UTC().Truncate(time.Microsecond)
 }
 
-func (m *Manager) States(ctx context.Context) (map[string]domain.Runtime, error) {
-	rows, err := m.Store.Pool().Query(ctx, `SELECT upstream_id, cooling_until, consecutive_failures,
-		input_tokens, output_tokens, cache_read_tokens, request_count, ttft_ewma_ms,
-		throughput_ewma_tps, last_ttft_ms, last_throughput_tps, latency_samples,
-		throughput_samples, performance_updated_at, updated_at FROM upstream_runtime`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	states := make(map[string]domain.Runtime)
-	for rows.Next() {
-		var state domain.Runtime
-		var ttftEWMAms, lastTTFTms *float64
-		if err := rows.Scan(&state.UpstreamID, &state.CoolingUntil, &state.ConsecutiveFailures, &state.Usage.InputTokens,
-			&state.Usage.OutputTokens, &state.Usage.CacheReadTokens, &state.Usage.RequestCount, &ttftEWMAms,
-			&state.ThroughputEWMA, &lastTTFTms, &state.LastThroughputTPS, &state.LatencySamples,
-			&state.ThroughputSamples, &state.PerformanceUpdatedAt, &state.UpdatedAt); err != nil {
-			return nil, err
-		}
-		state.TTFTEWMA = durationFromMilliseconds(ttftEWMAms)
-		state.LastTTFT = durationFromMilliseconds(lastTTFTms)
-		state.UpdatedAt = state.UpdatedAt.UTC()
-		if state.CoolingUntil != nil {
-			cooling := state.CoolingUntil.UTC()
-			state.CoolingUntil = &cooling
-		}
-		if state.PerformanceUpdatedAt != nil {
-			updated := state.PerformanceUpdatedAt.UTC()
-			state.PerformanceUpdatedAt = &updated
-		}
-		states[state.UpstreamID] = state
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for upstreamID, inflight := range m.InflightSnapshot() {
-		state := states[upstreamID]
-		state.UpstreamID = upstreamID
-		state.Inflight = inflight
-		states[upstreamID] = state
-	}
-	windows, err := m.CurrentUsageWindows(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for upstreamID, window := range windows {
-		state := states[upstreamID]
-		state.UpstreamID = upstreamID
-		state.WindowUsage = window.Minute
-		states[upstreamID] = state
-	}
-	return states, nil
-}
-
-// CurrentUsageWindows reads the current minute and UTC-day quota projections.
-// It never derives historical windows from cumulative runtime counters.
-func (m *Manager) CurrentUsageWindows(ctx context.Context) (map[string]UsageWindows, error) {
-	now := m.now()
-	rows, err := m.Store.Pool().Query(ctx, `SELECT upstream_id, window_kind, input_tokens,
-		output_tokens, cache_read_tokens, request_count FROM upstream_usage_windows
-		WHERE (window_kind = 'minute' AND window_start = $1)
-		OR (window_kind = 'day' AND window_start = $2)`, now.UTC().Truncate(time.Minute), now.UTC().Truncate(24*time.Hour))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	windows := make(map[string]UsageWindows)
-	for rows.Next() {
-		var upstreamID, kind string
-		var usage domain.Usage
-		if err := rows.Scan(&upstreamID, &kind, &usage.InputTokens, &usage.OutputTokens,
-			&usage.CacheReadTokens, &usage.RequestCount); err != nil {
-			return nil, err
-		}
-		window := windows[upstreamID]
-		switch kind {
-		case "minute":
-			window.Minute = &usage
-		case "day":
-			window.Day = &usage
-		}
-		windows[upstreamID] = window
-	}
-	return windows, rows.Err()
-}
+// States and CurrentUsageWindows are implemented in local_overlay.go so they
+// share PG snapshot + local overlay degradation semantics.
 
 // RecordSuccess records one completed upstream response, accumulates its usage,
 // and restores only that upstream's health.
@@ -188,56 +146,31 @@ func (m *Manager) RecordFinalWithMetrics(ctx context.Context, upstreamID string,
 }
 
 func (m *Manager) recordResponse(ctx context.Context, upstreamID string, usage domain.Usage, metrics domain.AttemptMetrics, success bool) error {
-	usage = cleanUsage(usage)
-	now := m.now()
-	tx, err := m.Store.Pool().BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if err := ensureState(ctx, tx, upstreamID, now); err != nil {
-		return err
-	}
-	state, err := stateForUpdate(ctx, tx, upstreamID)
-	if err != nil {
-		return err
-	}
-	state.Usage.InputTokens += usage.InputTokens
-	state.Usage.OutputTokens += usage.OutputTokens
-	state.Usage.CacheReadTokens += usage.CacheReadTokens
-	state.Usage.RequestCount++
-	state.UpdatedAt = now
+	kind := opFinal
 	if success {
-		state.CoolingUntil = nil
-		state.ConsecutiveFailures = 0
+		kind = opSuccess
 	}
-	applyPerformance(&state, metrics, now)
-	if err := saveState(ctx, tx, state); err != nil {
-		return err
-	}
-	if err := addUsageWindows(ctx, tx, upstreamID, now, usage, 1); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	_, err := m.runWriteOp(ctx, upstreamID, localOp{
+		kind: kind, at: m.now(), usage: usage, metrics: metrics,
+	})
+	return err
 }
 
-// RecordFailure ensures the row exists and then holds SELECT FOR UPDATE for the
-// complete read/calculate/write transaction. Concurrent runtime writers serialize
-// on the same PG row, so failure writes cannot restore stale token totals.
+// RecordFailure preserves the original error-only API for gateway callers.
 func (m *Manager) RecordFailure(ctx context.Context, upstreamID string, retryAfter *time.Time, responded bool) error {
-	tx, err := m.Store.Pool().BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	now := m.now()
-	if err := ensureState(ctx, tx, upstreamID, now); err != nil {
-		return err
-	}
-	state, err := stateForUpdate(ctx, tx, upstreamID)
-	if err != nil {
-		return err
-	}
+	_, err := m.RecordFailureWithCooldown(ctx, upstreamID, retryAfter, responded)
+	return err
+}
+
+// RecordFailureWithCooldown also returns the committed cooling deadline. The
+// cooldown getter is evaluated once per failure so a settings update affects the
+// next failure without changing an already running transaction.
+func (m *Manager) RecordFailureWithCooldown(ctx context.Context, upstreamID string, retryAfter *time.Time, responded bool) (*time.Time, error) {
+	return m.RecordFailureClass(ctx, upstreamID, domain.Usage{}, domain.AttemptMetrics{}, retryAfter, responded, false)
+}
+
+func (m *Manager) applyFailure(state *domain.Runtime, now time.Time, retryAfter *time.Time, responded bool) {
+	threshold, cooldown := m.cooldownConfig()
 	state.ConsecutiveFailures++
 	state.UpdatedAt = now
 	if state.CoolingUntil != nil && !now.Before(*state.CoolingUntil) {
@@ -248,19 +181,10 @@ func (m *Manager) RecordFailure(ctx context.Context, upstreamID string, retryAft
 	}
 	if trustedRetryAfter(now, retryAfter) {
 		state.CoolingUntil = later(state.CoolingUntil, retryAfter)
-	} else if m.FailureThreshold > 0 && state.ConsecutiveFailures >= m.FailureThreshold {
-		until := now.Add(m.CooldownDuration)
+	} else if threshold > 0 && state.ConsecutiveFailures >= threshold {
+		until := now.Add(cooldown)
 		state.CoolingUntil = later(state.CoolingUntil, &until)
 	}
-	if err := saveState(ctx, tx, state); err != nil {
-		return err
-	}
-	if responded {
-		if err := addUsageWindows(ctx, tx, upstreamID, now, domain.Usage{}, 1); err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
 }
 
 func trustedRetryAfter(now time.Time, retryAfter *time.Time) bool {
@@ -285,19 +209,24 @@ func ensureState(ctx context.Context, tx pgx.Tx, upstreamID string, now time.Tim
 	return err
 }
 
+var errNoRuntimeRow = errors.New("ensure upstream runtime row")
+
 func stateForUpdate(ctx context.Context, tx pgx.Tx, upstreamID string) (domain.Runtime, error) {
 	state := domain.Runtime{UpstreamID: upstreamID}
 	var ttftEWMAms, lastTTFTms *float64
 	err := tx.QueryRow(ctx, `SELECT cooling_until, consecutive_failures, input_tokens,
 		output_tokens, cache_read_tokens, request_count, ttft_ewma_ms, throughput_ewma_tps,
 		last_ttft_ms, last_throughput_tps, latency_samples, throughput_samples,
-		performance_updated_at, updated_at FROM upstream_runtime WHERE upstream_id = $1 FOR UPDATE`, upstreamID).
+		performance_updated_at, updated_at, success_ewma, probe_until,
+		cooldown_level, cooldown_reason, cooldown_base_seconds, credential_fingerprint
+		FROM upstream_runtime WHERE upstream_id = $1 FOR UPDATE`, upstreamID).
 		Scan(&state.CoolingUntil, &state.ConsecutiveFailures, &state.Usage.InputTokens, &state.Usage.OutputTokens,
 			&state.Usage.CacheReadTokens, &state.Usage.RequestCount, &ttftEWMAms, &state.ThroughputEWMA,
 			&lastTTFTms, &state.LastThroughputTPS, &state.LatencySamples, &state.ThroughputSamples,
-			&state.PerformanceUpdatedAt, &state.UpdatedAt)
+			&state.PerformanceUpdatedAt, &state.UpdatedAt, &state.SuccessEWMA, &state.ProbeUntil,
+			&state.CooldownLevel, &state.CooldownReason, &state.CooldownBaseSeconds, &state.CredentialFingerprint)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.Runtime{}, errors.New("ensure upstream runtime row")
+		return domain.Runtime{}, errNoRuntimeRow
 	}
 	if err != nil {
 		return domain.Runtime{}, err
@@ -305,14 +234,9 @@ func stateForUpdate(ctx context.Context, tx pgx.Tx, upstreamID string) (domain.R
 	state.TTFTEWMA = durationFromMilliseconds(ttftEWMAms)
 	state.LastTTFT = durationFromMilliseconds(lastTTFTms)
 	state.UpdatedAt = state.UpdatedAt.UTC()
-	if state.CoolingUntil != nil {
-		cooling := state.CoolingUntil.UTC()
-		state.CoolingUntil = &cooling
-	}
-	if state.PerformanceUpdatedAt != nil {
-		updated := state.PerformanceUpdatedAt.UTC()
-		state.PerformanceUpdatedAt = &updated
-	}
+	state.CoolingUntil = utcTimePtr(state.CoolingUntil)
+	state.ProbeUntil = utcTimePtr(state.ProbeUntil)
+	state.PerformanceUpdatedAt = utcTimePtr(state.PerformanceUpdatedAt)
 	return state, nil
 }
 
@@ -322,11 +246,14 @@ func saveState(ctx context.Context, tx pgx.Tx, state domain.Runtime) error {
 		cache_read_tokens = $6, request_count = $7, ttft_ewma_ms = $8,
 		throughput_ewma_tps = $9, last_ttft_ms = $10, last_throughput_tps = $11,
 		latency_samples = $12, throughput_samples = $13, performance_updated_at = $14,
-		updated_at = $15 WHERE upstream_id = $1`,
+		updated_at = $15, success_ewma = $16, probe_until = $17,
+		cooldown_level = $18, cooldown_reason = $19, cooldown_base_seconds = $20,
+		credential_fingerprint = $21 WHERE upstream_id = $1`,
 		state.UpstreamID, state.CoolingUntil, state.ConsecutiveFailures, state.Usage.InputTokens, state.Usage.OutputTokens,
 		state.Usage.CacheReadTokens, state.Usage.RequestCount, millisecondsFromDuration(state.TTFTEWMA), state.ThroughputEWMA,
 		millisecondsFromDuration(state.LastTTFT), state.LastThroughputTPS, state.LatencySamples, state.ThroughputSamples,
-		state.PerformanceUpdatedAt, state.UpdatedAt)
+		state.PerformanceUpdatedAt, state.UpdatedAt, state.SuccessEWMA, state.ProbeUntil,
+		state.CooldownLevel, state.CooldownReason, state.CooldownBaseSeconds, state.CredentialFingerprint)
 	return err
 }
 
@@ -382,32 +309,10 @@ func durationFromMilliseconds(value *float64) *time.Duration {
 }
 
 func (m *Manager) AddUsage(ctx context.Context, upstreamID string, usage domain.Usage) error {
-	usage = cleanUsage(usage)
-	now := m.now()
-	tx, err := m.Store.Pool().BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if err := ensureState(ctx, tx, upstreamID, now); err != nil {
-		return err
-	}
-	state, err := stateForUpdate(ctx, tx, upstreamID)
-	if err != nil {
-		return err
-	}
-	state.Usage.InputTokens += usage.InputTokens
-	state.Usage.OutputTokens += usage.OutputTokens
-	state.Usage.CacheReadTokens += usage.CacheReadTokens
-	state.Usage.RequestCount += usage.RequestCount
-	state.UpdatedAt = now
-	if err := saveState(ctx, tx, state); err != nil {
-		return err
-	}
-	if err := addUsageWindows(ctx, tx, upstreamID, now, usage, usage.RequestCount); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	_, err := m.runWriteOp(ctx, upstreamID, localOp{
+		kind: opAddUsage, at: m.now(), usage: cleanUsage(usage),
+	})
+	return err
 }
 
 func addUsageWindows(ctx context.Context, tx pgx.Tx, upstreamID string, now time.Time, usage domain.Usage, requestCount int64) error {
@@ -433,28 +338,69 @@ func addUsageWindows(ctx context.Context, tx pgx.Tx, upstreamID string, now time
 }
 
 // ResetHealth preserves all usage and does not invent a row for an untouched upstream.
+// It also clears probe leases and SuccessEWMA, locally and in PostgreSQL.
 func (m *Manager) ResetHealth(ctx context.Context, upstreamID string) error {
-	if _, err := m.Store.GetUpstream(ctx, upstreamID); err != nil {
-		return err
+	m.localMu.Lock()
+	m.initLocalLocked()
+	delete(m.probeLeases, upstreamID)
+	delete(m.activeProbes, upstreamID)
+	m.localMu.Unlock()
+
+	if m.Store != nil {
+		// Flush any pending usage writes first so reset never discards recorded tokens.
+		m.flushPendingWindows(ctx)
+		m.flushUpstream(ctx, upstreamID)
+		qctx, cancel := context.WithTimeout(ctx, pgQueryTimeout)
+		var one int
+		err := m.Store.Pool().QueryRow(qctx, `SELECT 1 FROM upstreams WHERE id = $1`, upstreamID).Scan(&one)
+		cancel()
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperr.New(apperr.NotFound, "upstream not found")
+		}
 	}
-	_, err := m.Store.Pool().Exec(ctx, `UPDATE upstream_runtime SET cooling_until = NULL,
-		consecutive_failures = 0, updated_at = $1 WHERE upstream_id = $2`, m.now(), upstreamID)
+	_, err := m.runWriteOp(ctx, upstreamID, localOp{kind: opResetHealth, at: m.now()})
 	return err
 }
 
 func (m *Manager) List(ctx context.Context) ([]domain.RuntimeView, error) {
-	upstreams, err := m.Store.ListUpstreams(ctx)
-	if err != nil {
-		return nil, err
+	var (
+		upstreams []domain.Upstream
+		locations map[string][]domain.Policy
+		pgOK      bool
+	)
+	if m.Store != nil {
+		qctx, cancel := context.WithTimeout(ctx, pgQueryTimeout)
+		u, uErr := m.Store.ListUpstreams(qctx)
+		var loc map[string][]domain.Policy
+		var lErr error
+		if uErr == nil {
+			loc, lErr = m.Store.UpstreamPolicies(qctx)
+		}
+		cancel()
+		if uErr == nil && lErr == nil {
+			upstreams, locations, pgOK = u, loc, true
+		}
 	}
-	locations, err := m.Store.UpstreamPolicies(ctx)
-	if err != nil {
-		return nil, err
+	if pgOK {
+		m.localMu.Lock()
+		m.initLocalLocked()
+		m.lastUpstreams = append([]domain.Upstream(nil), upstreams...)
+		m.lastLocations = make(map[string][]domain.Policy, len(locations))
+		for id, policies := range locations {
+			m.lastLocations[id] = append([]domain.Policy(nil), policies...)
+		}
+		m.localMu.Unlock()
+	} else {
+		m.localMu.Lock()
+		upstreams = append([]domain.Upstream(nil), m.lastUpstreams...)
+		locations = make(map[string][]domain.Policy, len(m.lastLocations))
+		for id, policies := range m.lastLocations {
+			locations[id] = append([]domain.Policy(nil), policies...)
+		}
+		m.localMu.Unlock()
 	}
-	states, err := m.States(ctx)
-	if err != nil {
-		return nil, err
-	}
+
+	states, _ := m.States(ctx)
 	now := m.now()
 	views := make([]domain.RuntimeView, 0, len(upstreams))
 	for _, upstream := range upstreams {
@@ -489,6 +435,13 @@ func (m *Manager) List(ctx context.Context) ([]domain.RuntimeView, error) {
 				until := *state.CoolingUntil
 				view.CoolingUntil = &until
 			}
+			view.SuccessRate = cloneFloat(state.SuccessEWMA)
+			view.HalfOpen = state.HalfOpen
+			view.ProbeUntil = cloneTime(state.ProbeUntil)
+			view.CooldownLevel = state.CooldownLevel
+			view.CooldownReason = state.CooldownReason
+			view.CooldownBaseSeconds = state.CooldownBaseSeconds
+			view.CredentialFingerprint = state.CredentialFingerprint
 		}
 		views = append(views, view)
 	}

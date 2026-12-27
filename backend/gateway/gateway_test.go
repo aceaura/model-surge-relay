@@ -17,19 +17,21 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/internal/testenv"
 	"github.com/aceaura/model-surge-relay/backend/proxy"
 	"github.com/aceaura/model-surge-relay/backend/runtime"
+	"github.com/aceaura/model-surge-relay/backend/settings"
 	"github.com/aceaura/model-surge-relay/backend/store"
 )
 
 type fixture struct {
-	store   *store.Store
-	runtime *runtime.Manager
-	handler http.Handler
+	store           *store.Store
+	runtime         *runtime.Manager
+	settingsService *settings.Service
+	handler         http.Handler
 }
 
 func newTestStore(t *testing.T) *store.Store {
 	t.Helper()
 	st := testenv.Open(t)
-	if _, err := st.Pool().Exec(context.Background(), `TRUNCATE upstream_runtime, policy_cursors, policy_upstreams, downstreams, upstreams, policies CASCADE`); err != nil {
+	if _, err := st.Pool().Exec(context.Background(), `TRUNCATE system_settings, upstream_runtime, policy_cursors, policy_upstreams, downstreams, upstreams, policies CASCADE`); err != nil {
 		t.Fatalf("truncate policy test tables: %v", err)
 	}
 	return st
@@ -39,8 +41,21 @@ func newFixture(t *testing.T, threshold int) *fixture {
 	t.Helper()
 	st := newTestStore(t)
 	states := runtime.New(st, threshold, time.Minute)
-	server := &Server{Store: st, Runtime: states, Client: proxy.NewClient(2 * time.Second), GatewayKey: "gateway-secret"}
-	return &fixture{store: st, runtime: states, handler: server.Handler()}
+	settingsService := testSettings(t, st, "gateway-secret")
+	server := &Server{Store: st, Runtime: states, Client: proxy.NewClient(2 * time.Second), Settings: settingsService}
+	return &fixture{store: st, runtime: states, settingsService: settingsService, handler: server.Handler()}
+}
+
+func testSettings(t *testing.T, st *store.Store, key string) *settings.Service {
+	t.Helper()
+	service, err := settings.Load(context.Background(), settings.NewRepo(st.Pool()), settings.Settings{
+		GatewayKey: key, CooldownThreshold: 3, CooldownDuration: time.Minute,
+		ResponseHeaderTimeout: 2 * time.Second, LogRetentionDays: 7,
+	}, "admin-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service
 }
 
 func (f *fixture) route(t *testing.T, inputs ...domain.UpstreamInput) (domain.Downstream, []domain.Upstream) {
@@ -583,13 +598,20 @@ func TestCommittedInterruptedStreamNeverRetries(t *testing.T) {
 	if err := f.runtime.RecordFailure(context.Background(), members[0].ID, nil, false); err != nil {
 		t.Fatal(err)
 	}
+	beforeStates, err := f.runtime.States(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := beforeStates[members[0].ID]
 	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"public","stream":true}`)
 	if response.Code != 200 || !strings.Contains(response.Body.String(), "data: first") || secondCalls.Load() != 0 {
 		t.Fatalf("interrupted stream = %d %q second=%d", response.Code, response.Body.String(), secondCalls.Load())
 	}
+	// CONTRACTS 3.5 新口径：已提交后断流属于上游失败（RecordCommittedFailure），
+	// 失败计数在原有基础上 +1，已消耗的响应请求数 +1，且不切换上游。
 	states, _ := f.runtime.States(context.Background())
-	if states[members[0].ID].ConsecutiveFailures != 1 || states[members[0].ID].Usage.RequestCount != 1 {
-		t.Fatalf("interrupted runtime = %+v", states[members[0].ID])
+	if states[members[0].ID].ConsecutiveFailures != before.ConsecutiveFailures+1 || states[members[0].ID].Usage.RequestCount != before.Usage.RequestCount+1 {
+		t.Fatalf("interrupted runtime = %+v, before=%+v", states[members[0].ID], before)
 	}
 }
 
@@ -626,7 +648,7 @@ func nativeStream(protocol domain.Protocol) string {
 	case domain.OpenAIResponses:
 		return "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":12,\"output_tokens\":6,\"input_tokens_details\":{\"cached_tokens\":3}}}}\n\n"
 	default:
-		return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":13,\"output_tokens\":1,\"cache_read_input_tokens\":4}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"hi\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":7}}\n\n"
+		return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":13,\"output_tokens\":1,\"cache_read_input_tokens\":4}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"hi\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":7}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 	}
 }
 
@@ -637,7 +659,7 @@ func (c *logCapture) GatewayRequest(entry LogEntry) { c.entries = append(c.entri
 func TestUnknownModelCannotInjectSecretsIntoLogs(t *testing.T) {
 	f := newFixture(t, 3)
 	capture := &logCapture{}
-	f.handler = (&Server{Store: f.store, Runtime: f.runtime, Client: proxy.NewClient(time.Second), GatewayKey: "gateway-secret", Logger: capture}).Handler()
+	f.handler = (&Server{Store: f.store, Runtime: f.runtime, Client: proxy.NewClient(time.Second), Settings: f.settingsService, Logger: capture}).Handler()
 	response := f.call(t, domain.OpenAIChat.Path(), `{"model":"gateway-secret admin-secret member-secret CLIENT-BODY"}`)
 	if response.Code != 404 || len(capture.entries) != 1 {
 		t.Fatalf("response/log entries = %d %+v", response.Code, capture.entries)
@@ -653,7 +675,7 @@ func TestUnknownModelCannotInjectSecretsIntoLogs(t *testing.T) {
 func TestGatewayLogUsesPolicyDimension(t *testing.T) {
 	f := newFixture(t, 3)
 	capture := &logCapture{}
-	f.handler = (&Server{Store: f.store, Runtime: f.runtime, Client: proxy.NewClient(time.Second), GatewayKey: "gateway-secret", Logger: capture}).Handler()
+	f.handler = (&Server{Store: f.store, Runtime: f.runtime, Client: proxy.NewClient(time.Second), Settings: f.settingsService, Logger: capture}).Handler()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, nativeResponse(domain.OpenAIChat))
 	}))

@@ -357,6 +357,12 @@ func TestMigrationPreservesSingleGroupIdentityOrderAndRuntime(t *testing.T) {
 			upstream.EffortFormat != "" || upstream.EffortIn != "" || upstream.EffortOff != "" || upstream.EffortEnabled {
 			t.Fatalf("legacy migration enabled or dropped effort defaults: %+v", upstream)
 		}
+		caps := upstream.Capabilities
+		if caps.Vision != domain.TriUnknown || caps.Reasoning.Support != domain.TriUnknown ||
+			caps.Reasoning.SupportsOff != domain.TriUnknown || caps.Reasoning.SupportsBudget != domain.TriUnknown ||
+			caps.Reasoning.LevelsKnown || caps.Reasoning.Levels != nil {
+			t.Fatalf("legacy migration capabilities not all unknown: %+v", caps)
+		}
 	}
 	downstream, err := st.GetDownstream(ctx, "downstream-id")
 	if err != nil || downstream.ID != "downstream-id" || downstream.PolicyID != "group-id" || downstream.Enabled ||

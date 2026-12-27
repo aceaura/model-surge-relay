@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -83,12 +84,14 @@ const (
 // StrategyConfig customizes attempts, retries and mode-specific behavior for
 // any selection order.
 type StrategyConfig struct {
-	MaxAttempts int                       `json:"max_attempts"`
-	RetryOn     []RetryCondition          `json:"retry_on"`
-	Adaptive    *selection.AdaptiveConfig `json:"adaptive,omitempty"`
-	Affinity    *selection.AffinityConfig `json:"affinity,omitempty"`
-	Cost        *selection.CostConfig     `json:"cost,omitempty"`
-	Rule        *selection.RuleConfig     `json:"rule,omitempty"`
+	MaxAttempts    int                       `json:"max_attempts"`
+	RetryOn        []RetryCondition          `json:"retry_on"`
+	RetryBackoffMS int                       `json:"retry_backoff_ms,omitempty"`
+	RetryPolicy    *RetryPolicyConfig        `json:"retry_policy,omitempty"`
+	Adaptive       *selection.AdaptiveConfig `json:"adaptive,omitempty"`
+	Affinity       *selection.AffinityConfig `json:"affinity,omitempty"`
+	Cost           *selection.CostConfig     `json:"cost,omitempty"`
+	Rule           *selection.RuleConfig     `json:"rule,omitempty"`
 }
 
 // Policy is both a reusable ordered upstream group and its relay strategy.
@@ -109,6 +112,99 @@ type PolicyUpstreamBindingInput struct {
 	UpstreamID string `json:"upstream_id"`
 	Enabled    bool   `json:"enabled"`
 	Weight     int    `json:"weight"`
+}
+
+// UnmarshalJSON defaults omitted enabled to true while rejecting unknown fields.
+func (b *PolicyUpstreamBindingInput) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		UpstreamID string `json:"upstream_id"`
+		Enabled    *bool  `json:"enabled"`
+		Weight     int    `json:"weight"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&raw); err != nil {
+		return err
+	}
+	enabled := true
+	if raw.Enabled != nil {
+		enabled = *raw.Enabled
+	}
+	*b = PolicyUpstreamBindingInput{UpstreamID: raw.UpstreamID, Enabled: enabled, Weight: raw.Weight}
+	return nil
+}
+
+// DownstreamInput is the full administrative downstream write payload.
+type DownstreamInput struct {
+	Name           string `json:"name"`
+	Note           string `json:"note"`
+	Enabled        bool   `json:"enabled"`
+	PolicyID       string `json:"policy_id"`
+	RPM            int    `json:"rpm"`
+	MaxConcurrency int    `json:"max_concurrency"`
+}
+
+func ValidateDownstreamLimits(rpm, maxConcurrency int) error {
+	if rpm < 0 || rpm > 1_000_000 {
+		return apperr.Field(apperr.InvalidRequest, "rpm", "rpm must be between 0 and 1000000")
+	}
+	if maxConcurrency < 0 || maxConcurrency > 100_000 {
+		return apperr.Field(apperr.InvalidRequest, "max_concurrency", "max_concurrency must be between 0 and 100000")
+	}
+	return nil
+}
+
+// PolicyRevision is an immutable snapshot of a policy aggregate at one save.
+type PolicyRevision struct {
+	ID        string      `json:"id"`
+	PolicyID  string      `json:"policy_id"`
+	Revision  int64       `json:"revision"`
+	Summary   []string    `json:"summary"`
+	Snapshot  PolicyInput `json:"snapshot"`
+	CreatedAt time.Time   `json:"created_at"`
+}
+
+type PolicyMemberExport struct {
+	UpstreamID   string `json:"upstream_id,omitempty"`
+	UpstreamName string `json:"upstream_name"`
+	Enabled      bool   `json:"enabled"`
+	Weight       int    `json:"weight"`
+}
+
+func (m *PolicyMemberExport) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		UpstreamID   string `json:"upstream_id,omitempty"`
+		UpstreamName string `json:"upstream_name"`
+		Enabled      *bool  `json:"enabled"`
+		Weight       int    `json:"weight"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&raw); err != nil {
+		return err
+	}
+	enabled := true
+	if raw.Enabled != nil {
+		enabled = *raw.Enabled
+	}
+	*m = PolicyMemberExport{UpstreamID: raw.UpstreamID, UpstreamName: raw.UpstreamName, Enabled: enabled, Weight: raw.Weight}
+	return nil
+}
+
+// PolicyExportItem contains no credentials; members resolve by upstream_name.
+type PolicyExportItem struct {
+	Name      string               `json:"name"`
+	Note      string               `json:"note"`
+	Enabled   bool                 `json:"enabled"`
+	Mode      SelectionOrder       `json:"mode"`
+	Config    *StrategyConfig      `json:"config,omitempty"`
+	Upstreams []PolicyMemberExport `json:"upstreams"`
+}
+
+type PolicyExport struct {
+	Version    int                `json:"version"`
+	ExportedAt time.Time          `json:"exported_at"`
+	Policies   []PolicyExportItem `json:"policies"`
 }
 
 type PolicyInput struct {
@@ -140,7 +236,7 @@ func (input PolicyInput) Normalized() PolicyInput {
 			input.Config.Adaptive = &value
 		}
 		if input.Config.Affinity != nil {
-			value := input.Config.Affinity.Normalize()
+			value := input.Config.Affinity.Clone().Normalize()
 			input.Config.Affinity = &value
 		}
 		if input.Config.Cost != nil {
@@ -150,6 +246,10 @@ func (input PolicyInput) Normalized() PolicyInput {
 		if input.Config.Rule != nil {
 			value := input.Config.Rule.Normalize()
 			input.Config.Rule = &value
+		}
+		if input.Config.RetryPolicy != nil {
+			value := input.Config.RetryPolicy.Normalize()
+			input.Config.RetryPolicy = &value
 		}
 	}
 	return input
@@ -252,6 +352,14 @@ func validateStrategyConfig(mode SelectionOrder, config *StrategyConfig) error {
 	if config.MaxAttempts < 0 || config.MaxAttempts > 32 {
 		return apperr.Field(apperr.InvalidRequest, "config.max_attempts", "max_attempts must be between 0 and 32")
 	}
+	if config.RetryBackoffMS < 0 || config.RetryBackoffMS > 10000 {
+		return apperr.Field(apperr.InvalidRequest, "config.retry_backoff_ms", "retry_backoff_ms must be between 0 and 10000")
+	}
+	if config.RetryPolicy != nil {
+		if suffix, err := config.RetryPolicy.Normalize().Validate(); err != nil {
+			return apperr.Field(apperr.InvalidRequest, "config.retry_policy"+suffix, err.Error())
+		}
+	}
 	if config.MaxAttempts != 1 && len(config.RetryOn) == 0 {
 		return apperr.Field(apperr.InvalidRequest, "config.retry_on", "retry_on is required when max_attempts is zero or greater than 1")
 	}
@@ -287,14 +395,13 @@ func CloneStrategyConfig(config *StrategyConfig) *StrategyConfig {
 	}
 	cloned := *config
 	cloned.RetryOn = cloneSlice(config.RetryOn)
+	cloned.RetryPolicy = cloneRetryPolicyConfig(config.RetryPolicy)
 	if config.Adaptive != nil {
 		value := *config.Adaptive
 		cloned.Adaptive = &value
 	}
 	if config.Affinity != nil {
-		value := *config.Affinity
-		value.Headers = cloneSlice(config.Affinity.Headers)
-		value.BodyPaths = cloneSlice(config.Affinity.BodyPaths)
+		value := config.Affinity.Clone()
 		cloned.Affinity = &value
 	}
 	if config.Cost != nil {
@@ -515,6 +622,7 @@ type Upstream struct {
 	EffortOff     string            `json:"effort_off"`
 	EffortBudgets map[string]int    `json:"effort_budgets"`
 	EffortEnabled bool              `json:"effort_enabled"`
+	Capabilities  Capabilities      `json:"capabilities"`
 	Strip         []string          `json:"strip"`
 	Enabled       bool              `json:"enabled"`
 	CreatedAt     time.Time         `json:"created_at"`
@@ -541,6 +649,7 @@ type UpstreamInput struct {
 	EffortOff     string            `json:"effort_off"`
 	EffortBudgets map[string]int    `json:"effort_budgets"`
 	EffortEnabled bool              `json:"effort_enabled"`
+	Capabilities  Capabilities      `json:"capabilities"`
 	Strip         []string          `json:"strip"`
 	Enabled       bool              `json:"enabled"`
 }
@@ -563,6 +672,7 @@ type UpstreamRead struct {
 	EffortOff        string            `json:"effort_off"`
 	EffortBudgets    map[string]int    `json:"effort_budgets"`
 	EffortEnabled    bool              `json:"effort_enabled"`
+	Capabilities     Capabilities      `json:"capabilities"`
 	Strip            []string          `json:"strip"`
 	Enabled          bool              `json:"enabled"`
 	CreatedAt        time.Time         `json:"created_at"`
@@ -581,20 +691,23 @@ func (u Upstream) Read() UpstreamRead {
 		Defaults: cloneObject(u.Defaults), Overrides: cloneObject(u.Overrides),
 		Efforts: append([]EffortEntry{}, u.Efforts...), EffortFormat: u.EffortFormat,
 		EffortIn: u.EffortIn, EffortOff: u.EffortOff, EffortBudgets: cloneBudgets(u.EffortBudgets),
-		EffortEnabled: u.EffortEnabled, Strip: append([]string{}, u.Strip...), Enabled: u.Enabled,
+		EffortEnabled: u.EffortEnabled, Capabilities: CloneCapabilities(u.Capabilities),
+		Strip: append([]string{}, u.Strip...), Enabled: u.Enabled,
 		CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
 	}
 }
 
 // Downstream owns the public model name and exactly one policy reference.
 type Downstream struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Note      string    `json:"note"`
-	Enabled   bool      `json:"enabled"`
-	PolicyID  string    `json:"policy_id"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Note           string    `json:"note"`
+	Enabled        bool      `json:"enabled"`
+	PolicyID       string    `json:"policy_id"`
+	RPM            int       `json:"rpm"`
+	MaxConcurrency int       `json:"max_concurrency"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // Route is a fully resolved downstream snapshot through its only Policy.
@@ -680,43 +793,61 @@ type AttemptMetrics struct {
 	TTFT          time.Duration
 	ThroughputTPS float64
 	FirstByte     bool
+	RawBytes      int64
+	ResponseBytes int64
 }
 
 type Runtime struct {
-	UpstreamID           string
-	CoolingUntil         *time.Time
-	ConsecutiveFailures  int
-	Usage                Usage
-	Inflight             int64
-	TTFTEWMA             *time.Duration
-	ThroughputEWMA       *float64
-	LastTTFT             *time.Duration
-	LastThroughputTPS    *float64
-	LatencySamples       int64
-	ThroughputSamples    int64
-	PerformanceUpdatedAt *time.Time
-	WindowUsage          *Usage
-	UpdatedAt            time.Time
+	UpstreamID            string
+	CoolingUntil          *time.Time
+	ConsecutiveFailures   int
+	Usage                 Usage
+	Inflight              int64
+	TTFTEWMA              *time.Duration
+	ThroughputEWMA        *float64
+	LastTTFT              *time.Duration
+	LastThroughputTPS     *float64
+	LatencySamples        int64
+	ThroughputSamples     int64
+	PerformanceUpdatedAt  *time.Time
+	WindowUsage           *Usage
+	UpdatedAt             time.Time
+	SuccessEWMA           *float64
+	ProbeUntil            *time.Time
+	CooldownLevel         int
+	CooldownReason        string
+	CooldownBaseSeconds   int
+	CredentialFingerprint string
+	// HalfOpen marks an upstream whose cooldown has expired and whose probe
+	// lease is free; selecting it requires ClaimHalfOpenProbe before executing.
+	HalfOpen bool
 }
 
 // RuntimeView is upstream-centric because health and usage are shared by every
 // policy binding. Policy arrays contain all currently bound policies.
 type RuntimeView struct {
-	UpstreamID          string     `json:"upstream_id"`
-	UpstreamName        string     `json:"upstream_name"`
-	PolicyIDs           []string   `json:"policy_ids"`
-	PolicyNames         []string   `json:"policy_names"`
-	Enabled             bool       `json:"enabled"`
-	HasRecord           bool       `json:"has_record"`
-	Cooling             bool       `json:"cooling"`
-	CoolingUntil        *time.Time `json:"cooling_until,omitempty"`
-	ConsecutiveFailures int        `json:"consecutive_failures"`
-	Usage               Usage      `json:"usage"`
-	Inflight            int64      `json:"inflight,omitempty"`
-	TTFTMS              *float64   `json:"ttft_ms,omitempty"`
-	ThroughputTPS       *float64   `json:"throughput_tps,omitempty"`
-	WindowUsage         *Usage     `json:"window_usage,omitempty"`
-	UpdatedAt           *time.Time `json:"updated_at,omitempty"`
+	UpstreamID            string     `json:"upstream_id"`
+	UpstreamName          string     `json:"upstream_name"`
+	PolicyIDs             []string   `json:"policy_ids"`
+	PolicyNames           []string   `json:"policy_names"`
+	Enabled               bool       `json:"enabled"`
+	HasRecord             bool       `json:"has_record"`
+	Cooling               bool       `json:"cooling"`
+	CoolingUntil          *time.Time `json:"cooling_until,omitempty"`
+	ConsecutiveFailures   int        `json:"consecutive_failures"`
+	Usage                 Usage      `json:"usage"`
+	Inflight              int64      `json:"inflight,omitempty"`
+	TTFTMS                *float64   `json:"ttft_ms,omitempty"`
+	ThroughputTPS         *float64   `json:"throughput_tps,omitempty"`
+	WindowUsage           *Usage     `json:"window_usage,omitempty"`
+	UpdatedAt             *time.Time `json:"updated_at,omitempty"`
+	SuccessRate           *float64   `json:"success_rate,omitempty"`
+	HalfOpen              bool       `json:"half_open,omitempty"`
+	ProbeUntil            *time.Time `json:"probe_until,omitempty"`
+	CooldownLevel         int        `json:"cooldown_level"`
+	CooldownReason        string     `json:"cooldown_reason,omitempty"`
+	CooldownBaseSeconds   int        `json:"cooldown_base_seconds,omitempty"`
+	CredentialFingerprint string     `json:"credential_fingerprint,omitempty"`
 }
 
 // NewID returns a random RFC 4122 version 4 UUID without another dependency.

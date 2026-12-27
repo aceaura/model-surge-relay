@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../theme.dart';
@@ -19,6 +20,10 @@ class StyledDropdown extends StatefulWidget {
     this.dropUp = false,
     this.enabled = true,
     this.fitContent = false,
+    this.toolbar = false,
+    this.prefixIcon,
+    this.maxToolbarWidth = 170.0,
+    this.maxFitWidth,
   });
 
   final String? value;
@@ -32,6 +37,14 @@ class StyledDropdown extends StatefulWidget {
   final bool enabled;
   final bool fitContent;
 
+  /// 工具栏紧凑触发器（对齐 Upstream _FilterSelect：34 高、12.5 字、可选小图标）。
+  final bool toolbar;
+  final IconData? prefixIcon;
+  final double maxToolbarWidth;
+
+  /// 仅限制触发器 fitContent 宽度上限（默认 null 仍封顶 420），展开菜单宽度不受影响。
+  final double? maxFitWidth;
+
   @override
   State<StyledDropdown> createState() => _StyledDropdownState();
 }
@@ -42,6 +55,7 @@ class _StyledDropdownState extends State<StyledDropdown> {
   OverlayEntry? _entry;
   OverlayEntry? _tooltipEntry;
   Timer? _tooltipTimer;
+  bool _overlayRebuildScheduled = false;
 
   String _label(String option) => widget.labelOf?.call(option) ?? option;
   bool get _open => _entry != null;
@@ -50,9 +64,17 @@ class _StyledDropdownState extends State<StyledDropdown> {
   void didUpdateWidget(StyledDropdown oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.value != widget.value ||
-        oldWidget.options != widget.options) {
+        !listEquals(oldWidget.options, widget.options)) {
       _hideTooltip();
-      _entry?.markNeedsBuild();
+      // OverlayEntry 属于独立子树，不能在父级 build 阶段同步 markNeedsBuild；
+      // 合并去重到 post-frame 回调里刷新，避免菜单打开跨 setState 触发框架断言。
+      if (_entry != null && !_overlayRebuildScheduled) {
+        _overlayRebuildScheduled = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _overlayRebuildScheduled = false;
+          if (mounted && _entry != null) _entry!.markNeedsBuild();
+        });
+      }
     }
     if (oldWidget.enabled && !widget.enabled && _open) _close();
   }
@@ -96,7 +118,7 @@ class _StyledDropdownState extends State<StyledDropdown> {
       width = math.max(width, painter.width);
       painter.dispose();
     }
-    return math.min(width + 54, 420.0);
+    return math.min(width + 54, widget.maxFitWidth ?? 420.0);
   }
 
   void _show() {
@@ -304,9 +326,79 @@ class _StyledDropdownState extends State<StyledDropdown> {
     super.dispose();
   }
 
+  Widget _buildToolbarTrigger(BuildContext context, AppTokens t) {
+    const labelStyle = TextStyle(
+      fontSize: 12.5,
+      fontWeight: FontWeight.w600,
+      fontFamily: AppConst.fontFamily,
+      fontFamilyFallback: AppConst.fontFallback,
+    );
+    var maxText = 0.0;
+    final scaler = MediaQuery.textScalerOf(context);
+    for (final option in widget.options) {
+      final painter = TextPainter(
+        text: TextSpan(text: _label(option), style: labelStyle),
+        maxLines: 1,
+        textDirection: TextDirection.ltr,
+        textScaler: scaler,
+      )..layout();
+      maxText = math.max(maxText, painter.width);
+      painter.dispose();
+    }
+    final iconW = widget.prefixIcon != null ? 20.0 : 0.0;
+    final double width = (maxText + iconW + 36.0)
+        .clamp(52.0, widget.maxToolbarWidth)
+        .toDouble();
+    final current = widget.value;
+    return CompositedTransformTarget(
+      link: _link,
+      child: MouseRegion(
+        cursor: widget.enabled
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
+        child: GestureDetector(
+          key: _triggerKey,
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.enabled ? _toggle : null,
+          child: Container(
+            width: width,
+            height: 34,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            decoration: BoxDecoration(
+              color: t.surface,
+              border: Border.all(color: _open ? t.primary : t.border),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              children: [
+                if (widget.prefixIcon != null) ...[
+                  Icon(widget.prefixIcon, size: 14, color: t.dim),
+                  const SizedBox(width: 6),
+                ],
+                Expanded(
+                  child: Text(
+                    current == null ? '' : _label(current),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: widget.enabled ? t.ink : t.faint,
+                    ),
+                  ),
+                ),
+                Icon(Icons.expand_more, size: 16, color: t.faint),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.tokens;
+    if (widget.toolbar) return _buildToolbarTrigger(context, t);
     final decoration = widget.decoration ?? const InputDecoration();
     final showContent = widget.showValue || _open;
     final current = widget.value;

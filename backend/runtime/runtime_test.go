@@ -37,6 +37,28 @@ func TestInflightReleaseIsIdempotentAndSnapshotIsIsolated(t *testing.T) {
 	}
 }
 
+func TestCooldownGetterAppliesToNextFailureState(t *testing.T) {
+	threshold := 3
+	cooldown := time.Minute
+	manager := New(nil, func() (int, time.Duration) { return threshold, cooldown })
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	state := domain.Runtime{UpstreamID: "upstream"}
+	manager.applyFailure(&state, now, nil, false)
+	if state.CoolingUntil != nil {
+		t.Fatalf("failure below initial threshold cooled until %v", state.CoolingUntil)
+	}
+	threshold = 2
+	cooldown = 2 * time.Minute
+	manager.applyFailure(&state, now, nil, true)
+	want := now.Add(2 * time.Minute)
+	if state.CoolingUntil == nil || !state.CoolingUntil.Equal(want) {
+		t.Fatalf("cooling deadline = %v, want %v", state.CoolingUntil, want)
+	}
+	if state.ConsecutiveFailures != 2 || state.Usage.RequestCount != 1 {
+		t.Fatalf("failure state = %+v", state)
+	}
+}
+
 func TestPerformanceEWMAFirstAndSubsequentSamples(t *testing.T) {
 	state := domain.Runtime{}
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -129,6 +151,37 @@ func (f *fixture) state(t *testing.T) domain.Runtime {
 		t.Fatal(err)
 	}
 	return states[f.upstream.ID]
+}
+
+func TestCooldownGetterAppliesToNextFailureAndReturnsDeadline(t *testing.T) {
+	f := newFixture(t, 3)
+	threshold := 3
+	cooldown := time.Minute
+	f.manager = New(f.store, func() (int, time.Duration) { return threshold, cooldown })
+	f.manager.Now = func() time.Time { return f.now }
+	ctx := context.Background()
+
+	cooledUntil, err := f.manager.RecordFailureWithCooldown(ctx, f.upstream.ID, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cooledUntil != nil {
+		t.Fatalf("failure below initial threshold cooled until %v", cooledUntil)
+	}
+
+	threshold = 2
+	cooldown = 2 * time.Minute
+	cooledUntil, err = f.manager.RecordFailureWithCooldown(ctx, f.upstream.ID, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := f.now.Add(2 * time.Minute)
+	if cooledUntil == nil || !cooledUntil.Equal(want) {
+		t.Fatalf("cooling deadline = %v, want %v", cooledUntil, want)
+	}
+	if got := f.state(t).CoolingUntil; got == nil || !got.Equal(want) {
+		t.Fatalf("persisted cooling deadline = %v, want %v", got, want)
+	}
 }
 
 func TestFailureThresholdSuccessAndUsage(t *testing.T) {
@@ -535,12 +588,35 @@ func TestConcurrentPerformanceUpdatesKeepEverySample(t *testing.T) {
 		state.ThroughputEWMA == nil || *state.ThroughputEWMA != 25 || state.Usage.RequestCount != workers || state.Usage.InputTokens != workers {
 		t.Fatalf("concurrent performance samples lost: %+v", state)
 	}
+	// upstream_runtime above is synchronous across instances. Pure window
+	// observations are buffered per Manager and batch-upserted additively (250ms
+	// ticker or own Manager's CurrentUsageWindows); cross-instance visibility
+	// converges once both Managers flush their pending buffers, without loss or
+	// double counting. Each Manager immediately accounts for its own writes.
+	ownWins, err := f.manager.CurrentUsageWindows(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherWins, err := other.CurrentUsageWindows(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ownWins[f.upstream.ID].Minute; got == nil || got.RequestCount < workers/2 || got.InputTokens < workers/2 {
+		t.Fatalf("own manager window missed local writes: %+v", got)
+	}
+	if got := otherWins[f.upstream.ID].Minute; got == nil || got.RequestCount < workers/2 || got.InputTokens < workers/2 {
+		t.Fatalf("other manager window missed local writes: %+v", got)
+	}
 	windows, err := f.manager.CurrentUsageWindows(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := windows[f.upstream.ID].Minute; got == nil || got.RequestCount != workers || got.InputTokens != workers {
-		t.Fatalf("concurrent window updates lost: %+v", got)
+		t.Fatalf("concurrent window updates lost after convergence: %+v", got)
+	}
+	again, err := f.manager.CurrentUsageWindows(ctx)
+	if err != nil || again[f.upstream.ID].Minute == nil || *again[f.upstream.ID].Minute != *windows[f.upstream.ID].Minute {
+		t.Fatalf("window double-counted on repeat read: %+v err=%v want %+v", again[f.upstream.ID].Minute, err, windows[f.upstream.ID].Minute)
 	}
 }
 

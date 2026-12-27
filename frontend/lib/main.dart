@@ -3,14 +3,19 @@ import 'package:window_manager/window_manager.dart';
 
 import 'api_client.dart';
 import 'models.dart';
+import 'pages/chat_page.dart';
 import 'pages/downstreams_page.dart';
+import 'pages/logs_page.dart';
 import 'pages/policies_page.dart';
-import 'pages/runtime_page.dart';
+import 'pages/request_log_detail.dart';
+import 'pages/request_logs_browser.dart';
 import 'pages/settings_page.dart';
+import 'pages/usage_page.dart';
 import 'pages/upstreams_page.dart';
 import 'settings_store.dart';
 import 'theme.dart';
 import 'ui/draft_guard.dart';
+import 'ui/feedback.dart';
 import 'ui/page_entrance.dart';
 
 const kAppVersion = '1.0.0';
@@ -64,6 +69,7 @@ class _AdminShellState extends State<AdminShell> {
   String _page = 'upstreams';
   final DraftGuardRegistry _draftGuards = DraftGuardRegistry();
   final ValueNotifier<RuntimeSeed?> _runtimeSeed = ValueNotifier(null);
+  final ValueNotifier<PolicyDraftSeed?> _policyDraftSeed = ValueNotifier(null);
 
   @override
   void initState() {
@@ -90,6 +96,7 @@ class _AdminShellState extends State<AdminShell> {
     setState(() {
       _client?.close();
       _runtimeSeed.value = null;
+      _policyDraftSeed.value = null;
       _settings = settings;
       _client = _clientFor(settings);
     });
@@ -110,7 +117,133 @@ class _AdminShellState extends State<AdminShell> {
     if (!await _draftGuards.confirmLeave(_page, '查看上游运行态')) return;
     if (!mounted) return;
     _runtimeSeed.value = seed;
-    setState(() => _page = 'runtime');
+    setState(() => _page = 'usage');
+  }
+
+  Future<void> _openLogs(LogFilter filter) async {
+    final client = _client;
+    if (client == null || !mounted) return;
+    final requestId = filter.requestId?.trim() ?? '';
+    if (requestId.isNotEmpty) {
+      // 与 RequestLogsBrowser._openDetail 完全一致的右贴详情抽屉样式
+      await showDialog<void>(
+        context: context,
+        barrierColor: Colors.black26,
+        builder: (dialogContext) => Align(
+          alignment: Alignment.centerRight,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: SizedBox(
+              width: MediaQuery.sizeOf(dialogContext).width,
+              height: double.infinity,
+              child: Material(
+                elevation: 16,
+                child: RequestLogDetailDrawer(
+                  client: client,
+                  requestId: requestId,
+                  onClose: () => Navigator.of(dialogContext).pop(),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        final size = MediaQuery.sizeOf(dialogContext);
+        final dialogWidth = size.width * 0.92 > 1280
+            ? 1280.0
+            : size.width * 0.92;
+        final dialogHeight = size.height * 0.88;
+        final tokens = context.tokens;
+        return Dialog(
+          clipBehavior: Clip.antiAlias,
+          insetPadding: const EdgeInsets.all(24),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: SizedBox(
+            width: dialogWidth,
+            height: dialogHeight,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 12, 12),
+                  child: Row(
+                    children: [
+                      Text(
+                        '请求日志',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: tokens.ink,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '不切换当前页面，关闭后回到原视图',
+                        style: TextStyle(fontSize: 12, color: tokens.faint),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        key: const Key('request-logs-dialog-close'),
+                        tooltip: '关闭',
+                        onPressed: () => Navigator.of(dialogContext).pop(),
+                        icon: const Icon(Icons.close, size: 18),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+                    child: RequestLogsBrowser(
+                      client: client,
+                      active: true,
+                      initialFilter: filter,
+                      onOpenSettings: () {
+                        Navigator.of(dialogContext).pop();
+                        _openSettings();
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _openPolicyDraftSeed(PolicyDraftSeed seed) async {
+    final client = _client;
+    if (client == null) return;
+    try {
+      final detail = await client.getPolicy(seed.policyId);
+      if (!mounted) return;
+      if (seed.baseUpdatedAt != null &&
+          detail.updatedAt != null &&
+          !detail.updatedAt!.isAtSameMomentAs(seed.baseUpdatedAt!)) {
+        showError(
+          context,
+          '分组「${detail.name}」在建议生成后已被修改，为避免覆盖新改动未填入草稿，请刷新建议后重试',
+        );
+        return;
+      }
+    } catch (error) {
+      if (mounted) showError(context, error);
+      return;
+    }
+    if (!await _draftGuards.confirmLeave(_page, '填入分组调参草稿')) return;
+    if (!mounted) return;
+    setState(() => _page = 'policies');
+    _policyDraftSeed.value = seed;
   }
 
   Future<bool> _confirmConnectionChange() async {
@@ -122,6 +255,7 @@ class _AdminShellState extends State<AdminShell> {
   @override
   void dispose() {
     _runtimeSeed.dispose();
+    _policyDraftSeed.dispose();
     _client?.close();
     super.dispose();
   }
@@ -136,7 +270,6 @@ class _AdminShellState extends State<AdminShell> {
       return SettingsPage(
         initial: settings,
         onSaved: _apply,
-        dismissible: false,
         clientFactory: widget.clientFactory,
       );
     }
@@ -146,11 +279,13 @@ class _AdminShellState extends State<AdminShell> {
         ? Colors.white
         : context.tokens.bg;
     final items = [
-      _NavItem('upstreams', Icons.dns_outlined, '上游'),
+      _NavItem('upstreams', Icons.arrow_circle_up_outlined, '上游'),
       _NavItem('policies', Icons.alt_route, '分组'),
-      _NavItem('downstreams', Icons.public_outlined, '下游'),
-      _NavItem('runtime', Icons.monitor_heart_outlined, '运行态'),
-      _NavItem('settings', Icons.settings_outlined, '连接设置'),
+      _NavItem('downstreams', Icons.arrow_circle_down_outlined, '下游'),
+      _NavItem('chat', Icons.chat_bubble_outline, '对话'),
+      _NavItem('usage', Icons.insights_outlined, '用量'),
+      _NavItem('logs', Icons.receipt_long_outlined, '日志'),
+      _NavItem('settings', Icons.settings_outlined, '设置'),
     ];
     final current = items.firstWhere(
       (item) => item.id == _page,
@@ -186,6 +321,7 @@ class _AdminShellState extends State<AdminShell> {
                           onOpenSettings: _openSettings,
                           active: current.id == 'policies',
                           draftRegistry: _draftGuards,
+                          draftSeed: _policyDraftSeed,
                         ),
                       ),
                       KeyedSubtree(
@@ -200,18 +336,37 @@ class _AdminShellState extends State<AdminShell> {
                         ),
                       ),
                       KeyedSubtree(
-                        key: ValueKey('runtime-${identityHashCode(client)}'),
-                        child: RuntimePage(
+                        key: ValueKey('chat-${identityHashCode(client)}'),
+                        child: ChatPage(
+                          client: client,
+                          active: current.id == 'chat',
+                          onOpenLog: _openLogs,
+                        ),
+                      ),
+                      KeyedSubtree(
+                        key: ValueKey('usage-${identityHashCode(client)}'),
+                        child: UsagePage(
                           client: client,
                           onOpenSettings: _openSettings,
-                          active: current.id == 'runtime',
+                          onOpenLogs: _openLogs,
+                          active: current.id == 'usage',
                           seed: _runtimeSeed,
+                          onApplyPolicyDraft: _openPolicyDraftSeed,
+                        ),
+                      ),
+                      KeyedSubtree(
+                        key: ValueKey('logs-${identityHashCode(client)}'),
+                        child: LogsPage(
+                          client: client,
+                          onOpenSettings: _openSettings,
+                          active: current.id == 'logs',
                         ),
                       ),
                       KeyedSubtree(
                         key: const ValueKey('settings'),
                         child: SettingsPage(
                           initial: settings,
+                          client: client,
                           onSaved: _apply,
                           embedded: true,
                           clientFactory: widget.clientFactory,
@@ -269,7 +424,7 @@ class _AdminShellState extends State<AdminShell> {
                           ),
                         ),
                         Text(
-                          '独立网关 v$kAppVersion',
+                          'Relay 配置中心 v$kAppVersion',
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 11, color: t.faint),
                         ),

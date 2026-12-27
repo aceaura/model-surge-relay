@@ -179,28 +179,38 @@ func TestSelectCostFirstCacheReadPriceChangesOrderWithoutDoubleBilling(t *testin
 	}
 }
 
-func TestSelectCostFirstChecksArithmeticOverflow(t *testing.T) {
-	candidates := []Candidate{{
-		UpstreamID: "overflow",
-		Routing: Routing{Pricing: Pricing{
-			Currency:               "USD",
-			OutputMicrosPerMillion: math.MaxUint64,
-		}},
-	}}
-	result, err := selectCostFirst(candidates, RequestFacts{OutputTokens: math.MaxInt64}, nil)
-	if err == nil || !strings.Contains(err.Error(), "overflow") {
-		t.Fatalf("error = %v, want overflow", err)
+func TestSelectCostFirstPlacesOverflowBetweenKnownAndUnknown(t *testing.T) {
+	candidates := []Candidate{
+		{UpstreamID: "other-currency", Routing: Routing{Pricing: Pricing{Currency: "EUR", RequestMicros: 1}}},
+		{UpstreamID: "overflow-mul", Routing: Routing{Pricing: Pricing{Currency: "USD", OutputMicrosPerMillion: math.MaxUint64}}},
+		{UpstreamID: "known", Routing: Routing{Pricing: Pricing{Currency: "USD", InputMicrosPerMillion: 1_000_000, OutputMicrosPerMillion: 2_000_000}}},
+		{UpstreamID: "overflow-add", Routing: Routing{Pricing: Pricing{Currency: "USD", InputMicrosPerMillion: 1_000_000, RequestMicros: math.MaxUint64}}},
+		{UpstreamID: "unpriced"},
 	}
-	if result.Candidates == nil || result.Excluded == nil {
-		t.Fatalf("error result contains nil slices: %#v", result)
+	before := append([]Candidate(nil), candidates...)
+	request := RequestFacts{RawBytes: 4, OutputTokens: 10}
+	result, err := selectCostFirst(candidates, request, &CostConfig{Currency: "USD"})
+	if err != nil {
+		t.Fatalf("overflow must not fail selection: %v", err)
 	}
+	want := []string{"known", "overflow-mul", "overflow-add", "other-currency", "unpriced"}
+	if got := quotaCostCandidateIDs(result.Candidates); !reflect.DeepEqual(got, want) {
+		t.Fatalf("candidate order = %v, want %v", got, want)
+	}
+	if result.Excluded == nil || len(result.Excluded) != 0 {
+		t.Fatalf("excluded = %#v, want non-nil empty", result.Excluded)
+	}
+	if !reflect.DeepEqual(candidates, before) {
+		t.Fatal("cost_first overflow ordering modified input candidates")
+	}
+}
 
-	candidates[0].Routing.Pricing.OutputMicrosPerMillion = 0
-	candidates[0].Routing.Pricing.RequestMicros = math.MaxUint64
-	candidates[0].Routing.Pricing.InputMicrosPerMillion = 1_000_000
-	_, err = selectCostFirst(candidates, RequestFacts{RawBytes: 4, OutputTokens: 1}, nil)
-	if err == nil || !strings.Contains(err.Error(), "overflow") {
-		t.Fatalf("addition error = %v, want overflow", err)
+func TestEstimateRequestCostOverflow(t *testing.T) {
+	if _, err := EstimateRequestCost(Pricing{OutputMicrosPerMillion: math.MaxUint64}, 0, 0, math.MaxInt64); err == nil || !strings.Contains(err.Error(), "overflow") {
+		t.Fatalf("output overflow error = %v", err)
+	}
+	if _, err := EstimateRequestCost(Pricing{InputMicrosPerMillion: 1_000_000, RequestMicros: math.MaxUint64}, 4, 0, 0); err == nil || !strings.Contains(err.Error(), "overflow") {
+		t.Fatalf("addition overflow error = %v", err)
 	}
 }
 

@@ -9,14 +9,16 @@ import (
 type Code string
 
 const (
-	Unauthorized        Code = "unauthorized"
-	NotFound            Code = "not_found"
-	InvalidRequest      Code = "invalid_request"
-	Conflict            Code = "conflict"
-	Disabled            Code = "disabled"
-	NoAvailableUpstream Code = "no_available_upstream"
-	ServiceUnavailable  Code = "service_unavailable"
-	Internal            Code = "internal_error"
+	Unauthorized          Code = "unauthorized"
+	NotFound              Code = "not_found"
+	InvalidRequest        Code = "invalid_request"
+	CapabilityUnsupported Code = "capability_unsupported"
+	Conflict              Code = "conflict"
+	Disabled              Code = "disabled"
+	NoAvailableUpstream   Code = "no_available_upstream"
+	RateLimitExceeded     Code = "rate_limit_exceeded"
+	ServiceUnavailable    Code = "service_unavailable"
+	Internal              Code = "internal_error"
 )
 
 type Error struct {
@@ -39,7 +41,7 @@ func Field(code Code, field, message string) *Error {
 }
 
 func retryable(code Code) bool {
-	return code == NoAvailableUpstream || code == ServiceUnavailable || code == Internal
+	return code == NoAvailableUpstream || code == RateLimitExceeded || code == ServiceUnavailable || code == Internal
 }
 
 func Status(code Code) int {
@@ -48,12 +50,14 @@ func Status(code Code) int {
 		return http.StatusUnauthorized
 	case NotFound:
 		return http.StatusNotFound
-	case InvalidRequest:
+	case InvalidRequest, CapabilityUnsupported:
 		return http.StatusBadRequest
 	case Conflict:
 		return http.StatusConflict
 	case Disabled:
 		return http.StatusForbidden
+	case RateLimitExceeded:
+		return http.StatusTooManyRequests
 	case NoAvailableUpstream, ServiceUnavailable:
 		return http.StatusServiceUnavailable
 	default:
