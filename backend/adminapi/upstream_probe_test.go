@@ -25,6 +25,17 @@ type fakeProbeRunner struct {
 	lastTimeout time.Duration
 	lastCaps    bool
 	report      domain.CompatibilityReport
+	connCalls   int
+	connResult  domain.ConnectivityResult
+	connErr     error
+}
+
+func (f *fakeProbeRunner) ConnectivitySaved(ctx context.Context, upstreamID string, timeout time.Duration) (domain.ConnectivityResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.connCalls++
+	f.lastTimeout = timeout
+	return f.connResult, f.connErr
 }
 
 func (f *fakeProbeRunner) CheckDraft(ctx context.Context, input domain.UpstreamInput, timeout time.Duration, probeCapabilities bool) (domain.CompatibilityReport, error) {
@@ -259,5 +270,26 @@ func assertFieldError(t *testing.T, rec *httptest.ResponseRecorder, decoded map[
 	errMap, ok := decoded["error"].(map[string]any)
 	if !ok || errMap["field"] != field || errMap["code"] != "invalid_request" {
 		t.Fatalf("error body = %v, want field=%s code=invalid_request", decoded, field)
+	}
+}
+
+func TestUpstreamConnectivityEndpoint(t *testing.T) {
+	st := newTestStore(t)
+	runner := &fakeProbeRunner{connResult: domain.ConnectivityResult{OK: true, StatusCode: http.StatusOK, LatencyMS: 37}}
+	srv := &Server{Store: st, AdminKey: "admin-secret", ProbeRunner: runner}
+	h := srv.Handler()
+
+	rec, decoded := doAdminJSON(h, http.MethodPost, "/admin/upstreams/u1/connectivity-check", "", nil)
+	if rec.Code != http.StatusOK || decoded["ok"] != true || decoded["status_code"] != float64(200) || decoded["latency_ms"] != float64(37) {
+		t.Fatalf("connectivity ok response = %d %s", rec.Code, rec.Body.String())
+	}
+	if runner.connCalls != 1 || runner.lastTimeout != settings.DefaultUpstreamCheckTimeout {
+		t.Fatalf("connectivity calls=%d timeout=%v", runner.connCalls, runner.lastTimeout)
+	}
+
+	runner.connResult = domain.ConnectivityResult{OK: false, StatusCode: 401, LatencyMS: 12, Error: "HTTP 401: unauthorized"}
+	rec, decoded = doAdminJSON(h, http.MethodPost, "/admin/upstreams/u1/connectivity-check", "", nil)
+	if rec.Code != http.StatusOK || decoded["ok"] != false || decoded["status_code"] != float64(401) || decoded["error"] != "HTTP 401: unauthorized" {
+		t.Fatalf("probe failure must be HTTP 200 result = %d %s", rec.Code, rec.Body.String())
 	}
 }

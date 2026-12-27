@@ -64,6 +64,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /admin/upstreams/{id}", s.getUpstream)
 	mux.HandleFunc("PUT /admin/upstreams/{id}", s.updateUpstream)
 	mux.HandleFunc("POST /admin/upstreams/{id}/compatibility-check", s.probeSavedUpstream)
+	mux.HandleFunc("POST /admin/upstreams/{id}/connectivity-check", s.connectivitySavedUpstream)
 	mux.HandleFunc("PATCH /admin/upstreams/{id}/enabled", s.setUpstreamEnabled)
 	mux.HandleFunc("DELETE /admin/upstreams/{id}", s.deleteUpstream)
 

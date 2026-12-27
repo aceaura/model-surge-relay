@@ -34,6 +34,13 @@ type CompatibilityReport struct {
 	Source        string              `json:"source"`
 }
 
+type ConnectivityResult struct {
+	OK         bool   `json:"ok"`
+	StatusCode int    `json:"status_code"`
+	LatencyMS  int64  `json:"latency_ms"`
+	Error      string `json:"error"`
+}
+
 func (r *CompatibilityReport) Clone() *CompatibilityReport {
 	if r == nil {
 		return nil

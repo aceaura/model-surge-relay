@@ -15,6 +15,7 @@ import '../ui/logo_picker.dart';
 import '../ui/page_header.dart';
 import '../ui/styled_dropdown.dart';
 import '../ui/summary_band.dart';
+import '../ui/top_toast.dart';
 import '../ui/upstream_avatar.dart';
 
 /// 独立上游模型中心。分组只保存 Upstream 引用，本页所有变更都直接作用于
@@ -46,6 +47,7 @@ class UpstreamsPageState extends State<UpstreamsPage> {
   bool _refreshing = false;
   final _mutating = <String>{};
   final _rechecking = <String>{};
+  final _testingConnectivity = <String>{};
 
   final _searchController = TextEditingController();
   String _query = '';
@@ -473,6 +475,26 @@ class UpstreamsPageState extends State<UpstreamsPage> {
               busy ? null : () => _openCopy(upstream),
               t,
             ),
+            if (_testingConnectivity.contains(upstream.id))
+              IconButton(
+                key: Key('upstream-connectivity-${upstream.id}'),
+                tooltip: '检测连通性',
+                visualDensity: VisualDensity.compact,
+                onPressed: null,
+                icon: const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              )
+            else
+              _action(
+                Icons.network_check,
+                '检测连通性',
+                busy ? null : () => _testConnectivity(upstream),
+                t,
+                key: Key('upstream-connectivity-${upstream.id}'),
+              ),
             if (widget.onOpenRuntime != null)
               _action(
                 Icons.monitor_heart_outlined,
@@ -511,12 +533,39 @@ class UpstreamsPageState extends State<UpstreamsPage> {
     }
   }
 
+  Future<void> _testConnectivity(Upstream upstream) async {
+    if (_testingConnectivity.contains(upstream.id)) return;
+    setState(() => _testingConnectivity.add(upstream.id));
+    try {
+      final res = await widget.client.testUpstreamConnectivity(upstream.id);
+      if (!mounted) return;
+      if (res.ok) {
+        TopToast.show(
+          context,
+          '上游 ${upstream.name} 连通 · HTTP ${res.statusCode} · ${res.latencyMs} ms',
+        );
+      } else {
+        TopToast.show(
+          context,
+          '上游 ${upstream.name} 连通性检测失败：${res.error}',
+          error: true,
+        );
+      }
+    } catch (error) {
+      if (mounted) showError(context, error);
+    } finally {
+      if (mounted) setState(() => _testingConnectivity.remove(upstream.id));
+    }
+  }
+
   Widget _action(
     IconData icon,
     String tooltip,
     VoidCallback? onPressed,
-    AppTokens t,
-  ) => IconButton(
+    AppTokens t, {
+    Key? key,
+  }) => IconButton(
+    key: key,
     tooltip: tooltip,
     icon: Icon(icon, size: 18, color: t.faint),
     splashRadius: 18,

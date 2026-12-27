@@ -18,6 +18,7 @@ import (
 type UpstreamProbeRunner interface {
 	CheckDraft(ctx context.Context, input domain.UpstreamInput, timeout time.Duration, probeCapabilities bool) (domain.CompatibilityReport, error)
 	CheckSaved(ctx context.Context, upstreamID string, timeout time.Duration, probeCapabilities bool) (domain.CompatibilityReport, error)
+	ConnectivitySaved(ctx context.Context, upstreamID string, timeout time.Duration) (domain.ConnectivityResult, error)
 	StartAutoCheck(upstreamID string, timeout time.Duration)
 }
 
@@ -92,6 +93,19 @@ func (s *Server) probeUpstreamDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, report)
+}
+
+func (s *Server) connectivitySavedUpstream(w http.ResponseWriter, r *http.Request) {
+	timeout := s.defaultProbeTimeout()
+	if timeout > 15*time.Second {
+		timeout = 15 * time.Second
+	}
+	result, err := s.probeRunner().ConnectivitySaved(r.Context(), r.PathValue("id"), timeout)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) probeSavedUpstream(w http.ResponseWriter, r *http.Request) {

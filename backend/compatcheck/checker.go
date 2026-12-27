@@ -179,6 +179,55 @@ func (r *Runner) CheckSaved(ctx context.Context, upstreamID string, timeout time
 	return r.checkSaved(ctx, upstreamID, timeout, probeCapabilities, "manual")
 }
 
+// ConnectivitySaved sends one minimal native-protocol request and reports
+// whether the upstream model is usable (2xx). It never persists reports or
+// touches request/runtime state, and returns probe failures as a result.
+func (r *Runner) ConnectivitySaved(ctx context.Context, upstreamID string, timeout time.Duration) (domain.ConnectivityResult, error) {
+	if r == nil || r.store == nil {
+		return domain.ConnectivityResult{}, errors.New("upstream store is not configured")
+	}
+	upstream, err := r.store.GetUpstream(ctx, upstreamID)
+	if err != nil {
+		return domain.ConnectivityResult{}, err
+	}
+	timeout = normalizeTimeout(timeout)
+	if timeout > 15*time.Second {
+		timeout = 15 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	adapter := protocol.For(upstream.Protocol)
+	if adapter == nil {
+		return domain.ConnectivityResult{Error: "unsupported protocol"}, nil
+	}
+	if err := r.acquireSem(ctx); err != nil {
+		return domain.ConnectivityResult{Error: "probe timed out waiting for execution slot"}, nil
+	}
+	defer r.releaseSem()
+
+	raw, err := nativeProbeBody(upstream.Protocol, upstream.NativeModel, false, "")
+	if err != nil {
+		return domain.ConnectivityResult{Error: "failed to build native request body"}, nil
+	}
+	res := r.send(ctx, upstream, adapter, raw)
+	out := domain.ConnectivityResult{StatusCode: res.status, LatencyMS: res.latencyMS}
+	if res.err != nil {
+		out.Error = res.err.Error()
+		return out, nil
+	}
+	if res.status >= 200 && res.status < 300 {
+		out.OK = true
+		return out, nil
+	}
+	if len(res.body) > 0 {
+		out.Error = fmt.Sprintf("HTTP %d: %s", res.status, bodySnippet(res.body, upstream.APIKey))
+	} else {
+		out.Error = fmt.Sprintf("HTTP %d", res.status)
+	}
+	return out, nil
+}
+
 // StartAutoCheck runs a saved check in the background detached from the HTTP
 // request context. Concurrent triggers for the same upstream share one flight.
 func (r *Runner) StartAutoCheck(upstreamID string, timeout time.Duration) {

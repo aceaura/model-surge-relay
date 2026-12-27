@@ -4018,3 +4018,25 @@ class ChatMessage {
     'created_at': _dateText(createdAt),
   };
 }
+
+class UpstreamConnectivityResult {
+  const UpstreamConnectivityResult({
+    required this.ok,
+    required this.statusCode,
+    required this.latencyMs,
+    required this.error,
+  });
+
+  final bool ok;
+  final int statusCode;
+  final int latencyMs;
+  final String error;
+
+  factory UpstreamConnectivityResult.fromJson(Map<String, dynamic> json) =>
+      UpstreamConnectivityResult(
+        ok: json['ok'] as bool? ?? false,
+        statusCode: (json['status_code'] as num?)?.toInt() ?? 0,
+        latencyMs: (json['latency_ms'] as num?)?.toInt() ?? 0,
+        error: json['error'] as String? ?? '',
+      );
+}

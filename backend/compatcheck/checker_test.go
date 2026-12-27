@@ -631,3 +631,53 @@ func TestUnknownCapabilitiesProbedWhenBasePasses(t *testing.T) {
 		t.Fatalf("unknown capability probe items = %+v", report.Items)
 	}
 }
+
+func TestConnectivitySavedJudgesModel2xxAndNeverPersists(t *testing.T) {
+	secret := "sk-connect-secret-abcdef123456"
+	var mu sync.Mutex
+	status := http.StatusOK
+	respBody := `{"id":"c1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"OK"}}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		st, body := status, respBody
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(st)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	fstore := newFakeStore()
+	fstore.upstreams["c1"] = domain.Upstream{ID: "c1", Name: "conn", Protocol: domain.OpenAIChat, BaseURL: srv.URL, APIKey: secret, NativeModel: "native-m", Enabled: true}
+	runner := compatcheck.NewRunner(fstore, svclog.NewRing(16))
+
+	okRes, err := runner.ConnectivitySaved(context.Background(), "c1", 5*time.Second)
+	if err != nil || !okRes.OK || okRes.StatusCode != http.StatusOK || okRes.Error != "" {
+		t.Fatalf("connectivity 2xx = %+v err=%v", okRes, err)
+	}
+
+	mu.Lock()
+	status = http.StatusUnauthorized
+	respBody = `{"error":"bad key sk-connect-secret-abcdef123456"}`
+	mu.Unlock()
+	failRes, err := runner.ConnectivitySaved(context.Background(), "c1", 5*time.Second)
+	if err != nil || failRes.OK || failRes.StatusCode != http.StatusUnauthorized || failRes.Error == "" {
+		t.Fatalf("connectivity 401 = %+v err=%v", failRes, err)
+	}
+	if strings.Contains(failRes.Error, secret) {
+		t.Fatalf("api key leaked in connectivity error: %q", failRes.Error)
+	}
+
+	fstore.upstreams["c2"] = domain.Upstream{ID: "c2", Protocol: domain.OpenAIChat, BaseURL: "http://127.0.0.1:1", APIKey: secret, NativeModel: "native-m", Enabled: true}
+	netRes, err := runner.ConnectivitySaved(context.Background(), "c2", 2*time.Second)
+	if err != nil || netRes.OK || netRes.StatusCode != 0 || netRes.Error == "" {
+		t.Fatalf("network fail connectivity = %+v err=%v", netRes, err)
+	}
+
+	fstore.mu.Lock()
+	savedCount := len(fstore.saved["c1"]) + len(fstore.saved["c2"])
+	fstore.mu.Unlock()
+	if savedCount != 0 {
+		t.Fatalf("connectivity check must not persist compatibility reports, saved=%d", savedCount)
+	}
+}

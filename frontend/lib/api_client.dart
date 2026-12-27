@@ -199,6 +199,15 @@ class ApiClient {
     return UpstreamCompatibilityReport.fromJson(body);
   }
 
+  Future<UpstreamConnectivityResult> testUpstreamConnectivity(String id) async {
+    final body = await _send(
+      'POST',
+      '/admin/upstreams/${_segment(id)}/connectivity-check',
+      timeout: const Duration(seconds: 20),
+    );
+    return UpstreamConnectivityResult.fromJson(body);
+  }
+
   Future<List<Policy>> listPolicies() async {
     final body = await _send('GET', '/admin/policies');
     return (body['policies'] as List<dynamic>? ?? const [])

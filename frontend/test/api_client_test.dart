@@ -493,5 +493,32 @@ void main() {
         ),
       );
     });
+
+    test('连通性检查走 POST connectivity-check 并解析结果字段', () async {
+      final requests = <http.Request>[];
+      final client = fakeClient((request) async {
+        requests.add(request);
+        return http.Response(
+          jsonEncode({
+            'ok': true,
+            'status_code': 200,
+            'latency_ms': 31,
+            'error': '',
+          }),
+          200,
+        );
+      });
+      final res = await client.testUpstreamConnectivity('u 1');
+      expect(res.ok, isTrue);
+      expect(res.statusCode, 200);
+      expect(res.latencyMs, 31);
+      expect(res.error, '');
+      final req = requests.single;
+      expect(req.method, 'POST');
+      expect(
+        req.url.path,
+        '/admin/upstreams/${Uri.encodeComponent('u 1')}/connectivity-check',
+      );
+    });
   });
 }

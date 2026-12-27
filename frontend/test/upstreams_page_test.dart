@@ -137,6 +137,9 @@ class _Server {
   var _generated = 0;
   int compatChecks = 0;
   Completer<void>? compatGate;
+  int connChecks = 0;
+  Completer<void>? connGate;
+  Map<String, dynamic>? nextConnResult;
   Map<String, dynamic>? nextCompatReport;
   final draftCompatBodies = <Map<String, dynamic>>[];
 
@@ -205,6 +208,21 @@ class _Server {
             upstream,
       ];
       return http.Response(jsonEncode(report), 200);
+    }
+    if (request.method == 'POST' &&
+        request.url.pathSegments.length == 4 &&
+        request.url.pathSegments[0] == 'admin' &&
+        request.url.pathSegments[1] == 'upstreams' &&
+        request.url.pathSegments[3] == 'connectivity-check') {
+      connChecks++;
+      if (connGate != null) await connGate!.future;
+      return http.Response(
+        jsonEncode(
+          nextConnResult ??
+              {'ok': true, 'status_code': 200, 'latency_ms': 25, 'error': ''},
+        ),
+        200,
+      );
     }
     if (request.method == 'POST' && request.url.path == '/admin/upstreams') {
       if (failWrites) return _rejected();
@@ -2095,5 +2113,88 @@ void main() {
     expect(crudWrites, hasLength(1));
     expect(crudWrites.single.method, 'POST');
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('上游卡片连通性检查按钮显示进度并用顶部提示呈现成功与失败', (tester) async {
+    final server = _Server(
+      upstreams: [_upstreamJson(id: 'm1', name: 'Alpha')],
+    );
+    await _pump(tester, server);
+
+    const btnKey = Key('upstream-connectivity-m1');
+    final btnFinder = find.byKey(btnKey);
+    final copyFinder = find.ancestor(
+      of: find.byTooltip('拷贝创建'),
+      matching: find.byType(IconButton),
+    );
+    Future<void> tapConn() async {
+      await tester.ensureVisible(btnFinder);
+      await tester.tap(btnFinder);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    expect(btnFinder, findsOneWidget);
+    expect(
+      find.descendant(
+        of: btnFinder,
+        matching: find.byIcon(Icons.network_check),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      tester.getCenter(btnFinder).dx > tester.getCenter(copyFinder).dx,
+      isTrue,
+    );
+
+    server.connGate = Completer<void>();
+    await tapConn();
+    expect(
+      find.descendant(
+        of: btnFinder,
+        matching: find.byType(CircularProgressIndicator),
+      ),
+      findsOneWidget,
+    );
+    expect(server.connChecks, 1);
+    await tester.tap(btnFinder, warnIfMissed: false);
+    await tester.pump();
+    expect(server.connChecks, 1);
+
+    server.connGate!.complete();
+    server.connGate = null;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(server.connChecks, 1);
+    expect(find.text('上游 Alpha 连通 · HTTP 200 · 25 ms'), findsOneWidget);
+    expect(btnFinder, findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+
+    server.nextConnResult = {
+      'ok': false,
+      'status_code': 401,
+      'latency_ms': 8,
+      'error': 'HTTP 401: unauthorized',
+    };
+    await tapConn();
+    expect(server.connChecks, 2);
+    expect(
+      find.text('上游 Alpha 连通性检测失败：HTTP 401: unauthorized'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+
+    expect(
+      server.requests.where(
+        (r) =>
+            (r.method == 'POST' && r.url.path == '/admin/upstreams') ||
+            r.method == 'PUT' ||
+            r.method == 'PATCH',
+      ),
+      isEmpty,
+    );
   });
 }
