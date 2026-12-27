@@ -22,7 +22,7 @@ const _pngBase64 =
 Map<String, dynamic> _upstreamJson({
   required String id,
   String? name,
-  String protocol = 'openai_chat',
+  String protocol = 'chat_completions',
   String? baseUrl,
   String? nativeModel,
   bool apiKeyConfigured = true,
@@ -77,7 +77,7 @@ Map<String, dynamic> _compatReportJson({
   'checked_at': checkedAt,
   'duration_ms': 123,
   'overall_status': overallStatus,
-  'protocol': 'openai_chat',
+  'protocol': 'chat_completions',
   'endpoint': 'https://u1.example.com/v1/chat/completions',
   'http_status': 200,
   'summary': summary,
@@ -1628,7 +1628,7 @@ void main() {
     final card = find.byKey(const ValueKey('upstream-m1'));
     expect(tester.getSize(card).height, lessThanOrEqualTo(80));
     expect(
-      find.descendant(of: card, matching: find.text('openai_chat')),
+      find.descendant(of: card, matching: find.text('OpenAI Chat Completions')),
       findsOneWidget,
     );
     expect(
@@ -2018,7 +2018,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('部分兼容'), findsOneWidget);
-    expect(find.text('协议 openai_chat'), findsOneWidget);
+    expect(find.text('协议 OpenAI Chat Completions'), findsOneWidget);
     expect(
       find.text('https://u1.example.com/v1/chat/completions'),
       findsOneWidget,
@@ -2196,5 +2196,23 @@ void main() {
       ),
       isEmpty,
     );
+  });
+  testWidgets('上游卡片长协议展示名与兼容时间在紧凑宽度下不横向溢出', (tester) async {
+    final server = _Server(
+      upstreams: [
+        _upstreamJson(
+          id: 'u-proto-label',
+          name: 'demo-native',
+          compatReport: _compatReportJson(),
+        ),
+      ],
+    );
+    await _pump(tester, server);
+    for (final w in [1400.0, 1180.0, 960.0]) {
+      tester.view.physicalSize = Size(w, 800);
+      await tester.pumpAndSettle();
+      expect(find.text('OpenAI Chat Completions'), findsWidgets);
+      expect(tester.takeException(), isNull, reason: 'width=$w overflowed');
+    }
   });
 }

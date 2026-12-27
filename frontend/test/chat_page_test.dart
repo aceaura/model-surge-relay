@@ -26,7 +26,7 @@ PendingImage _pngImage(Uint8List bytes) =>
 Map<String, dynamic> _upstreamWithCaps({
   required String id,
   String? name,
-  String protocol = 'openai_chat',
+  String protocol = 'chat_completions',
   String vision = 'supported',
   bool effortEnabled = true,
   String effortFormat = '',
@@ -84,7 +84,7 @@ Map<String, dynamic> _session({
   String id = 's1',
   String title = '新对话',
   String downstreamId = 'd1',
-  String protocol = 'openai_chat',
+  String protocol = 'chat_completions',
 }) => {
   'id': id,
   'title': title,
@@ -182,7 +182,7 @@ class _Server {
                 upstream: _upstreamWithCaps(
                   id: 'u1',
                   name: 'Alpha',
-                  protocol: 'openai_chat',
+                  protocol: 'chat_completions',
                   effortFormat: 'openai_chat',
                 ),
               ),
@@ -204,7 +204,7 @@ class _Server {
         upstreams: [
           policyUpstreamBindingJson(
             upstreamId: 'u3',
-            upstream: upstreamJson(id: 'u3', protocol: 'openai_responses'),
+            upstream: upstreamJson(id: 'u3', protocol: 'responses'),
           ),
         ],
       ),
@@ -480,7 +480,7 @@ void main() {
       tester
           .widget<StyledDropdown>(find.byKey(const Key('chat-protocol-picker')))
           .options,
-      ['openai_chat', 'anthropic'],
+      ['chat_completions', 'anthropic'],
     );
 
     await tester.tap(find.byKey(const Key('chat-protocol-picker')));
@@ -573,7 +573,7 @@ void main() {
     expect(jsonDecode(server.sends.single.body), {
       'content': 'first',
       'downstream_id': 'd1',
-      'protocol': 'openai_chat',
+      'protocol': 'chat_completions',
     });
     expect(find.text('收到：first'), findsOneWidget);
 
@@ -591,7 +591,7 @@ void main() {
     expect(jsonDecode(server.sends.last.body), {
       'content': 'line1\n',
       'downstream_id': 'd1',
-      'protocol': 'openai_chat',
+      'protocol': 'chat_completions',
     });
   });
 
@@ -754,7 +754,7 @@ void main() {
     expect(jsonDecode(server.sends[0].body), {
       'content': 'auto one',
       'downstream_id': 'd1',
-      'protocol': 'openai_chat',
+      'protocol': 'chat_completions',
     });
 
     await _pickEffort(tester, 'low');
@@ -767,7 +767,7 @@ void main() {
     expect(jsonDecode(server.sends[1].body), {
       'content': 'low one',
       'downstream_id': 'd1',
-      'protocol': 'openai_chat',
+      'protocol': 'chat_completions',
       'effort': 'low',
     });
 
@@ -781,7 +781,7 @@ void main() {
     expect(jsonDecode(server.sends[2].body), {
       'content': 'auto two',
       'downstream_id': 'd1',
-      'protocol': 'openai_chat',
+      'protocol': 'chat_completions',
     });
   });
 
@@ -911,7 +911,7 @@ void main() {
     expect(jsonDecode(server.sends.single.body), {
       'content': '看看图',
       'downstream_id': 'd1',
-      'protocol': 'openai_chat',
+      'protocol': 'chat_completions',
       'effort': 'high',
       'attachments': [
         {'mime': 'image/png', 'data': base64Encode(_redPngBytes)},
@@ -1075,7 +1075,7 @@ void main() {
     final body = jsonDecode(server.sends.single.body) as Map<String, dynamic>;
     expect(body['content'], '');
     expect(body['downstream_id'], 'd1');
-    expect(body['protocol'], 'openai_chat');
+    expect(body['protocol'], 'chat_completions');
     expect(body.containsKey('effort'), isFalse);
     expect(body['attachments'], [
       {'mime': 'image/png', 'data': base64Encode(_redPngBytes)},
@@ -1161,7 +1161,7 @@ void main() {
     expect(jsonDecode(server.sends.last.body), {
       'content': '网络失败也保留',
       'downstream_id': 'd1',
-      'protocol': 'openai_chat',
+      'protocol': 'chat_completions',
       'attachments': [
         {'mime': 'image/png', 'data': base64Encode(_redPngBytes)},
       ],

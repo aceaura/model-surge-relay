@@ -33,7 +33,7 @@ Authorization: Bearer <gateway-key>
 返回已启用 Downstream，并根据其唯一 Policy 的有效成员动态推导协议，不包含上游 URL、名称或凭据。新增 `capabilities` 按协议给出 `common`（全员保守交集：`vision`、`supports_off`、`supports_budget` 为 `supported|unsupported|mixed|unknown`，`levels` 与 `effort_names` 在全员能力闭集已知时给交集否则为 `null`）与 `profiles`（真实成员完整能力元组去重，不做 vision × effort 笛卡尔积）。`partial/mixed` 表示并非全员保证。
 
 ```json
-{"data":[{"id":"fast","name":"fast","object":"model","protocols":["openai_chat"],"capabilities":{"openai_chat":{"common":{"vision":"mixed","levels_known":true,"levels":["low"],"supports_off":"supported","supports_budget":"unknown","effort_names_known":true,"effort_names":["low"]},"profiles":[]}}}]}
+{"data":[{"id":"fast","name":"fast","object":"model","protocols":["chat_completions"],"capabilities":{"chat_completions":{"common":{"vision":"mixed","levels_known":true,"levels":["low"],"supports_off":"supported","supports_budget":"unknown","effort_names_known":true,"effort_names":["low"]},"profiles":[]}}}]}
 ```
 
 ### 混合分组的能力不兼容规则
@@ -46,8 +46,8 @@ Policy 允许包含推理档或识图能力不同的成员。每次请求先解�
 
 | 方法与路径 | 协议 | Upstream 匹配值 |
 | --- | --- | --- |
-| `POST /v1/chat/completions` | OpenAI Chat Completions | `openai_chat` |
-| `POST /v1/responses` | OpenAI Responses | `openai_responses` |
+| `POST /v1/chat/completions` | OpenAI Chat Completions | `chat_completions` |
+| `POST /v1/responses` | OpenAI Responses | `responses` |
 | `POST /v1/messages` | Anthropic Messages | `anthropic` |
 
 body 必须为对应协议的原生 JSON，`model` 为 Downstream 名。Relay 只展开该下游唯一 Policy 的成员，先过滤策略、成员、Upstream 启停、协议不匹配、冷却/探针租约占用与已尝试项，再按策略顺序执行；同一 Upstream 在一次请求中至多尝试一次。
@@ -99,7 +99,7 @@ Upstream 读字段：
 | --- | --- | --- |
 | `id` | string | 稳定 UUID |
 | `name` | string | 独立显示名 |
-| `protocol` | string | `openai_chat` / `openai_responses` / `anthropic` |
+| `protocol` | string | `chat_completions` / `responses` / `anthropic` |
 | `base_url` | string | HTTP(S) 上游 Base URL |
 | `api_key_configured` | bool | 是否已保存密钥；读响应永不返回 `api_key` |
 | `logo` | object | 上游标识：`default`、`builtin` 或 `custom` |
@@ -123,7 +123,7 @@ Upstream 读字段：
 ```json
 {
   "name":"primary",
-  "protocol":"openai_chat",
+  "protocol":"chat_completions",
   "base_url":"https://api.example.com",
   "api_key":"secret",
   "logo":{"kind":"default"},
@@ -256,7 +256,7 @@ GET 列表返回 `{"policies":[...]}`，每项包含 Policy 本体及 `upstream_
     - `idle_ttl_seconds`（0/省略默认 `3600`；显式非零须 `60–86400`）：pin 空闲滑动过期秒数，**只在同主完整成功续期时刷新**，读取/查询不刷新。
     - `pin_enabled`（`*bool` 三态）：`null`/省略跟随 `auto_prefix_hash`（开前缀哈希即默认开 pin）；`true` 强制开启 pin（即便 `auto_prefix_hash=false`，配合显式/默认会话键也生效）；`false` 强制关闭 pin（仍可单独开启前缀哈希做 rendezvous）。与 `auto_prefix_hash` 正交。
   - **会话键来源优先级**（网关、dry-run 与未预填 `SessionKey` 的直接 `Select` 完全一致）：显式 `headers` → 显式 `body_paths`（来源 `explicit`，显式 `body_paths` 排在默认 `x-user-id` 头之前）→ 默认 4 头 `x-session-id`/`x-conversation-id`/`x-thread-id`/`x-user-id` → 默认 8 个 body path `/session_id`、`/conversation_id`、`/thread_id`、`/user`、`/metadata/session_id`、`/metadata/conversation_id`、`/metadata/thread_id`、`/metadata/user_id`（来源 `default`）→ `auto_prefix_hash=true` 且达 `min_prefix_chars` 的前缀哈希（来源 `prefix_hash`，会话键为 `pfx:<64hex>`）→ 无键（来源 `none`）。会话键取标量（string/number/bool）并 TrimSpace，字节长须 1–512。**升级兼容说明**：旧版非空 `affinity.headers`/`affinity.body_paths` 会整体替换对应默认列表（显式头缺失时不再回退默认头）；新版改为显式优先、未命中级联回落默认会话字段，因此显式 `body_paths` 也会先于默认 `x-user-id` 头命中。
-  - **前缀提取与哈希（同协议内）**：`openai_chat`/`anthropic` 取 `system` + 去 `cache_control` 的 `tools` 规范 JSON + `messages` 去掉最后一条增量消息后的前 16 条；`openai_responses` 取 `instructions` + 去 `cache_control` 的 `tools` + 字符串 `input` 或 `input` 列表去掉最后一条后的前 16 条。每条只取 `role`（缺省回退 `type`/`item`）与 `text`/`input_text`/`output_text` 纯文本（忽略 image/document/`cache_control`/其他非文本块，Responses 补 `output`/`arguments`），按换行拼接后按 rune 截断。哈希为 `SHA-256("msr-prefix-v1\x00" + protocol + "\x00" + body.model + "\x00" + 截断前缀)`（确定性域分隔盐，跨实例一致）。Redis 与 PG 均不保存 prompt 前缀明文。
+  - **前缀提取与哈希（同协议内）**：`chat_completions`/`anthropic` 取 `system` + 去 `cache_control` 的 `tools` 规范 JSON + `messages` 去掉最后一条增量消息后的前 16 条；`responses` 取 `instructions` + 去 `cache_control` 的 `tools` + 字符串 `input` 或 `input` 列表去掉最后一条后的前 16 条。每条只取 `role`（缺省回退 `type`/`item`）与 `text`/`input_text`/`output_text` 纯文本（忽略 image/document/`cache_control`/其他非文本块，Responses 补 `output`/`arguments`），按换行拼接后按 rune 截断。哈希为 `SHA-256("msr-prefix-v1\x00" + protocol + "\x00" + body.model + "\x00" + 截断前缀)`（确定性域分隔盐，跨实例一致）。Redis 与 PG 均不保存 prompt 前缀明文。
   - **Pin 存储、作用域与切换边界**：仅对 `session_affinity` 主模式与 `rule_based`（含后备链中的 `session_affinity` 分支）生效。pin 的 Redis 键为 `msr:v7:affinity-pin:<64hex>`（双层 SHA-256，原料为 `policyID`、按 `scope_by_downstream` 决定的 `downstreamID` 或 `*`、`SHA256(SessionKey)` hex），值为被 pin 的 `upstream_id`（固定对应该上游及其 `native_model`），绝不落会话键或前缀明文。`session_affinity` 在健康候选集内先按 `SHA-256(sessionKey + upstreamID)` rendezvous 排序，再把被 pin 候选移到首位（其余候选相对顺序不变）；被 pin 上游冷却、半开占用、禁用、已尝试或不在候选集（如非本策略成员）时自动顺延，不触发重试豁免（不 `SkipRetryOnFailure`），也不覆盖旧 pin（`repin_on_failover` 恒 false 语义）。仅当上游返回**完整 2xx 成功**（正常结束、非断流/流空闲超时）才执行建立或同主续期；4xx 透传、5xx/传输失败 503、客户端取消、断流均不建立也不改写 pin。
   - **Redis 与本地 LRU 降级**：跨实例共享用 Redis Lua 原子完成「不存在则 `SET ... EX`；值相同则 `EXPIRE` 续期；值不同返回不覆盖」。读取（含 dry-run 与热路径 `Lookup`）严格只读：不 `EXPIRE`、不写本地缓存；Redis 明确返回 nil（权威 miss）时直接判未命中，不回退本地陈旧项。仅当 Redis 不可达或未配置时降级到进程内有界 LRU（容量 100000 条、滑动 TTL、本地 NX 不覆盖他人、超限淘汰最久未用项），恢复后以 Redis 权威状态为准。
   - **与 rendezvous 游标关系**：前缀哈希/默认/显式会话键非空时 `NeedsOffset=false`（不读轮询游标起点，dry-run 响应 `offset=0` 且不推进 PG 游标）；无会话键走 `fallback` 时是否需游标由该 `fallback` 基础序决定。
@@ -279,7 +279,7 @@ GET 列表返回 `{"policies":[...]}`，每项包含 Policy 本体及 `upstream_
     | `output_tokens` | `exists, eq, neq, in, gt, gte, lt, lte`（不支持 `contains`/`prefix`/`suffix`/`regex`） | `value` 必须是 **非负整数 JSON number**（拒绝数字字符串如 `"4096"`、负数与小数如 `1.5`）；`in` 要求非空 `values` 且每个元素同为非负整数 |
     | `message_count` | `exists, eq, neq, in, gt, gte, lt, lte` | 同 `output_tokens`：仅接受非负整数 JSON number，`in` 用非空 `values` |
 
-    时段值按请求当前时间在 `rule.timezone` 对应时区中的本地时间求值。`output_tokens` 取协议归一后的声明输出上限（`openai_chat` 按序取 `max_completion_tokens`、`max_tokens`；`openai_responses` 只取 `max_output_tokens`；`anthropic` 取 `max_tokens`；仅收 >0 整数，未声明视为 0 值事实但 **`found=false`**）。`message_count` 依次检查顶层 `body.messages` 与 `body.input`（前者存在且可计数则优先；不可计数如 `nil`/非数组非字符串才尝试后者）：数组/切片取长度（`[]` 为 0），字符串若匹配 `^\[([0-9]+) items?\]$` 解析括号内整数（溢出则视为不可计数），否则非空字符串计 1、空串 `""` 计 0，其它类型（数字、bool、对象、`null`）不可计数（`found=false`）。
+    时段值按请求当前时间在 `rule.timezone` 对应时区中的本地时间求值。`output_tokens` 取协议归一后的声明输出上限（`chat_completions` 按序取 `max_completion_tokens`、`max_tokens`；`responses` 只取 `max_output_tokens`；`anthropic` 取 `max_tokens`；仅收 >0 整数，未声明视为 0 值事实但 **`found=false`**）。`message_count` 依次检查顶层 `body.messages` 与 `body.input`（前者存在且可计数则优先；不可计数如 `nil`/非数组非字符串才尝试后者）：数组/切片取长度（`[]` 为 0），字符串若匹配 `^\[([0-9]+) items?\]$` 解析括号内整数（溢出则视为不可计数），否则非空字符串计 1、空串 `""` 计 0，其它类型（数字、bool、对象、`null`）不可计数（`found=false`）。
     **通用存在性语义**：`exists` 返回 `found`；对非 `exists` 算子，只要 `!found` 一律返回 `false`——包括 `neq`（例如未声明 `max_tokens` 时 `output_tokens neq 4096` 为 `false` 而非 `true`，`message_count neq 3` 在空 body 上同样为 `false`）。这与既有 `header`/`body` 来源的 `!found` 行为完全一致；条件算子中没有 `not_exists`，因此「未声明某字段」不会命中任何非 `exists` 比较，请按「显式声明了阈值的规则在前、未命中走后续规则或 `unmatched`」的顺序设计分流。
   - **敏感 header 后端强制拦截清单**（不区分大小写，`rule` 的 `header` source 与 `affinity.headers` 均适用，保存时直接 400）：`authorization`、`proxy-authorization`、`cookie`、`set-cookie`、`x-api-key`、`api-key`、`x-auth-token`、`x-access-token`、`x-csrf-token`、`x-xsrf-token`、`csrf-token`、`xsrf-token`、`x-session-token`、`session-token`、`access-token`、`refresh-token`、`x-refresh-token`、`id-token`、`x-api-token`、`api-token`、`x-token`、`auth-token`、`x-auth`、`bearer-token`、`x-bearer-token`、`x-access-key`、`access-key`、`secret-key`、`x-secret-key`、`client-secret`、`x-client-secret`、`x-amz-security-token`、`x-amz-session-token`、`x-goog-api-key`、`ocp-apim-subscription-key`、`private-token`、`x-gitlab-token`、`x-github-token`、`x-hub-signature`、`x-hub-signature-256`（即后端 `sensitiveRuleHeader` 完整清单）。
 
@@ -337,10 +337,10 @@ POST /admin/downstreams/{id}/dry-run
 ```
 
 ```json
-{"protocol":"openai_chat","tried_ids":["upstream-uuid"],"headers":{"x-session-id":"example-session"},"body":{"model":"fast","messages":[],"max_tokens":1024},"seed":42}
+{"protocol":"chat_completions","tried_ids":["upstream-uuid"],"headers":{"x-session-id":"example-session"},"body":{"model":"fast","messages":[],"max_tokens":1024},"seed":42}
 ```
 
-草稿 dry-run 请求（`policy` 内只允许 `PolicyInput` 的 `name, note, enabled, mode, config, upstreams` 键，**不要传 `id`**；`upstreams` 项只允许 `upstream_id, enabled, weight`，成员省略 `enabled` 默认 `true`、`weight` 为 0 归一为 1；`protocol` 必须是 `openai_chat`/`openai_responses`/`anthropic` 之一；`policy` 省略或 `null` 在草稿接口返回 400 `field="policy"`）：
+草稿 dry-run 请求（`policy` 内只允许 `PolicyInput` 的 `name, note, enabled, mode, config, upstreams` 键，**不要传 `id`**；`upstreams` 项只允许 `upstream_id, enabled, weight`，成员省略 `enabled` 默认 `true`、`weight` 为 0 归一为 1；`protocol` 必须是 `chat_completions`/`responses`/`anthropic` 之一（兼容旧别名 `openai_chat`/`openai_responses` 自动归一）；`policy` 省略或 `null` 在草稿接口返回 400 `field="policy"`）：
 
 ```json
 {
@@ -352,7 +352,7 @@ POST /admin/downstreams/{id}/dry-run
     "config": {"max_attempts": 3, "retry_on": ["transport", "status_5xx"]},
     "upstreams": [{"upstream_id": "u1", "enabled": true, "weight": 1}]
   },
-  "protocol": "openai_chat",
+  "protocol": "chat_completions",
   "downstream_id": "",
   "tried_ids": [],
   "headers": {},
@@ -385,7 +385,7 @@ POST /admin/downstreams/{id}/dry-run
   "candidates": [{
     "id": "upstream-2",
     "name": "backup",
-    "protocol": "openai_chat",
+    "protocol": "chat_completions",
     "native_model": "gpt-5.2",
     "position": 1,
     "active": true,
@@ -531,7 +531,7 @@ POST /admin/downstreams/{id}/dry-run
 样本筛选与回放口径：
 
 1. SQL 按 `WHERE ($1='' OR policy_id=$1) AND ($2='' OR downstream_id=$2) AND created_at >= now - since_hours` 过滤，`ORDER BY created_at DESC, id DESC LIMIT limit` 取最近样本（`policy_id` 与 `downstream_id` 是 **AND** 关系）。
-2. 以下行计入 `sample_count` 与 `skipped_count`，**不进入 `samples` 明细**，保证 `sample_count = evaluated_count + skipped_count`：协议不在 `openai_chat`/`openai_responses`/`anthropic` 内、`trace` JSON 解析失败、`trace.attempts` 为空、或首次尝试历史候选与 `chosen` 均为空。
+2. 以下行计入 `sample_count` 与 `skipped_count`，**不进入 `samples` 明细**，保证 `sample_count = evaluated_count + skipped_count`：协议不在 `chat_completions`/`responses`/`anthropic` 内、`trace` JSON 解析失败、`trace.attempts` 为空、或首次尝试历史候选与 `chosen` 均为空。
 3. 已评估样本（计入 `evaluated_count` 与 `samples`）：
    - 历史顺序取 `attempts[0].selection.candidates` 按 `rank` 升序（同 rank 按 `upstream_id`）稳定排序并去重去空；历史首选取 `attempts[0].chosen`（为空回退候选首位）。
    - 回放输入：`facts.Now = 样本 created_at`（因此 `hour`/`weekday`/`time` 规则按历史发生时刻求值）、`protocol` 取样本协议、`stream`/`raw_bytes`/`declared_output_tokens`/`has_images`/`image_count` 与 `effort_name`（仅 `ExtractRequirements` 失败回退时）取 `trace.facts`；`body` 为脱敏后的 `request_body` JSON（无则为 `{}`），并从中重新提取 `Requirements`；`headers` 为空 map、`text` 为空串。**新规则来源在回放中的精确度**：`output_tokens` 直接取 `RequestFacts.OutputTokens = trace.facts.declared_output_tokens`（网关选路时已按协议优先级归一记录，回放**精确一致**）；`message_count` 从脱敏 `body` 的顶层 `messages`/`input` 求值，由于脱敏器把这两个键替换为 `"[N items]"`/`"[1 item]"`/`"[0 items]"`（非数组字符串计 1、空串计 0），而 `ruleMessageCount` 内置同一占位符解析规则，**回放与实时请求的 `message_count` 条数及全部比较结果完全一致**（`TestMessageCountLiveVsRedactedParity` 用真实 `RedactRequest` 往返断言验证）。因此只有 `header`/`text`、依赖嵌套在 `messages` 内的 `body` JSON Pointer 等确实丢失原文的条件在回放中为近似，`output_tokens`/`message_count` 不属于近似项。
@@ -564,7 +564,7 @@ POST /admin/downstreams/{id}/dry-run
     {
       "request_id": "req-uuid",
       "created_at": "2026-12-25T07:10:00Z",
-      "protocol": "openai_chat",
+      "protocol": "chat_completions",
       "downstream_id": "downstream-uuid",
       "history_policy_id": "policy-uuid",
       "history_first_upstream_id": "u2",

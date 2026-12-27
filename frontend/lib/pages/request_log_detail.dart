@@ -450,7 +450,7 @@ class _RequestFacts extends StatelessWidget {
     final facts = trace.facts;
     return _FactWrap(
       facts: [
-        ('协议', facts.protocol),
+        ('协议', protocolLabel(facts.protocol)),
         ('流式', facts.stream ? '是' : '否'),
         ('请求字节', '${facts.rawBytes}'),
         ('估算输入 tokens', '${facts.estimatedInputTokens}'),

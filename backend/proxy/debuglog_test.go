@@ -170,7 +170,7 @@ func TestAttemptDebugJSONSuccessExactLinesAndSecretFree(t *testing.T) {
 	}
 	e0, e1 := entries[0], entries[1]
 	endpoint, _ := a.Adapter.Endpoint(up.BaseURL)
-	wantPrefix0 := "→ POST " + endpoint + " model=chat-main upstream=upstream native=native protocol=openai_chat policy=主力分组 attempt=1 request_id=req-123 body="
+	wantPrefix0 := "→ POST " + endpoint + " model=chat-main upstream=upstream native=native protocol=chat_completions policy=主力分组 attempt=1 request_id=req-123 body="
 	if e0.Level != "info" || e0.Source != "proxy" || !strings.HasPrefix(e0.Message, wantPrefix0) ||
 		!strings.HasSuffix(e0.Message, `body={"messages":"(1 items omitted)","model":"native"}`) {
 		t.Fatalf("e0 mismatch: level=%s src=%s msg=%s", e0.Level, e0.Source, e0.Message)

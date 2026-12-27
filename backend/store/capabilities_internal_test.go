@@ -67,7 +67,7 @@ func TestUpstreamColumnsAndScanAlignment(t *testing.T) {
 	created := time.Date(2025, 3, 1, 2, 3, 4, 0, time.FixedZone("offset", 3600))
 	updated := created.Add(time.Minute)
 	values := map[string]any{
-		"id": "up-1", "name": "vision-model", "protocol": "openai_chat", "base_url": "https://example.test",
+		"id": "up-1", "name": "vision-model", "protocol": "chat_completions", "base_url": "https://example.test",
 		"api_key": "secret", "native_model": "native-vision", "logo": []byte(`{"kind":"default"}`),
 		"routing": []byte(`{}`), "headers_json": []byte(`{"X-Test":"1"}`), "defaults": []byte(`{}`),
 		"overrides": []byte(`{}`), "efforts": []byte(`[]`), "effort_format": "", "effort_in": "", "effort_off": "",
@@ -161,8 +161,8 @@ func TestDecodeUpstreamCapabilitiesDefaultsNormalizeAndErrors(t *testing.T) {
 }
 
 func TestRouteUpstreamConfigCapabilitiesDeepCopyAndV6Key(t *testing.T) {
-	if RoutesCacheKey != "msr:v7:routes" {
-		t.Fatalf("RoutesCacheKey = %q, want msr:v7:routes", RoutesCacheKey)
+	if RoutesCacheKey != "msr:v8:routes" {
+		t.Fatalf("RoutesCacheKey = %q, want msr:v8:routes", RoutesCacheKey)
 	}
 
 	source := domain.Upstream{

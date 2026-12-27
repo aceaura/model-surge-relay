@@ -45,7 +45,7 @@ func TestPolicySingleProtocolCreateUpdateAndReadFields(t *testing.T) {
 	_, err := st.CreatePolicy(ctx, domain.PolicyInput{Name: "mixed-create", Enabled: true, Mode: domain.OrderFailover,
 		Upstreams: membersOf(c1.ID, a1.ID)})
 	requireGuardField(t, err, "upstreams")
-	if got := apperr.From(err); !strings.Contains(got.Message, "openai_chat") || !strings.Contains(got.Message, "anthropic") ||
+	if got := apperr.From(err); !strings.Contains(got.Message, "chat_completions") || !strings.Contains(got.Message, "anthropic") ||
 		!strings.Contains(got.Message, "chat-one") || !strings.Contains(got.Message, "claude-one") {
 		t.Fatalf("mixed error message should list protocols and upstream names: %s", got.Message)
 	}

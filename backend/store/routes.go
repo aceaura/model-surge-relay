@@ -17,7 +17,7 @@ import (
 // RoutesCacheKey is deliberately disjoint from every legacy route snapshot.
 // Store never reads old versioned keys, so previous JSON cannot be decoded as
 // the current route snapshot contract (including upstream capabilities).
-const RoutesCacheKey = "msr:v7:routes"
+const RoutesCacheKey = "msr:v8:routes"
 
 // routeCacheLockKey coordinates every v6 cache SET and DEL across processes.
 const routeCacheLockKey int64 = 0x4d53525f56365254

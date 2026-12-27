@@ -26,7 +26,7 @@ Map<String, dynamic> _summaryJson({
   'id': id,
   'created_at': '2026-12-25T10:20:00Z',
   'source': 'gateway',
-  'protocol': 'openai_chat',
+  'protocol': 'chat_completions',
   'downstream_id': 'd-$id',
   'downstream_name': downstream,
   'policy_id': 'p1',
@@ -75,7 +75,7 @@ Map<String, dynamic> _detailJson({
         },
         'max_attempts': 3,
       },
-      'facts': {'protocol': 'openai_chat', 'stream': false, 'raw_bytes': 128},
+      'facts': {'protocol': 'chat_completions', 'stream': false, 'raw_bytes': 128},
       'context': {'offset': 1, 'seed': 7},
       'attempts': [
         {

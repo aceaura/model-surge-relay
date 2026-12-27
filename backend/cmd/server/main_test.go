@@ -47,7 +47,7 @@ func TestScanMixedProtocolPoliciesWarnsWithoutMutatingData(t *testing.T) {
 	scanMixedProtocolPolicies(ctx, st, ring)
 	entries, _, _ := ring.Since(0, 100)
 	if len(entries) != 1 || entries[0].Level != svclog.LevelWarn || !strings.Contains(entries[0].Message, policy.ID) ||
-		!strings.Contains(entries[0].Message, "openai_chat") || !strings.Contains(entries[0].Message, "anthropic") {
+		!strings.Contains(entries[0].Message, "chat_completions") || !strings.Contains(entries[0].Message, "anthropic") {
 		t.Fatalf("expected one WARN entry with policy id and protocols, got %+v", entries)
 	}
 	got, err := st.GetPolicy(ctx, policy.ID)

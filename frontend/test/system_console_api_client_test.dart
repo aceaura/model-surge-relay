@@ -284,7 +284,7 @@ void main() {
       's1',
       '问题',
       downstreamId: 'd1',
-      protocol: 'openai_chat',
+      protocol: 'chat_completions',
       effort: 'low',
     );
     await client.clearChatMessages('s1');
@@ -305,7 +305,7 @@ void main() {
     expect(jsonDecode(requests[5].body), {
       'content': '问题',
       'downstream_id': 'd1',
-      'protocol': 'openai_chat',
+      'protocol': 'chat_completions',
       'effort': 'low',
     });
     expect(requests[6].method, 'DELETE');
@@ -354,14 +354,14 @@ void main() {
       's1',
       '',
       downstreamId: 'd1',
-      protocol: 'openai_chat',
+      protocol: 'chat_completions',
       attachments: attachments,
     );
     await client.sendChatMessage(
       's1',
       '纯文本',
       downstreamId: 'd1',
-      protocol: 'openai_chat',
+      protocol: 'chat_completions',
     );
 
     expect(requests, hasLength(2));
@@ -370,7 +370,7 @@ void main() {
     expect(jsonDecode(requests[0].body), {
       'content': '',
       'downstream_id': 'd1',
-      'protocol': 'openai_chat',
+      'protocol': 'chat_completions',
       'attachments': [
         {'mime': 'image/png', 'data': 'aGVsbG8='},
         {'mime': 'image/webp', 'data': 'BAUG'},
@@ -415,7 +415,7 @@ void main() {
     final draft = UpstreamDraft(
       id: 'u1',
       name: 'A',
-      protocol: 'openai_chat',
+      protocol: 'chat_completions',
       baseUrl: 'https://a.example.com',
       nativeModel: 'gpt-a',
       apiKey: 'secret',
@@ -457,7 +457,7 @@ Map<String, dynamic> _summaryJson() => {
   'id': 'req-1',
   'created_at': '2026-12-19T10:00:00Z',
   'source': 'gateway',
-  'protocol': 'openai_chat',
+  'protocol': 'chat_completions',
   'downstream_id': 'd1',
   'downstream_name': 'gpt',
   'policy_id': 'p1',
@@ -492,7 +492,7 @@ Map<String, dynamic> _sessionJson() => {
   'id': 's1',
   'title': 'New chat',
   'downstream_id': 'd1',
-  'protocol': 'openai_chat',
+  'protocol': 'chat_completions',
   'created_at': '2026-12-19T09:00:00Z',
   'updated_at': '2026-12-19T10:00:00Z',
 };

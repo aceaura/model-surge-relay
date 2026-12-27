@@ -394,7 +394,11 @@ class UpstreamsPageState extends State<UpstreamsPage> {
                       ),
                       const SizedBox(width: 8),
                       _ProtocolTag(upstream.protocol),
-                      const SizedBox(width: 6),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
                       compatStatusPill(
                         context,
                         upstream.compatibilityReport?.overallStatus,
@@ -410,17 +414,19 @@ class UpstreamsPageState extends State<UpstreamsPage> {
                           style: TextStyle(fontSize: 11, color: t.faint),
                         ),
                       ],
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          [
+                            upstream.nativeModel,
+                            upstream.baseUrl,
+                            ...params,
+                          ].join(' · '),
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: t.faint),
+                        ),
+                      ),
                     ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    [
-                      upstream.nativeModel,
-                      upstream.baseUrl,
-                      ...params,
-                    ].join(' · '),
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: t.faint),
                   ),
                 ],
               ),
@@ -590,7 +596,7 @@ class _ProtocolTag extends StatelessWidget {
         borderRadius: BorderRadius.circular(7),
       ),
       child: Text(
-        protocol,
+        protocolLabel(protocol),
         style: TextStyle(
           fontSize: 11.5,
           fontWeight: FontWeight.w500,
@@ -1295,7 +1301,7 @@ class _UpstreamFormState extends State<UpstreamForm> {
 
   String get _basicSubtitle {
     final parts = [
-      _protocol,
+      protocolLabel(_protocol),
       _nativeModel.text.trim(),
     ].where((part) => part.isNotEmpty).toList();
     return parts.isEmpty ? '协议与上游模型' : parts.join(' · ');

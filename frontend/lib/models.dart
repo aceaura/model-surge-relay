@@ -1,7 +1,7 @@
 /// Relay 管理 API 的 JSON 模型。Upstream 读模型 deliberately 不含 API Key。
 library;
 
-const protocols = <String>['openai_chat', 'openai_responses', 'anthropic'];
+const protocols = <String>['chat_completions', 'responses', 'anthropic'];
 const logoVendors = <String>[
   'anthropic',
   'openai',
@@ -37,9 +37,10 @@ const retryConditions = <String>[
 ];
 
 String protocolLabel(String protocol) => switch (protocol) {
-  'openai_chat' => 'OpenAI Chat Completions',
-  'openai_responses' => 'OpenAI Responses',
+  'chat_completions' => 'OpenAI Chat Completions',
+  'responses' => 'OpenAI Responses',
   'anthropic' => 'Anthropic Messages',
+  'gemini' => 'Gemini Generate Content',
   _ => protocol,
 };
 

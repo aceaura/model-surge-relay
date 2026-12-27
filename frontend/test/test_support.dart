@@ -77,7 +77,7 @@ Map<String, dynamic> downstreamJson({
 Map<String, dynamic> upstreamJson({
   required String id,
   String? name,
-  String protocol = 'openai_chat',
+  String protocol = 'chat_completions',
   String? baseUrl,
   String? nativeModel,
   bool apiKeyConfigured = true,

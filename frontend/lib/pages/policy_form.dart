@@ -2525,7 +2525,7 @@ class _PolicyFormState extends State<PolicyForm> {
   Widget _protocolMixedBanner() {
     final t = context.tokens;
     final protocols = _sortedMemberProtocols
-        .map((p) => '$p（${protocolLabel(p)}）')
+        .map(protocolLabel)
         .join('、');
     return Container(
       key: const Key('policy-protocol-mixed-banner'),
@@ -2585,7 +2585,7 @@ class _PolicyFormState extends State<PolicyForm> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    '当前分组已锁定协议：${protocolLabel(_lockedMemberProtocol!)}（${_lockedMemberProtocol!}），异协议上游不可勾选',
+                    '当前分组已锁定协议：${protocolLabel(_lockedMemberProtocol!)}，异协议上游不可勾选',
                     style: TextStyle(
                       fontSize: 12,
                       color: context.tokens.primaryInk,

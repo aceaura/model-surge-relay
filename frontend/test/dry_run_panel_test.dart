@@ -29,7 +29,7 @@ Map<String, dynamic> _traceJson({
     'max_attempts': 3,
   },
   'facts': {
-    'protocol': 'openai_chat',
+    'protocol': 'chat_completions',
     'stream': false,
     'raw_bytes': 128,
     'estimated_input_tokens': 32,
@@ -63,7 +63,7 @@ Map<String, dynamic> _candidateJson({
 }) => {
   'id': id,
   'name': name,
-  'protocol': 'openai_responses',
+  'protocol': 'responses',
   'native_model': nativeModel,
   'position': position,
   'policy_id': 'p1',
@@ -211,7 +211,7 @@ void main() {
 
     expect(requests.single.method, 'POST');
     expect(requests.single.url.path, '/admin/downstreams/d1/dry-run');
-    expect(jsonDecode(requests.single.body), {'protocol': 'openai_responses'});
+    expect(jsonDecode(requests.single.body), {'protocol': 'responses'});
     expect(find.textContaining('分组 Main pool'), findsOneWidget);
     expect(find.text('轮询'), findsWidgets);
     expect(find.textContaining('实际顺序'), findsOneWidget);
@@ -276,7 +276,7 @@ void main() {
     await tester.tap(find.byKey(const Key('dry-run-run')));
     await tester.pumpAndSettle();
     expect(jsonDecode(requests.single.body), {
-      'protocol': 'openai_chat',
+      'protocol': 'chat_completions',
       'headers': {'x-session': 'session-draft'},
       'body': {
         'metadata': {'tenant': 'body-draft'},
@@ -373,7 +373,7 @@ void main() {
     expect(requests, hasLength(2));
     for (final request in requests) {
       expect(request.method, 'POST');
-      expect(jsonDecode(request.body), {'protocol': 'openai_chat'});
+      expect(jsonDecode(request.body), {'protocol': 'chat_completions'});
       expect(request.body.contains('offset'), isFalse);
       expect(request.body.contains('tried_ids'), isFalse);
     }
@@ -409,7 +409,7 @@ void main() {
     await tester.tap(find.byKey(const Key('dry-run-retry')));
     await tester.pumpAndSettle();
     expect(requests, hasLength(2));
-    expect(jsonDecode(requests.last.body), {'protocol': 'openai_responses'});
+    expect(jsonDecode(requests.last.body), {'protocol': 'responses'});
     expect(find.textContaining('preview rejected'), findsNothing);
     expect(find.textContaining('分组 Main pool'), findsOneWidget);
   });

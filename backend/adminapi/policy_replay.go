@@ -166,7 +166,7 @@ func (s *Server) dryRunPolicyReplay(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		resp.SampleCount++
-		proto := domain.Protocol(protocolName)
+		proto := domain.NormalizeProtocol(domain.Protocol(protocolName))
 		var tr trace.Trace
 		if !proto.Valid() || json.Unmarshal(traceRaw, &tr) != nil || len(tr.Attempts) == 0 {
 			resp.SkippedCount++

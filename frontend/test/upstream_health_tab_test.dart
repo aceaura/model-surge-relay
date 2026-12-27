@@ -283,7 +283,7 @@ void main() {
       'checked_at': '2026-12-27T08:00:00Z',
       'duration_ms': 88,
       'overall_status': 'compatible',
-      'protocol': 'openai_chat',
+      'protocol': 'chat_completions',
       'endpoint': 'https://u1.example.com/v1/chat/completions',
       'http_status': 200,
       'summary': 'ok',

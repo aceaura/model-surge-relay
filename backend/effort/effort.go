@@ -192,14 +192,14 @@ func LevelOf(list []Entry, level string) (string, bool) {
 //     thinkingBudget 预算制,none 无通用映射,不动体。
 func Apply(protocol string, body map[string]any, value string) {
 	switch protocol {
-	case "openai_responses":
+	case "responses":
 		reasoning, _ := body["reasoning"].(map[string]any)
 		if reasoning == nil {
 			reasoning = map[string]any{}
 			body["reasoning"] = reasoning
 		}
 		reasoning["effort"] = value
-	case "openai_chat":
+	case "chat_completions":
 		body["reasoning_effort"] = value
 	case "anthropic":
 		if value == "none" {
@@ -283,9 +283,9 @@ const (
 func ApplyFormat(format, protocol string, body map[string]any, value string) {
 	switch NormalizeFormat(format) {
 	case FormatOpenAIChat:
-		Apply("openai_chat", body, value)
+		Apply("chat_completions", body, value)
 	case FormatOpenAIResponses:
-		Apply("openai_responses", body, value)
+		Apply("responses", body, value)
 	case FormatAnthropicEffort:
 		Apply("anthropic", body, value)
 	case FormatGeminiLevel:

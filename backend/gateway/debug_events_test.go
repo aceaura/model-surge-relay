@@ -62,7 +62,7 @@ func TestGatewayDebugHappyPathSingleStreamSequence(t *testing.T) {
 			t.Fatalf("entry %d source/level = %s/%s, want %s/info", i, entries[i].Source, entries[i].Level, src)
 		}
 	}
-	if !strings.HasPrefix(entries[0].Message, "model=public → policy=internal mode=round_robin protocol=openai_chat stream=false upstreams=1 request_id=") {
+	if !strings.HasPrefix(entries[0].Message, "model=public → policy=internal mode=round_robin protocol=chat_completions stream=false upstreams=1 request_id=") {
 		t.Fatalf("resolve message = %q", entries[0].Message)
 	}
 	if !strings.HasPrefix(entries[1].Message, "model=public upstream=up-a native=native-up-a policy=internal mode=round_robin attempt=1 candidates=1 excluded=0 request_id=") {

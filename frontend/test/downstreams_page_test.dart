@@ -71,7 +71,7 @@ Map<String, dynamic> _selectionJson() => {
     {
       'id': 'u1',
       'name': 'Alpha',
-      'protocol': 'openai_chat',
+      'protocol': 'chat_completions',
       'native_model': 'gpt-4.1',
       'position': 0,
       'policy_id': 'p1',
@@ -463,7 +463,7 @@ void main() {
       server.requests
           .singleWhere((request) => request.url.path.endsWith('/dry-run'))
           .body,
-      '{"protocol":"openai_chat"}',
+      '{"protocol":"chat_completions"}',
     );
 
     await tester.ensureVisible(find.byKey(const Key('downstream-toggle-d1')));

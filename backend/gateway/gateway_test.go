@@ -570,7 +570,7 @@ func TestModelsListsEnabledPoliciesAndProtocolArrays(t *testing.T) {
 	request.Header.Set("Authorization", "Bearer gateway-secret")
 	recorder := httptest.NewRecorder()
 	f.handler.ServeHTTP(recorder, request)
-	if recorder.Code != 200 || !strings.Contains(recorder.Body.String(), `"id":"public"`) || !strings.Contains(recorder.Body.String(), `"protocols":["openai_chat"]`) || strings.Contains(recorder.Body.String(), "unused.invalid") {
+	if recorder.Code != 200 || !strings.Contains(recorder.Body.String(), `"id":"public"`) || !strings.Contains(recorder.Body.String(), `"protocols":["chat_completions"]`) || strings.Contains(recorder.Body.String(), "unused.invalid") {
 		t.Fatalf("models = %d %s", recorder.Code, recorder.Body.String())
 	}
 }

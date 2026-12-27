@@ -52,6 +52,7 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &input) {
 		return
 	}
+	input.Protocol = domain.NormalizeProtocol(input.Protocol)
 	if !input.Protocol.Valid() {
 		writeError(w, apperr.Field(apperr.InvalidRequest, "protocol", "unknown protocol"))
 		return
@@ -84,6 +85,7 @@ func (s *Server) dryRunPolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apperr.Field(apperr.InvalidRequest, "policy", "policy is required"))
 		return
 	}
+	req.Protocol = domain.NormalizeProtocol(req.Protocol)
 	if !req.Protocol.Valid() {
 		writeError(w, apperr.Field(apperr.InvalidRequest, "protocol", "unknown protocol"))
 		return
@@ -130,6 +132,7 @@ func (s *Server) dryRunPolicyCompare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apperr.Field(apperr.InvalidRequest, "policy_id", "policy_id is required"))
 		return
 	}
+	req.Protocol = domain.NormalizeProtocol(req.Protocol)
 	if !req.Protocol.Valid() {
 		writeError(w, apperr.Field(apperr.InvalidRequest, "protocol", "unknown protocol"))
 		return

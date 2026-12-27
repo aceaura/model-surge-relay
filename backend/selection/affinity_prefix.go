@@ -145,7 +145,7 @@ func prefixSections(body map[string]any, proto string) []string {
 		}
 	}
 	switch proto {
-	case "openai_chat":
+	case "chat_completions":
 		appendSection("system", extractPrefixText(body["system"]))
 		if tools := canonicalToolsJSON(body["tools"]); tools != "" {
 			sections = append(sections, "tools: "+tools)
@@ -157,7 +157,7 @@ func prefixSections(body map[string]any, proto string) []string {
 			sections = append(sections, "tools: "+tools)
 		}
 		sections = appendStableItems(sections, body["messages"])
-	case "openai_responses":
+	case "responses":
 		appendSection("instructions", extractPrefixText(body["instructions"]))
 		if tools := canonicalToolsJSON(body["tools"]); tools != "" {
 			sections = append(sections, "tools: "+tools)

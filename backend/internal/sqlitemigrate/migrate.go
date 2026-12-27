@@ -459,7 +459,7 @@ func readTarget(ctx context.Context, tx pgx.Tx) (*Snapshot, error) {
 			rows.Close()
 			return nil, err
 		}
-		upstream.Protocol = domain.Protocol(protocol)
+		upstream.Protocol = domain.NormalizeProtocol(domain.Protocol(protocol))
 		if err := json.Unmarshal(routing, &upstream.Routing); err != nil {
 			rows.Close()
 			return nil, errors.New("decode PostgreSQL upstream routing")
@@ -570,7 +570,7 @@ func invalidate(ctx context.Context, c *cache.Cache) {
 	// Invalidate every legacy route snapshot during a coordinated offline
 	// upgrade; current processes use RoutesCacheKey while older processes may
 	// still read v6, v5, v4 or v3 snapshots.
-	for _, legacy := range []string{"msr:v6:routes", "msr:v5:routes", "msr:v4:routes", cache.RoutesKey()} {
+	for _, legacy := range []string{"msr:v7:routes", "msr:v6:routes", "msr:v5:routes", "msr:v4:routes", cache.RoutesKey()} {
 		c.Invalidate(ctx, legacy)
 	}
 }

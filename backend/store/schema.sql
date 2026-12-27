@@ -558,3 +558,28 @@ CREATE TABLE IF NOT EXISTS policy_revisions (
 
 CREATE INDEX IF NOT EXISTS policy_revisions_policy_idx
     ON policy_revisions (policy_id, revision DESC);
+
+-- Canonical protocol enums aligned with ModelSurge Upstream. Rewrites legacy
+-- Relay enum values on upgrade so routes, cursors, logs and compat reports agree.
+UPDATE upstreams SET protocol = 'chat_completions' WHERE protocol = 'openai_chat';
+UPDATE upstreams SET protocol = 'responses' WHERE protocol = 'openai_responses';
+UPDATE policy_active_upstreams SET protocol = 'chat_completions' WHERE protocol = 'openai_chat';
+UPDATE policy_active_upstreams SET protocol = 'responses' WHERE protocol = 'openai_responses';
+UPDATE policy_cursors SET protocol = 'chat_completions' WHERE protocol = 'openai_chat';
+UPDATE policy_cursors SET protocol = 'responses' WHERE protocol = 'openai_responses';
+UPDATE request_logs SET protocol = 'chat_completions' WHERE protocol = 'openai_chat';
+UPDATE request_logs SET protocol = 'responses' WHERE protocol = 'openai_responses';
+UPDATE chat_sessions SET protocol = 'chat_completions' WHERE protocol = 'openai_chat';
+UPDATE chat_sessions SET protocol = 'responses' WHERE protocol = 'openai_responses';
+UPDATE upstreams
+   SET compat_report = jsonb_set(compat_report, '{protocol}', to_jsonb('chat_completions'::text))
+ WHERE compat_report->>'protocol' = 'openai_chat';
+UPDATE upstreams
+   SET compat_report = jsonb_set(compat_report, '{protocol}', to_jsonb('responses'::text))
+ WHERE compat_report->>'protocol' = 'openai_responses';
+UPDATE request_logs
+   SET trace = jsonb_set(trace, '{facts,protocol}', to_jsonb('chat_completions'::text))
+ WHERE trace->'facts'->>'protocol' = 'openai_chat';
+UPDATE request_logs
+   SET trace = jsonb_set(trace, '{facts,protocol}', to_jsonb('responses'::text))
+ WHERE trace->'facts'->>'protocol' = 'openai_responses';

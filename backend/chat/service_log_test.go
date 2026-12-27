@@ -43,7 +43,7 @@ func TestChatTurnCompletedLogSortedAndQuoted(t *testing.T) {
 	if e.Source != "chat" || e.Level != "info" || !strings.HasPrefix(e.Message, "chat turn completed duration_ms=") {
 		t.Fatalf("completed entry = %+v", e)
 	}
-	wantTail := " input_tokens=12 model=public-model output_tokens=4 protocol=openai_chat request_id=request-1 session_id=" + session.ID + " status=200 upstream=upstream-a"
+	wantTail := " input_tokens=12 model=public-model output_tokens=4 protocol=chat_completions request_id=request-1 session_id=" + session.ID + " status=200 upstream=upstream-a"
 	if !strings.HasSuffix(e.Message, wantTail) {
 		t.Fatalf("completed message = %q\nwant suffix %q", e.Message, wantTail)
 	}
@@ -85,7 +85,7 @@ func TestChatRouteAndCapabilityRejectLogs(t *testing.T) {
 		}
 		msg := entries[0].Message
 		if !strings.HasPrefix(msg, "chat route rejected ") || strings.Contains(msg, "\n") ||
-			strings.Contains(msg, " model=") || !strings.Contains(msg, " protocol=openai_chat session_id="+session.ID) || !strings.Contains(msg, "error=") {
+			strings.Contains(msg, " model=") || !strings.Contains(msg, " protocol=chat_completions session_id="+session.ID) || !strings.Contains(msg, "error=") {
 			t.Fatalf("route reject message = %q", msg)
 		}
 	})

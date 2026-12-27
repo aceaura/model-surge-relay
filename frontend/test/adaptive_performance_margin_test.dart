@@ -252,7 +252,7 @@ void main() {
             {
               'id': 'u1',
               'name': '上游A',
-              'protocol': 'openai_chat',
+              'protocol': 'chat_completions',
               'native_model': 'm1',
               'position': 0,
               'active': false,

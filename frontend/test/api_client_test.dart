@@ -30,7 +30,7 @@ void main() {
     expect((await client.listUpstreams()).single.id, 'u1');
     final created = UpstreamDraft(
       name: 'new',
-      protocol: 'openai_chat',
+      protocol: 'chat_completions',
       baseUrl: 'https://example.com',
       nativeModel: 'gpt',
       apiKey: 'secret',
@@ -179,7 +179,7 @@ void main() {
               {
                 'id': 'u1',
                 'name': 'a',
-                'protocol': 'openai_chat',
+                'protocol': 'chat_completions',
                 'native_model': 'gpt',
                 'position': 0,
                 'policy_id': 'p1',
@@ -234,7 +234,7 @@ void main() {
     );
     final selection = await client.dryRun(
       'd1',
-      'openai_chat',
+      'chat_completions',
       triedIds: ['u0'],
       headers: const {'x-session': 'session-1'},
       body: const {
@@ -252,7 +252,7 @@ void main() {
     expect(jsonDecode(requests[3].body)['policy_id'], 'p2');
     expect(requests[4].url.path, '/admin/downstreams/d1/dry-run');
     expect(jsonDecode(requests[4].body), {
-      'protocol': 'openai_chat',
+      'protocol': 'chat_completions',
       'tried_ids': ['u0'],
       'headers': {'x-session': 'session-1'},
       'body': {
@@ -392,7 +392,7 @@ void main() {
       'overall_status': 'compatible',
       'checked_at': '2026-12-27T08:00:00Z',
       'duration_ms': 88,
-      'protocol': 'openai_chat',
+      'protocol': 'chat_completions',
       'endpoint': 'https://u.example.com/v1/chat/completions',
       'http_status': 200,
       'summary': 'ok',
@@ -409,7 +409,7 @@ void main() {
 
     final draft = UpstreamDraft(
       name: 'probe-draft',
-      protocol: 'openai_chat',
+      protocol: 'chat_completions',
       baseUrl: 'https://u.example.com',
       nativeModel: 'gpt-4o',
       apiKey: 'sk-secret',
@@ -436,7 +436,7 @@ void main() {
       expect(body['probe_capabilities'], isFalse);
       final draftBody = body['draft'] as Map<String, dynamic>;
       expect(draftBody['api_key'], 'sk-secret');
-      expect(draftBody['protocol'], 'openai_chat');
+      expect(draftBody['protocol'], 'chat_completions');
     });
 
     test('草稿与已存探测缺省不携带可选参数，已存探测编码 id 路径', () async {
@@ -454,7 +454,7 @@ void main() {
         'u 1',
         probeCapabilities: true,
       );
-      expect(report.protocol, 'openai_chat');
+      expect(report.protocol, 'chat_completions');
       expect(requests[1].method, 'POST');
       expect(
         requests[1].url.path,

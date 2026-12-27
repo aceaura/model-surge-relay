@@ -65,7 +65,7 @@ Map<String, dynamic> _traceJson({
     'max_attempts': 2,
   },
   'facts': const {
-    'protocol': 'openai_chat',
+    'protocol': 'chat_completions',
     'stream': false,
     'raw_bytes': 120,
     'estimated_input_tokens': 30,
@@ -91,7 +91,7 @@ Map<String, dynamic> _candidateJson({
 }) => {
   'id': id,
   'name': name,
-  'protocol': 'openai_chat',
+  'protocol': 'chat_completions',
   'native_model': 'native-$id',
   'position': rank - 1,
   'active': rank == 1,
@@ -744,7 +744,7 @@ void main() {
       'id': 'req-int-1',
       'created_at': '2026-12-19T10:20:00Z',
       'source': 'gateway',
-      'protocol': 'openai_chat',
+      'protocol': 'chat_completions',
       'downstream_id': 'd1',
       'downstream_name': '入口模型',
       'policy_id': 'p1',
@@ -805,7 +805,7 @@ void main() {
           'max_attempts': 2,
         },
         'facts': const {
-          'protocol': 'openai_chat',
+          'protocol': 'chat_completions',
           'stream': true,
           'raw_bytes': 120,
           'estimated_input_tokens': 30,

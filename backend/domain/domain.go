@@ -18,10 +18,22 @@ import (
 type Protocol string
 
 const (
-	OpenAIChat      Protocol = "openai_chat"
-	OpenAIResponses Protocol = "openai_responses"
+	OpenAIChat      Protocol = "chat_completions"
+	OpenAIResponses Protocol = "responses"
 	Anthropic       Protocol = "anthropic"
 )
+
+// NormalizeProtocol maps legacy protocol enum aliases to canonical values.
+func NormalizeProtocol(p Protocol) Protocol {
+	switch p {
+	case "openai_chat":
+		return OpenAIChat
+	case "openai_responses":
+		return OpenAIResponses
+	default:
+		return p
+	}
+}
 
 func (p Protocol) Valid() bool {
 	switch p {

@@ -36,7 +36,7 @@ Policy _editingPolicy() => Policy.fromJson(
 Map<String, dynamic> _sampleJson(String id, {bool error = false}) => {
   'request_id': id,
   'created_at': '2026-12-25T01:00:00Z',
-  'protocol': 'openai_chat',
+  'protocol': 'chat_completions',
   'downstream_id': 'ds-1',
   'history_policy_id': 'p-edit-1',
   'history_first_upstream_id': 'u2',

@@ -304,7 +304,7 @@ func readMembers(ctx context.Context, db *sql.DB) ([]legacyMember, error) {
 		}
 		ids[member.ID] = struct{}{}
 		upstream.ID = member.ID
-		upstream.Protocol = domain.Protocol(protocol)
+		upstream.Protocol = domain.NormalizeProtocol(domain.Protocol(protocol))
 		if !upstream.Protocol.Valid() {
 			return nil, errors.New("invalid SQLite member protocol")
 		}

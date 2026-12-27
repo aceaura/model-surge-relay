@@ -150,7 +150,7 @@ void main() {
 
     final created = UpstreamDraft(
       name: 'new',
-      protocol: 'openai_chat',
+      protocol: 'chat_completions',
       baseUrl: 'https://example.com',
       nativeModel: 'gpt',
       apiKey: 'secret',
@@ -208,7 +208,7 @@ void main() {
     final write = UpstreamDraft(
       id: 'u1',
       name: 'primary',
-      protocol: 'openai_chat',
+      protocol: 'chat_completions',
       baseUrl: 'https://example.com',
       nativeModel: 'gpt',
       apiKey: '  write-secret  ',
@@ -325,7 +325,7 @@ void main() {
         {
           'id': 'u1',
           'name': 'a',
-          'protocol': 'openai_chat',
+          'protocol': 'chat_completions',
           'native_model': 'gpt',
           'position': 2,
           'policy_id': 'p1',
@@ -366,7 +366,7 @@ void main() {
         {
           'id': 'u2',
           'name': 'current',
-          'protocol': 'openai_chat',
+          'protocol': 'chat_completions',
           'native_model': 'gpt',
           'position': 0,
           'active': true,
@@ -374,7 +374,7 @@ void main() {
         {
           'id': 'u1',
           'name': 'recovered',
-          'protocol': 'openai_chat',
+          'protocol': 'chat_completions',
           'native_model': 'gpt',
           'position': 1,
         },
@@ -589,7 +589,7 @@ void main() {
     expect(
       UpstreamDraft(
         name: 'new',
-        protocol: 'openai_chat',
+        protocol: 'chat_completions',
         baseUrl: 'https://example.com',
         nativeModel: 'gpt',
         apiKey: 'secret',
@@ -619,7 +619,7 @@ void main() {
         {
           'id': 'u1',
           'name': 'a',
-          'protocol': 'openai_chat',
+          'protocol': 'chat_completions',
           'native_model': 'gpt',
           'position': 0,
           'weight': 25,
@@ -939,7 +939,7 @@ void main() {
           {
             'id': 'u1',
             'name': '上游A',
-            'protocol': 'openai_chat',
+            'protocol': 'chat_completions',
             'native_model': 'm1',
             'position': 0,
             'active': true,
@@ -956,7 +956,7 @@ void main() {
           {
             'id': 'u2',
             'name': '上游B',
-            'protocol': 'openai_chat',
+            'protocol': 'chat_completions',
             'native_model': 'm1',
             'position': 1,
             'active': false,
@@ -996,7 +996,7 @@ void main() {
             'retry': {'transport': true, 'statuses': [], 'status_5xx': true},
             'max_attempts': 3,
           },
-          'facts': {'protocol': 'openai_chat', 'stream': false},
+          'facts': {'protocol': 'chat_completions', 'stream': false},
           'context': {
             'offset': 0,
             'offset_used': false,
@@ -1119,10 +1119,10 @@ void main() {
       });
       expect(mixed.protocolMixed, isTrue);
       final copied = mixed.copyWith(
-        protocol: 'openai_chat',
+        protocol: 'chat_completions',
         protocolMixed: false,
       );
-      expect(copied.protocol, 'openai_chat');
+      expect(copied.protocol, 'chat_completions');
       expect(copied.protocolMixed, isFalse);
     });
 
@@ -1133,7 +1133,7 @@ void main() {
           'overall_status': 'partial',
           'checked_at': '2026-12-27T08:00:00Z',
           'duration_ms': 345,
-          'protocol': 'openai_chat',
+          'protocol': 'chat_completions',
           'endpoint': 'https://u.example.com/v1/chat/completions',
           'http_status': 200,
           'summary': 'native ok, vision failed',

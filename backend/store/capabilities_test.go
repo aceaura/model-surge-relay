@@ -166,8 +166,8 @@ func TestUpstreamCapabilitiesCRUDDefaultsAndValidation(t *testing.T) {
 }
 
 func TestUpstreamCapabilitiesPolicyRouteAndV6Cache(t *testing.T) {
-	if store.RoutesCacheKey != "msr:v7:routes" {
-		t.Fatalf("RoutesCacheKey = %q, want msr:v7:routes", store.RoutesCacheKey)
+	if store.RoutesCacheKey != "msr:v8:routes" {
+		t.Fatalf("RoutesCacheKey = %q, want msr:v8:routes", store.RoutesCacheKey)
 	}
 
 	ctx := context.Background()

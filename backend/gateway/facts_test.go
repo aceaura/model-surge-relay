@@ -12,7 +12,7 @@ func TestBuildRequestFactsChatTextOutputAndSession(t *testing.T) {
 	raw := []byte(`{"model":"public","messages":[{"role":"user","content":"hello"},{"role":"user","content":[{"type":"text","text":"world"}]}],"max_tokens":128,"max_completion_tokens":256}`)
 	headers := http.Header{"X-Session-ID": {" session-1 "}}
 	facts := BuildRequestFacts(raw, domain.OpenAIChat, true, headers, nil)
-	if facts.Protocol != "openai_chat" || !facts.Stream || facts.OutputTokens != 256 {
+	if facts.Protocol != string(domain.OpenAIChat) || !facts.Stream || facts.OutputTokens != 256 {
 		t.Fatalf("chat facts = %+v", facts)
 	}
 	if facts.Text != "hello\nworld" || facts.SessionKey != "session-1" {

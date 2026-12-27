@@ -262,7 +262,7 @@ void main() {
       'id': 's1',
       'title': '测试会话',
       'downstream_id': 'd1',
-      'protocol': 'openai_chat',
+      'protocol': 'chat_completions',
       'created_at': '2026-12-19T09:00:00.000Z',
       'updated_at': '2026-12-19T10:00:00.000Z',
     };
@@ -416,7 +416,7 @@ void main() {
     expect(
       UpstreamDraft(
         name: 'new',
-        protocol: 'openai_chat',
+        protocol: 'chat_completions',
         baseUrl: 'https://example.com',
         nativeModel: 'gpt',
         apiKey: 'secret',

@@ -345,7 +345,7 @@ Future<void> _save(WidgetTester tester, [String label = '创建']) async {
 
 Map<String, dynamic> _capUpstream(
   String id, {
-  String protocol = 'openai_chat',
+  String protocol = 'chat_completions',
   String vision = 'unknown',
   bool levelsKnown = false,
   List<String> levels = const [],
@@ -1924,7 +1924,7 @@ void main() {
     expect(find.text('3 个已选成员 · 按协议汇总识图与推理档'), findsOneWidget);
     expect(
       tester
-          .widget<Text>(find.byKey(const Key('policy-cap-vision-openai_chat')))
+          .widget<Text>(find.byKey(const Key('policy-cap-vision-chat_completions')))
           .data,
       contains('支持 1/2'),
     );
@@ -2047,7 +2047,7 @@ void main() {
       upstreamJson(
         id: 'u3',
         name: 'Gamma',
-        protocol: 'openai_responses',
+        protocol: 'responses',
         nativeModel: 'gpt-resp',
       ),
     ];
@@ -2060,7 +2060,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('policy-protocol-lock-hint')), findsOneWidget);
-    expect(find.textContaining('openai_chat'), findsWidgets);
+    expect(find.textContaining('OpenAI Chat Completions'), findsWidgets);
     expect(find.byKey(const Key('policy-upstream-locked-u2')), findsOneWidget);
     expect(find.byKey(const Key('policy-upstream-locked-u3')), findsOneWidget);
     expect(find.byKey(const Key('policy-upstream-locked-u1')), findsNothing);
@@ -2108,8 +2108,21 @@ void main() {
       find.byKey(const Key('policy-protocol-mixed-banner')),
       findsOneWidget,
     );
-    expect(find.textContaining('openai_chat（'), findsOneWidget);
-    expect(find.textContaining('anthropic（'), findsOneWidget);
+    const mixedBanner = Key('policy-protocol-mixed-banner');
+    expect(
+      find.descendant(
+        of: find.byKey(mixedBanner),
+        matching: find.textContaining('OpenAI Chat Completions'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(mixedBanner),
+        matching: find.textContaining('Anthropic Messages'),
+      ),
+      findsOneWidget,
+    );
 
     await _save(tester, '保存');
     expect(server.writes, isEmpty);
@@ -2151,7 +2164,7 @@ void main() {
             upstreams: upstreams,
             upstreamIds: const ['u1'],
           ),
-          'protocol': 'openai_chat',
+          'protocol': 'chat_completions',
           'protocol_mixed': false,
         },
         {
@@ -2175,7 +2188,7 @@ void main() {
     expect(
       find.descendant(
         of: chatBadge,
-        matching: find.text(protocolLabel('openai_chat')),
+        matching: find.text(protocolLabel('chat_completions')),
       ),
       findsOneWidget,
     );

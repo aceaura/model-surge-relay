@@ -86,7 +86,7 @@ class UpstreamCompatReportPanel extends StatelessWidget {
                 key: const Key('compat-overall-badge'),
               ),
               Text(
-                '协议 ${report.protocol}',
+                '协议 ${protocolLabel(report.protocol)}',
                 key: const Key('compat-report-protocol'),
                 style: TextStyle(fontSize: 12, color: t.ink),
               ),

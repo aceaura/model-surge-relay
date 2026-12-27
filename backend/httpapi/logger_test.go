@@ -29,17 +29,17 @@ func TestSlogLoggerBranchesRingAndStdout(t *testing.T) {
 		{
 			gateway.LogEntry{RequestID: "r1", Model: "chat-main", Protocol: domain.OpenAIChat, PolicyName: "主力分组", Mode: "weighted_round_robin", UpstreamName: "kimi-main", Status: 200, Stream: true, Attempts: 1, TTFBMS: &ttfb, Duration: 1240 * time.Millisecond, InputTokens: 42, OutputTokens: 118},
 			"info", "proxy",
-			"gateway request completed model=chat-main upstream=kimi-main policy=主力分组 mode=weighted_round_robin protocol=openai_chat status=200 stream=true attempts=1 ttfb_ms=286 duration_ms=1240 input_tokens=42 output_tokens=118 cache_read_tokens=0 request_id=r1",
+			"gateway request completed model=chat-main upstream=kimi-main policy=主力分组 mode=weighted_round_robin protocol=chat_completions status=200 stream=true attempts=1 ttfb_ms=286 duration_ms=1240 input_tokens=42 output_tokens=118 cache_read_tokens=0 request_id=r1",
 		},
 		{
 			gateway.LogEntry{RequestID: "r2", Model: "chat-main", Status: 404, UpstreamName: "up", PolicyName: "p", Mode: "failover", Protocol: domain.OpenAIChat, Attempts: 1, Duration: 5 * time.Millisecond},
 			"warn", "proxy",
-			"gateway request completed model=chat-main upstream=up policy=p mode=failover protocol=openai_chat status=404 stream=false attempts=1 ttfb_ms=- duration_ms=5 input_tokens=0 output_tokens=0 cache_read_tokens=0 request_id=r2",
+			"gateway request completed model=chat-main upstream=up policy=p mode=failover protocol=chat_completions status=404 stream=false attempts=1 ttfb_ms=- duration_ms=5 input_tokens=0 output_tokens=0 cache_read_tokens=0 request_id=r2",
 		},
 		{
 			gateway.LogEntry{RequestID: "r3", Status: 401, Error: "unauthorized", Protocol: domain.OpenAIChat, RejectSource: "proxy", Duration: time.Millisecond},
 			"warn", "proxy",
-			"← reject model=- status=401 reason=unauthorized protocol=openai_chat attempts=0 duration_ms=1 request_id=r3",
+			"← reject model=- status=401 reason=unauthorized protocol=chat_completions attempts=0 duration_ms=1 request_id=r3",
 		},
 		{
 			gateway.LogEntry{RequestID: "r4", Status: 404, Error: "not_found", Protocol: "anthropic", Duration: time.Millisecond},
@@ -49,7 +49,7 @@ func TestSlogLoggerBranchesRingAndStdout(t *testing.T) {
 		{
 			gateway.LogEntry{RequestID: "r5", Model: "m", Status: 403, Error: "disabled", Protocol: domain.OpenAIChat},
 			"warn", "policy",
-			"← reject model=m status=403 reason=disabled protocol=openai_chat attempts=0 duration_ms=0 request_id=r5",
+			"← reject model=m status=403 reason=disabled protocol=chat_completions attempts=0 duration_ms=0 request_id=r5",
 		},
 		{
 			gateway.LogEntry{RequestID: "r6", Model: "chat-main", UpstreamName: "kimi-main", PolicyName: "主力分组", Status: 503, Error: "no_available_upstream", Attempts: 3, Duration: 1520 * time.Millisecond},
@@ -69,7 +69,7 @@ func TestSlogLoggerBranchesRingAndStdout(t *testing.T) {
 		{
 			gateway.LogEntry{RequestID: "r9", Model: "Kimi 模型", UpstreamName: `up "a"`, Status: 200, Protocol: domain.OpenAIChat},
 			"info", "proxy",
-			`gateway request completed model="Kimi 模型" upstream="up \"a\"" policy=- mode=- protocol=openai_chat status=200 stream=false attempts=0 ttfb_ms=- duration_ms=0 input_tokens=0 output_tokens=0 cache_read_tokens=0 request_id=r9`,
+			`gateway request completed model="Kimi 模型" upstream="up \"a\"" policy=- mode=- protocol=chat_completions status=200 stream=false attempts=0 ttfb_ms=- duration_ms=0 input_tokens=0 output_tokens=0 cache_read_tokens=0 request_id=r9`,
 		},
 	}
 	for _, c := range cases {

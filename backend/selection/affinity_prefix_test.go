@@ -26,7 +26,7 @@ func TestPrefixSessionKeyStableAcrossTailAndVolatileFields(t *testing.T) {
 		bodyB map[string]any
 	}{
 		{
-			name: "openai_chat", proto: "openai_chat",
+			name: "chat_completions", proto: "chat_completions",
 			bodyA: longPrefixChatBody(base, "第一轮问题", "尾部增量问题A"),
 			bodyB: func() map[string]any {
 				b := longPrefixChatBody(base, "第一轮问题", "完全不同的尾部增量问题B")
@@ -63,7 +63,7 @@ func TestPrefixSessionKeyStableAcrossTailAndVolatileFields(t *testing.T) {
 			},
 		},
 		{
-			name: "openai_responses", proto: "openai_responses",
+			name: "responses", proto: "responses",
 			bodyA: map[string]any{
 				"model":        "gpt",
 				"instructions": base,
@@ -104,20 +104,20 @@ func TestPrefixSessionKeyStableAcrossTailAndVolatileFields(t *testing.T) {
 func TestPrefixSessionKeyDistinguishesPrefixProtocolAndModel(t *testing.T) {
 	stable := strings.Repeat("稳定段落", 50)
 	body := longPrefixChatBody(stable, "固定问题", "尾部一")
-	key1, _, ok1 := PrefixSessionKey(body, "openai_chat", 100, 32768)
-	key2, _, ok2 := PrefixSessionKey(longPrefixChatBody(stable, "不同早期问题", "尾部一"), "openai_chat", 100, 32768)
+	key1, _, ok1 := PrefixSessionKey(body, "chat_completions", 100, 32768)
+	key2, _, ok2 := PrefixSessionKey(longPrefixChatBody(stable, "不同早期问题", "尾部一"), "chat_completions", 100, 32768)
 	if !ok1 || !ok2 || key1 == key2 {
 		t.Fatal("different stable prefix must produce different keys")
 	}
-	chatKey, _, _ := PrefixSessionKey(map[string]any{"model": "m", "system": stable, "messages": []any{"a", "b"}}, "openai_chat", 100, 32768)
+	chatKey, _, _ := PrefixSessionKey(map[string]any{"model": "m", "system": stable, "messages": []any{"a", "b"}}, "chat_completions", 100, 32768)
 	anthKey, _, _ := PrefixSessionKey(map[string]any{"model": "m", "system": stable, "messages": []any{"a", "b"}}, "anthropic", 100, 32768)
 	if chatKey == anthKey {
 		t.Fatal("different protocols must not share prefix hash")
 	}
 	m1 := map[string]any{"model": "m1", "system": stable, "messages": []any{"a", "b"}}
 	m2 := map[string]any{"model": "m2", "system": stable, "messages": []any{"a", "b"}}
-	k1, _, _ := PrefixSessionKey(m1, "openai_chat", 100, 32768)
-	k2, _, _ := PrefixSessionKey(m2, "openai_chat", 100, 32768)
+	k1, _, _ := PrefixSessionKey(m1, "chat_completions", 100, 32768)
+	k2, _, _ := PrefixSessionKey(m2, "chat_completions", 100, 32768)
 	if k1 == k2 {
 		t.Fatal("different models must not share prefix hash")
 	}
@@ -125,14 +125,14 @@ func TestPrefixSessionKeyDistinguishesPrefixProtocolAndModel(t *testing.T) {
 
 func TestPrefixSessionKeyMinThresholdAndMaxRuneTruncation(t *testing.T) {
 	shortBody := longPrefixChatBody("短提示", "hi", "tail")
-	if key, count, ok := PrefixSessionKey(shortBody, "openai_chat", 4000, 32768); ok || key != "" || count >= 4000 {
+	if key, count, ok := PrefixSessionKey(shortBody, "chat_completions", 4000, 32768); ok || key != "" || count >= 4000 {
 		t.Fatalf("short prefix must not produce key: %q count=%d ok=%v", key, count, ok)
 	}
 	shared := strings.Repeat("前", 300)
 	bodyA := longPrefixChatBody(shared, strings.Repeat("甲", 50), "尾A")
 	bodyB := longPrefixChatBody(shared, strings.Repeat("甲", 50)+"变化的部分"+strings.Repeat("乙", 50), "尾B")
-	keyA, _, okA := PrefixSessionKey(bodyA, "openai_chat", 64, 350)
-	keyB, _, okB := PrefixSessionKey(bodyB, "openai_chat", 64, 350)
+	keyA, _, okA := PrefixSessionKey(bodyA, "chat_completions", 64, 350)
+	keyB, _, okB := PrefixSessionKey(bodyB, "chat_completions", 64, 350)
 	if !okA || !okB || keyA != keyB {
 		t.Fatal("prefixes identical within max_chars truncation must hash identically")
 	}
@@ -143,7 +143,7 @@ func TestResolveAffinitySessionKeyPriority(t *testing.T) {
 	auto := &AffinityConfig{AutoPrefixHash: true, MinPrefixChars: 100, BodyPaths: []string{"/metadata/conversation"}}
 
 	explicit := ResolveAffinitySessionKey(RequestFacts{
-		Protocol: "openai_chat",
+		Protocol: "chat_completions",
 		Headers:  map[string]string{"x-user-id": "default-user", "x-explicit": " exp-session "},
 		Body:     longBody,
 	}, &AffinityConfig{Headers: []string{"x-explicit"}, AutoPrefixHash: true, MinPrefixChars: 100})
@@ -152,7 +152,7 @@ func TestResolveAffinitySessionKeyPriority(t *testing.T) {
 	}
 
 	bodyExplicitOverDefaultHeader := ResolveAffinitySessionKey(RequestFacts{
-		Protocol: "openai_chat",
+		Protocol: "chat_completions",
 		Headers:  map[string]string{"x-user-id": "default-user"},
 		Body:     map[string]any{"metadata": map[string]any{"conversation": "conv-99"}},
 	}, &AffinityConfig{BodyPaths: []string{"/metadata/conversation"}})
@@ -161,25 +161,25 @@ func TestResolveAffinitySessionKeyPriority(t *testing.T) {
 	}
 
 	defaultHeaderBeatsPrefix := ResolveAffinitySessionKey(RequestFacts{
-		Protocol: "openai_chat", Headers: map[string]string{"x-session-id": "client-sid"}, Body: longBody,
+		Protocol: "chat_completions", Headers: map[string]string{"x-session-id": "client-sid"}, Body: longBody,
 	}, auto)
 	if defaultHeaderBeatsPrefix.SessionKey != "client-sid" || defaultHeaderBeatsPrefix.SessionKeySource != AffinityKeySourceDefault {
 		t.Fatalf("default session header must beat prefix hash: %+v", defaultHeaderBeatsPrefix)
 	}
 
-	prefix := ResolveAffinitySessionKey(RequestFacts{Protocol: "openai_chat", Body: longBody}, auto)
+	prefix := ResolveAffinitySessionKey(RequestFacts{Protocol: "chat_completions", Body: longBody}, auto)
 	if prefix.SessionKeySource != AffinityKeySourcePrefixHash || !strings.HasPrefix(prefix.SessionKey, "pfx:") {
 		t.Fatalf("expected prefix_hash source, got %+v", prefix)
 	}
 
 	short := ResolveAffinitySessionKey(RequestFacts{
-		Protocol: "openai_chat", Body: longPrefixChatBody("短", "a", "b"),
+		Protocol: "chat_completions", Body: longPrefixChatBody("短", "a", "b"),
 	}, auto)
 	if short.SessionKey != "" || short.SessionKeySource != AffinityKeySourceNone {
 		t.Fatalf("short prefix without explicit key must be none: %+v", short)
 	}
 
-	off := ResolveAffinitySessionKey(RequestFacts{Protocol: "openai_chat", Body: longBody}, &AffinityConfig{})
+	off := ResolveAffinitySessionKey(RequestFacts{Protocol: "chat_completions", Body: longBody}, &AffinityConfig{})
 	if off.SessionKey != "" || off.SessionKeySource != AffinityKeySourceNone {
 		t.Fatalf("default config must not derive prefix hash: %+v", off)
 	}
@@ -211,7 +211,7 @@ func TestSelectSessionAffinityResolvesKeyWithoutPrefilledFacts(t *testing.T) {
 		}
 	}
 	directBody, err := Select(OrderSessionAffinity, candidates, RequestFacts{
-		Protocol: "openai_chat", Headers: map[string]string{"x-user-id": "default-user"}, Body: withMeta,
+		Protocol: "chat_completions", Headers: map[string]string{"x-user-id": "default-user"}, Body: withMeta,
 	}, Options{Affinity: cfg}, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +226,7 @@ func TestSelectSessionAffinityResolvesKeyWithoutPrefilledFacts(t *testing.T) {
 
 	// Default header beats prefix hash when SessionKey was not prefilled.
 	directDefault, err := Select(OrderSessionAffinity, candidates, RequestFacts{
-		Protocol: "openai_chat", Headers: map[string]string{"x-session-id": "client-direct-sid"}, Body: longBody,
+		Protocol: "chat_completions", Headers: map[string]string{"x-session-id": "client-direct-sid"}, Body: longBody,
 	}, Options{Affinity: cfg}, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -325,7 +325,7 @@ func TestSelectSessionAffinityPinPromotionAndExplain(t *testing.T) {
 
 	// Direct selection.Select with AutoPrefixHash and no explicit SessionKey derives prefix key.
 	autoRes, err := Select(OrderSessionAffinity, candidates, RequestFacts{
-		Protocol: "openai_chat", Body: longPrefixChatBody(strings.Repeat("长系统提示", 80), "问题", "尾"),
+		Protocol: "chat_completions", Body: longPrefixChatBody(strings.Repeat("长系统提示", 80), "问题", "尾"),
 	}, Options{Affinity: &AffinityConfig{AutoPrefixHash: true, MinPrefixChars: 100}}, 0, 0)
 	if err != nil || !autoRes.SessionKeyFound {
 		t.Fatalf("selectSessionAffinity should derive prefix hash when AutoPrefixHash=true: %+v err=%v", autoRes, err)

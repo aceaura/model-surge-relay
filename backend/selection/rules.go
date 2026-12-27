@@ -591,6 +591,16 @@ func ruleConditionMatches(condition Condition, request RequestFacts, now time.Ti
 	if !found {
 		return false, nil
 	}
+	if source == "protocol" {
+		condition.Value = normalizeProtocolRuleValue(condition.Value)
+		if len(condition.Values) > 0 {
+			values := make([]any, len(condition.Values))
+			for i, item := range condition.Values {
+				values[i] = normalizeProtocolRuleValue(item)
+			}
+			condition.Values = values
+		}
+	}
 
 	switch op {
 	case "eq":
@@ -661,10 +671,29 @@ func ruleWeekdayMatches(actual time.Weekday, expected any) bool {
 	return rational.Cmp(big.NewRat(int64(actual), 1)) == 0
 }
 
+func normalizeProtocolRuleValue(value any) any {
+	switch v := value.(type) {
+	case string:
+		switch v {
+		case "openai_chat":
+			return "chat_completions"
+		case "openai_responses":
+			return "responses"
+		}
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = normalizeProtocolRuleValue(item)
+		}
+		return out
+	}
+	return value
+}
+
 func ruleRequestFact(source, key string, request RequestFacts) (any, bool, error) {
 	switch strings.ToLower(strings.TrimSpace(source)) {
 	case "protocol":
-		return request.Protocol, true, nil
+		return normalizeProtocolRuleValue(request.Protocol), true, nil
 	case "stream":
 		return request.Stream, true, nil
 	case "text":

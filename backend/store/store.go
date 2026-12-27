@@ -223,6 +223,7 @@ const upstreamColumns = `id, name, protocol, base_url, api_key, native_model, lo
 	effort_budgets, effort_enabled, capabilities, strip, enabled, created_at, updated_at, compat_report`
 
 func (s *Store) CreateUpstream(ctx context.Context, input domain.UpstreamInput) (domain.Upstream, error) {
+	input.Protocol = domain.NormalizeProtocol(input.Protocol)
 	input, err := domain.NormalizeUpstreamEffort(input)
 	if err != nil {
 		return domain.Upstream{}, err
@@ -287,6 +288,7 @@ func (s *Store) GetUpstream(ctx context.Context, id string) (domain.Upstream, er
 }
 
 func (s *Store) UpdateUpstream(ctx context.Context, id string, input domain.UpstreamInput) (domain.Upstream, error) {
+	input.Protocol = domain.NormalizeProtocol(input.Protocol)
 	input, err := domain.NormalizeUpstreamEffort(input)
 	if err != nil {
 		return domain.Upstream{}, err
@@ -514,6 +516,7 @@ func decodeJSONObject(raw []byte, target *map[string]any) error {
 }
 
 func ValidateUpstreamInput(input domain.UpstreamInput) error {
+	input.Protocol = domain.NormalizeProtocol(input.Protocol)
 	return validateUpstream(input)
 }
 
@@ -540,7 +543,7 @@ func validateUpstream(input domain.UpstreamInput) error {
 		return apperr.Field(apperr.InvalidRequest, "api_key", "api_key is required")
 	}
 	if !input.Protocol.Valid() {
-		return apperr.Field(apperr.InvalidRequest, "protocol", "protocol must be openai_chat, openai_responses or anthropic")
+		return apperr.Field(apperr.InvalidRequest, "protocol", "protocol must be chat_completions, responses or anthropic")
 	}
 	rawURL := strings.TrimSpace(input.BaseURL)
 	u, err := url.Parse(rawURL)

@@ -136,6 +136,7 @@ func draftUpstream(input domain.UpstreamInput) (domain.UpstreamInput, domain.Ups
 	if err != nil {
 		return input, domain.Upstream{}, err
 	}
+	normalized.Protocol = domain.NormalizeProtocol(normalized.Protocol)
 	normalized.Routing, err = domain.NormalizeUpstreamRouting(normalized.Routing)
 	if err != nil {
 		return input, domain.Upstream{}, apperr.Field(apperr.InvalidRequest, "routing", err.Error())

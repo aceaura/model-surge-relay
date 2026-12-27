@@ -140,6 +140,10 @@ func explainRuleCondition(condition Condition, request RequestFacts, now time.Ti
 
 	matched, err := ruleConditionMatches(condition, request, now, loc)
 	actual, found := ruleConditionActual(source, condition.Key, now, loc, request)
+	if source == "protocol" {
+		expected = normalizeProtocolRuleValue(expected)
+		actual = normalizeProtocolRuleValue(actual)
+	}
 
 	reason := "comparison_false"
 	switch {

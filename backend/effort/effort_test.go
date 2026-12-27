@@ -154,14 +154,14 @@ func TestLevelOf(t *testing.T) {
 // gemini 档位进 thinkingConfig.thinkingLevel(大写)、none 不动体。
 func TestApply(t *testing.T) {
 	body := map[string]any{"reasoning": map[string]any{"summary": "auto"}}
-	Apply("openai_responses", body, "none")
+	Apply("responses", body, "none")
 	reasoning := body["reasoning"].(map[string]any)
 	if reasoning["effort"] != "none" || reasoning["summary"] != "auto" {
 		t.Errorf("responses body = %v, want effort=none 且保留 summary", body)
 	}
 
 	chat := map[string]any{}
-	Apply("openai_chat", chat, "high")
+	Apply("chat_completions", chat, "high")
 	if chat["reasoning_effort"] != "high" {
 		t.Errorf("chat_completions body = %v, want reasoning_effort=high", chat)
 	}
@@ -226,7 +226,7 @@ func TestApplyFormat(t *testing.T) {
 	}
 
 	auto := map[string]any{}
-	ApplyFormat(FormatAuto, "openai_chat", auto, "low")
+	ApplyFormat(FormatAuto, "chat_completions", auto, "low")
 	if auto["reasoning_effort"] != "low" {
 		t.Errorf("空格式应走协议内置: %v", auto)
 	}

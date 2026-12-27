@@ -77,7 +77,7 @@ void main() {
               {'upstream_id': 'u1', 'enabled': true, 'weight': 1},
             ],
           },
-          'protocol': 'openai_chat',
+          'protocol': 'chat_completions',
           'body': {
             'max_tokens': 64,
             'messages': [
@@ -119,7 +119,7 @@ void main() {
         final payload = {
           'policy_id': 'p 1',
           'policy': {'name': '草稿', 'mode': 'failover'},
-          'protocol': 'openai_responses',
+          'protocol': 'responses',
         };
         final compare = await client.dryRunPolicyCompare(payload);
         expect(seen!.method, 'POST');
@@ -391,7 +391,7 @@ void main() {
         }),
       );
       final calls = <Future<Object?> Function()>[
-        () => client.dryRunPolicyDraft(const {'protocol': 'openai_chat'}),
+        () => client.dryRunPolicyDraft(const {'protocol': 'chat_completions'}),
         () => client.dryRunPolicyCompare(const {'policy_id': 'p1'}),
         () => client.exportPolicies(),
         () => client.importPolicies(const {'version': 1, 'policies': []}),

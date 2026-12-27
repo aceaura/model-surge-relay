@@ -20,7 +20,7 @@ import (
 
 const (
 	DefaultLocalCapacity = 100000
-	redisKeyPrefix       = "msr:v7:affinity-pin:"
+	redisKeyPrefix       = "msr:v8:affinity-pin:"
 )
 
 const pinScript = `

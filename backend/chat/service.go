@@ -102,12 +102,12 @@ func (s *Service) Send(ctx context.Context, id string, in SendInput) ([]Message,
 	if downstreamID == "" {
 		return nil, apperr.Field(apperr.InvalidRequest, "downstream_id", "downstream_id is required")
 	}
-	proto := in.Protocol
+	proto := domain.NormalizeProtocol(in.Protocol)
 	if proto == "" {
-		proto = session.Protocol
+		proto = domain.NormalizeProtocol(session.Protocol)
 	}
 	if !proto.Valid() {
-		return nil, apperr.Field(apperr.InvalidRequest, "protocol", "protocol must be openai_chat, openai_responses or anthropic")
+		return nil, apperr.Field(apperr.InvalidRequest, "protocol", "protocol must be chat_completions, responses or anthropic")
 	}
 	route, err := s.validateRoute(ctx, downstreamID, proto)
 	if err != nil {
