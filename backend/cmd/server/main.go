@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/aceaura/model-surge-relay/backend/affinitypin"
 	"github.com/aceaura/model-surge-relay/backend/cache"
 	"github.com/aceaura/model-surge-relay/backend/chat"
+	"github.com/aceaura/model-surge-relay/backend/compatcheck"
 	"github.com/aceaura/model-surge-relay/backend/config"
 	"github.com/aceaura/model-surge-relay/backend/gateway"
 	"github.com/aceaura/model-surge-relay/backend/httpapi"
@@ -61,11 +63,13 @@ func runWithRing(log *slog.Logger, ring *svclog.Ring) error {
 		GatewayKey: cfg.GatewayKey, CooldownThreshold: cfg.CooldownThreshold,
 		CooldownDuration: cfg.CooldownDuration, ResponseHeaderTimeout: cfg.ResponseHeaderTimeout,
 		StreamIdleTimeout: settings.DefaultStreamIdleTimeout, LogRetentionDays: 7, CaptureBodies: false,
+		UpstreamAutoCheck: true, UpstreamCheckTimeout: settings.DefaultUpstreamCheckTimeout,
 	}, cfg.AdminKey)
 	if err != nil {
 		return err
 	}
 	go settingsService.StartSync(ctx, 3*time.Second)
+	scanMixedProtocolPolicies(ctx, st, ring)
 	states := runtime.New(st, func() (int, time.Duration) {
 		current := settingsService.Current()
 		return current.CooldownThreshold, current.CooldownDuration
@@ -86,7 +90,7 @@ func runWithRing(log *slog.Logger, ring *svclog.Ring) error {
 	chatService := chat.New(st.Pool(), st, dataPlane)
 	management := &adminapi.Server{Store: st, Runtime: states, AdminKey: cfg.AdminKey,
 		Settings: settingsService, Config: &cfg, Logs: logRepo, ServiceLogs: ring, Chat: chatService, LogWriter: logWriter,
-		AffinityPins: affinityPins}
+		AffinityPins: affinityPins, ProbeRunner: compatcheck.NewRunner(st, ring)}
 	api := &httpapi.Server{Gateway: dataPlane.Handler(), Admin: httpapi.RequestLogger(log, management.Handler()), Store: st, Cache: configurationCache, ConfigurationReady: true,
 		Metrics: metrics.New(st.Pool(), states, logWriter, time.Now())}
 	adminServer := &http.Server{Addr: cfg.AdminListen, Handler: api.AdminHandler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelError)}
@@ -113,5 +117,27 @@ func runWithRing(log *slog.Logger, ring *svclog.Ring) error {
 	case <-ctx.Done():
 		log.Info("shutting down")
 		return shutdown()
+	}
+}
+
+func scanMixedProtocolPolicies(ctx context.Context, st *store.Store, ring *svclog.Ring) {
+	if st == nil || ring == nil {
+		return
+	}
+	scanCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	mixed, err := st.ListMixedProtocolPolicies(scanCtx)
+	if err != nil {
+		ring.Push(svclog.LevelWarn, "policy", "failed to scan legacy mixed-protocol policies")
+		return
+	}
+	clean := func(v string) string {
+		v = strings.ReplaceAll(v, "\n", " ")
+		return strings.ReplaceAll(v, "\r", " ")
+	}
+	for _, item := range mixed {
+		ring.Push(svclog.LevelWarn, "policy", "legacy mixed-protocol policy preserved without destructive change policy_id="+clean(item.ID)+
+			" name="+clean(item.Name)+" protocols="+strings.Join(item.Protocols, ",")+
+			"; routing only selects matching native members and next save must converge to one protocol")
 	}
 }

@@ -220,7 +220,7 @@ func validateDownstreamName(name string) error {
 // Upstream CRUD. Upstreams remain independent of every Policy.
 const upstreamColumns = `id, name, protocol, base_url, api_key, native_model, logo, routing,
 	headers_json, defaults, overrides, efforts, effort_format, effort_in, effort_off,
-	effort_budgets, effort_enabled, capabilities, strip, enabled, created_at, updated_at`
+	effort_budgets, effort_enabled, capabilities, strip, enabled, created_at, updated_at, compat_report`
 
 func (s *Store) CreateUpstream(ctx context.Context, input domain.UpstreamInput) (domain.Upstream, error) {
 	input, err := domain.NormalizeUpstreamEffort(input)
@@ -319,12 +319,21 @@ func (s *Store) UpdateUpstream(ctx context.Context, id string, input domain.Upst
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if _, err := lockReferencingPoliciesTx(ctx, tx, id); err != nil {
+		return domain.Upstream{}, err
+	}
 	var oldAPIKey string
-	if err := tx.QueryRow(ctx, `SELECT api_key FROM upstreams WHERE id = $1 FOR UPDATE`, id).Scan(&oldAPIKey); err != nil {
+	var oldProtocol domain.Protocol
+	if err := tx.QueryRow(ctx, `SELECT api_key, protocol FROM upstreams WHERE id = $1 FOR UPDATE`, id).Scan(&oldAPIKey, &oldProtocol); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Upstream{}, apperr.New(apperr.NotFound, "upstream not found")
 		}
 		return domain.Upstream{}, err
+	}
+	if oldProtocol != input.Protocol {
+		if err := assertUpstreamProtocolKeepsPoliciesSingle(ctx, tx, id, input.Protocol); err != nil {
+			return domain.Upstream{}, err
+		}
 	}
 	newAPIKey := *input.APIKey
 	oldFP := domain.CredentialFingerprint(oldAPIKey)
@@ -415,12 +424,21 @@ func scanUpstreams(rows pgx.Rows) ([]domain.Upstream, error) {
 func scanUpstream(row scanner) (domain.Upstream, error) {
 	var upstream domain.Upstream
 	var protocol string
-	var headers, defaults, overrides, efforts, effortBudgets, capabilities, strip, logo, routing []byte
+	var headers, defaults, overrides, efforts, effortBudgets, capabilities, strip, logo, routing, compatReport []byte
 	if err := row.Scan(&upstream.ID, &upstream.Name, &protocol, &upstream.BaseURL, &upstream.APIKey,
 		&upstream.NativeModel, &logo, &routing, &headers, &defaults, &overrides, &efforts,
 		&upstream.EffortFormat, &upstream.EffortIn, &upstream.EffortOff, &effortBudgets, &upstream.EffortEnabled,
-		&capabilities, &strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt); err != nil {
+		&capabilities, &strip, &upstream.Enabled, &upstream.CreatedAt, &upstream.UpdatedAt, &compatReport); err != nil {
 		return domain.Upstream{}, err
+	}
+	if len(compatReport) > 0 {
+		var trimmed = strings.TrimSpace(string(compatReport))
+		if trimmed != "" && trimmed != "{}" {
+			report := &domain.CompatibilityReport{}
+			if err := json.Unmarshal(compatReport, report); err == nil && !report.CheckedAt.IsZero() {
+				upstream.CompatReport = report
+			}
+		}
 	}
 	upstream.Protocol = domain.Protocol(protocol)
 	if err := decodeUpstreamJSON(&upstream, logo, routing, headers, defaults, overrides, efforts, effortBudgets, capabilities, strip); err != nil {
@@ -491,6 +509,25 @@ func decodeJSONObject(raw []byte, target *map[string]any) error {
 	}
 	if *target == nil {
 		*target = make(map[string]any)
+	}
+	return nil
+}
+
+func ValidateUpstreamInput(input domain.UpstreamInput) error {
+	return validateUpstream(input)
+}
+
+func (s *Store) SaveUpstreamCompatibilityReport(ctx context.Context, id string, report domain.CompatibilityReport) error {
+	raw, err := json.Marshal(report)
+	if err != nil {
+		return err
+	}
+	result, err := s.pool.Exec(ctx, `UPDATE upstreams SET compat_report = $2::jsonb WHERE id = $1`, id, string(raw))
+	if err != nil {
+		return err
+	}
+	if result.RowsAffected() == 0 {
+		return apperr.New(apperr.NotFound, "upstream not found")
 	}
 	return nil
 }

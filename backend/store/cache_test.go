@@ -237,7 +237,7 @@ func TestPolicyAndDownstreamWritesInvalidateV6AcrossStores(t *testing.T) {
 	firstInput.Logo = domain.Logo{Kind: domain.LogoBuiltin, Vendor: "openai"}
 	firstInput.Defaults = map[string]any{"version": json.Number("1")}
 	first := createTestUpstream(t, st1, firstInput)
-	second := createTestUpstream(t, st1, testUpstreamInput("second", domain.Anthropic))
+	second := createTestUpstream(t, st1, testUpstreamInput("second", domain.OpenAIResponses))
 	mainPolicy := createTestPolicy(t, st1, "main policy", domain.PolicyUpstreamBindingInput{UpstreamID: first.ID, Enabled: true})
 	otherPolicy := createTestPolicy(t, st1, "other policy", domain.PolicyUpstreamBindingInput{UpstreamID: second.ID, Enabled: true})
 	downstream := createTestDownstream(t, st1, "invalidated.public", mainPolicy.ID)

@@ -277,4 +277,84 @@ void main() {
     );
     expect(find.text('正常'), findsOneWidget);
   });
+
+  testWidgets('健康页展示协议兼容性徽标与检查时间，重新检查后刷新报告', (tester) async {
+    var u1Report = <String, dynamic>{
+      'checked_at': '2026-12-27T08:00:00Z',
+      'duration_ms': 88,
+      'overall_status': 'compatible',
+      'protocol': 'openai_chat',
+      'endpoint': 'https://u1.example.com/v1/chat/completions',
+      'http_status': 200,
+      'summary': 'ok',
+      'source': 'auto',
+      'items': const [],
+    };
+    var savedProbeCalls = 0;
+    final client = fakeClient((request) async {
+      if (request.url.path == '/admin/runtime') {
+        return http.Response(
+          jsonEncode({
+            'runtime': [
+              _runtime(id: 'u1', name: 'Up One'),
+              _runtime(id: 'u2', name: 'Up Two'),
+            ],
+          }),
+          200,
+        );
+      }
+      if (request.url.path == '/admin/settings') {
+        return http.Response(
+          jsonEncode({'settings': <String, dynamic>{}}),
+          200,
+        );
+      }
+      if (request.method == 'GET' && request.url.path == '/admin/upstreams') {
+        return http.Response(
+          jsonEncode({
+            'upstreams': [
+              {
+                ...upstreamJson(id: 'u1', name: 'Up One'),
+                'compat_report': u1Report,
+              },
+              upstreamJson(id: 'u2', name: 'Up Two'),
+            ],
+          }),
+          200,
+        );
+      }
+      if (request.method == 'POST' &&
+          request.url.path == '/admin/upstreams/u1/compatibility-check') {
+        savedProbeCalls++;
+        u1Report = {
+          ...u1Report,
+          'overall_status': 'incompatible',
+          'summary': 'wrong protocol response',
+          'checked_at': '2026-12-27T09:00:00Z',
+        };
+        return http.Response(jsonEncode(u1Report), 200);
+      }
+      return http.Response('{}', 404);
+    });
+    await pumpPage(
+      tester,
+      UpstreamHealthTab(client: client, onOpenSettings: () {}),
+    );
+
+    expect(find.byKey(const Key('health-compat-badge-u1')), findsOneWidget);
+    expect(find.text('已兼容'), findsOneWidget);
+    expect(find.byKey(const Key('health-compat-time-u1')), findsOneWidget);
+    expect(find.text('未检查'), findsOneWidget);
+
+    final recheck = find.byKey(const Key('health-recheck-u1'));
+    await tester.ensureVisible(recheck);
+    await tester.pumpAndSettle();
+    await tester.tap(recheck);
+    await tester.pumpAndSettle();
+
+    expect(savedProbeCalls, 1);
+    expect(find.text('协议不兼容'), findsOneWidget);
+    expect(find.text('已兼容'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }

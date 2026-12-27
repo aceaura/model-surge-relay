@@ -386,4 +386,112 @@ void main() {
       ),
     );
   });
+
+  group('上游兼容性检查 API', () {
+    final reportJson = <String, dynamic>{
+      'overall_status': 'compatible',
+      'checked_at': '2026-12-27T08:00:00Z',
+      'duration_ms': 88,
+      'protocol': 'openai_chat',
+      'endpoint': 'https://u.example.com/v1/chat/completions',
+      'http_status': 200,
+      'summary': 'ok',
+      'source': 'draft',
+      'items': [
+        {
+          'name': 'protocol_endpoint',
+          'status': 'pass',
+          'http_status': 200,
+          'latency_ms': 88,
+        },
+      ],
+    };
+
+    final draft = UpstreamDraft(
+      name: 'probe-draft',
+      protocol: 'openai_chat',
+      baseUrl: 'https://u.example.com',
+      nativeModel: 'gpt-4o',
+      apiKey: 'sk-secret',
+    );
+
+    test('草稿探测走 POST compatibility-check 携带 draft 且不写上游 CRUD 端点', () async {
+      final requests = <http.Request>[];
+      final client = fakeClient((request) async {
+        requests.add(request);
+        return http.Response(jsonEncode(reportJson), 200);
+      });
+      final report = await client.checkUpstreamDraftCompatibility(
+        draft: draft,
+        timeoutMs: 20000,
+        probeCapabilities: false,
+      );
+      expect(report.overallStatus, 'compatible');
+      expect(report.items.single.name, 'protocol_endpoint');
+      final req = requests.single;
+      expect(req.method, 'POST');
+      expect(req.url.path, '/admin/upstreams/compatibility-check');
+      final body = jsonDecode(req.body) as Map<String, dynamic>;
+      expect(body['timeout_ms'], 20000);
+      expect(body['probe_capabilities'], isFalse);
+      final draftBody = body['draft'] as Map<String, dynamic>;
+      expect(draftBody['api_key'], 'sk-secret');
+      expect(draftBody['protocol'], 'openai_chat');
+    });
+
+    test('草稿与已存探测缺省不携带可选参数，已存探测编码 id 路径', () async {
+      final requests = <http.Request>[];
+      final client = fakeClient((request) async {
+        requests.add(request);
+        return http.Response(jsonEncode(reportJson), 200);
+      });
+      await client.checkUpstreamDraftCompatibility(draft: draft);
+      final draftBody = jsonDecode(requests[0].body) as Map<String, dynamic>;
+      expect(draftBody.containsKey('timeout_ms'), isFalse);
+      expect(draftBody.containsKey('probe_capabilities'), isFalse);
+
+      final report = await client.checkUpstreamCompatibility(
+        'u 1',
+        probeCapabilities: true,
+      );
+      expect(report.protocol, 'openai_chat');
+      expect(requests[1].method, 'POST');
+      expect(
+        requests[1].url.path,
+        '/admin/upstreams/u%201/compatibility-check',
+      );
+      final savedBody = jsonDecode(requests[1].body) as Map<String, dynamic>;
+      expect(savedBody, {'probe_capabilities': true});
+    });
+
+    test('探测 400 透传 ValidationException 的 field 与 message', () async {
+      final client = fakeClient(
+        (_) async => http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'error': {
+                'code': 'invalid_request',
+                'message': 'timeout_ms must be 1..60000',
+                'field': 'timeout_ms',
+              },
+            }),
+          ),
+          400,
+          headers: {'content-type': 'application/json'},
+        ),
+      );
+      await expectLater(
+        client.checkUpstreamCompatibility('u1', timeoutMs: 90000),
+        throwsA(
+          isA<ValidationException>()
+              .having((e) => e.field, 'field', 'timeout_ms')
+              .having(
+                (e) => e.message,
+                'message',
+                'timeout_ms must be 1..60000',
+              ),
+        ),
+      );
+    });
+  });
 }

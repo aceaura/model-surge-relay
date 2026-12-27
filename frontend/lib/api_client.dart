@@ -73,6 +73,7 @@ class ApiClient {
     String path, {
     Map<String, dynamic>? body,
     Map<String, String>? query,
+    Duration? timeout,
   }) async {
     final request = http.Request(method, _uri(path, query))
       ..headers.addAll(_headers);
@@ -80,7 +81,7 @@ class ApiClient {
 
     http.Response response;
     try {
-      final streamed = await _http.send(request).timeout(_timeout);
+      final streamed = await _http.send(request).timeout(timeout ?? _timeout);
       response = await http.Response.fromStream(streamed);
     } catch (_) {
       throw UnreachableException(baseUrl, '无法连接服务：$baseUrl');
@@ -162,6 +163,41 @@ class ApiClient {
 
   Future<void> deleteUpstream(String id) =>
       _send('DELETE', '/admin/upstreams/${_segment(id)}');
+
+  Future<UpstreamCompatibilityReport> checkUpstreamDraftCompatibility({
+    required UpstreamDraft draft,
+    int? timeoutMs,
+    bool? probeCapabilities,
+  }) async {
+    final body = await _send(
+      'POST',
+      '/admin/upstreams/compatibility-check',
+      body: {
+        'draft': draft.toWriteJson(),
+        'timeout_ms': ?timeoutMs,
+        'probe_capabilities': ?probeCapabilities,
+      },
+      timeout: Duration(milliseconds: (timeoutMs ?? 15000) + 15000),
+    );
+    return UpstreamCompatibilityReport.fromJson(body);
+  }
+
+  Future<UpstreamCompatibilityReport> checkUpstreamCompatibility(
+    String id, {
+    int? timeoutMs,
+    bool? probeCapabilities,
+  }) async {
+    final body = await _send(
+      'POST',
+      '/admin/upstreams/${_segment(id)}/compatibility-check',
+      body: {
+        'timeout_ms': ?timeoutMs,
+        'probe_capabilities': ?probeCapabilities,
+      },
+      timeout: Duration(milliseconds: (timeoutMs ?? 15000) + 15000),
+    );
+    return UpstreamCompatibilityReport.fromJson(body);
+  }
 
   Future<List<Policy>> listPolicies() async {
     final body = await _send('GET', '/admin/policies');

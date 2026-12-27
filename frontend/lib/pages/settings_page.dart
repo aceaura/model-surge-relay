@@ -49,6 +49,7 @@ class _SettingsPageState extends State<SettingsPage> {
   final _responseHeaderTimeout = TextEditingController();
   final _streamIdleTimeout = TextEditingController();
   final _logRetentionDays = TextEditingController();
+  final _upstreamCheckTimeout = TextEditingController();
   final _clientUrl = TextEditingController();
 
   AppSettings? _settings;
@@ -56,6 +57,7 @@ class _SettingsPageState extends State<SettingsPage> {
   List<EnvEntry> _env = const [];
   SettingsDerived? _derived;
   bool _captureBodies = false;
+  bool _upstreamAutoCheck = true;
   bool _revealGatewayKey = false;
   bool _loading = false;
   bool _saving = false;
@@ -77,6 +79,9 @@ class _SettingsPageState extends State<SettingsPage> {
       () => _fieldChanged('stream_idle_timeout_seconds'),
     );
     _logRetentionDays.addListener(() => _fieldChanged('log_retention_days'));
+    _upstreamCheckTimeout.addListener(
+      () => _fieldChanged('upstream_check_timeout_seconds'),
+    );
     widget.draftRegistry?.register('settings', _confirmLeave);
     if (widget.client != null) _loadSettings();
   }
@@ -116,6 +121,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _responseHeaderTimeout.dispose();
     _streamIdleTimeout.dispose();
     _logRetentionDays.dispose();
+    _upstreamCheckTimeout.dispose();
     _clientUrl.dispose();
     super.dispose();
   }
@@ -157,6 +163,8 @@ class _SettingsPageState extends State<SettingsPage> {
     _streamIdleTimeout.text = '${settings.streamIdleTimeoutSeconds}';
     _logRetentionDays.text = '${settings.logRetentionDays}';
     _captureBodies = settings.captureBodies;
+    _upstreamAutoCheck = settings.upstreamAutoCheck;
+    _upstreamCheckTimeout.text = '${settings.upstreamCheckTimeoutSeconds}';
     _serverErrors.clear();
   }
 
@@ -170,7 +178,9 @@ class _SettingsPageState extends State<SettingsPage> {
             '${settings.responseHeaderTimeoutSeconds}' ||
         _streamIdleTimeout.text != '${settings.streamIdleTimeoutSeconds}' ||
         _logRetentionDays.text != '${settings.logRetentionDays}' ||
-        _captureBodies != settings.captureBodies;
+        _captureBodies != settings.captureBodies ||
+        _upstreamAutoCheck != settings.upstreamAutoCheck ||
+        _upstreamCheckTimeout.text != '${settings.upstreamCheckTimeoutSeconds}';
   }
 
   Map<String, String> get _validationErrors {
@@ -218,6 +228,13 @@ class _SettingsPageState extends State<SettingsPage> {
       1,
       90,
     );
+    _validateInteger(
+      errors,
+      'upstream_check_timeout_seconds',
+      _upstreamCheckTimeout.text,
+      1,
+      60,
+    );
     return errors;
   }
 
@@ -260,6 +277,8 @@ class _SettingsPageState extends State<SettingsPage> {
           streamIdleTimeoutSeconds: int.parse(_streamIdleTimeout.text),
           logRetentionDays: int.parse(_logRetentionDays.text),
           captureBodies: _captureBodies,
+          upstreamAutoCheck: _upstreamAutoCheck,
+          upstreamCheckTimeoutSeconds: int.parse(_upstreamCheckTimeout.text),
         ),
       );
       if (!mounted) return;
@@ -559,29 +578,50 @@ class _SettingsPageState extends State<SettingsPage> {
             helper: 'SSE 流式响应超过该时长无数据判定为流空闲超时；范围 5–3600，默认 120',
             field: 'stream_idle_timeout_seconds',
           ),
+          _numberField(
+            key: const Key('settings-upstream-check-timeout-field'),
+            controller: _upstreamCheckTimeout,
+            label: '兼容性检查超时（秒）',
+            helper: '范围 1–60 秒，默认 15',
+            field: 'upstream_check_timeout_seconds',
+          ),
         ];
-        if (!wide) {
-          return Column(
-            children: [
-              for (final field in fields)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  child: field,
-                ),
-            ],
-          );
-        }
-        return Wrap(
-          spacing: 16,
-          runSpacing: 16,
+        final grid = !wide
+            ? Column(
+                children: [
+                  for (final field in fields)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: field,
+                    ),
+                ],
+              )
+            : Wrap(
+                spacing: 16,
+                runSpacing: 16,
+                children: [
+                  for (final field in fields)
+                    SizedBox(
+                      width: (constraints.maxWidth - 16) / 2,
+                      child: field,
+                    ),
+                ],
+              );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            for (final field in fields)
-              SizedBox(
-                width: fields.length >= 4
-                    ? (constraints.maxWidth - 16) / 2
-                    : (constraints.maxWidth - 32) / 3,
-                child: field,
-              ),
+            grid,
+            const SizedBox(height: 4),
+            SwitchListTile(
+              key: const Key('settings-upstream-auto-check-switch'),
+              value: _upstreamAutoCheck,
+              onChanged: _saving
+                  ? null
+                  : (value) => setState(() => _upstreamAutoCheck = value),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('保存上游后自动检查协议兼容性'),
+              subtitle: const Text('新建或保存上游后后台自动检查原生协议与能力，默认开启'),
+            ),
           ],
         );
       },

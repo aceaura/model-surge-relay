@@ -114,6 +114,7 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 	logos := make(map[string]domain.Logo, 3)
 	vendors := map[domain.Protocol]string{domain.OpenAIChat: "openai", domain.OpenAIResponses: "ark", domain.Anthropic: "anthropic"}
 	var response *http.Response
+	policies := make(map[domain.Protocol]domain.PolicyDetailRead, 3)
 	for _, p := range domain.Protocols() {
 		logo := domain.Logo{Kind: domain.LogoBuiltin, Vendor: vendors[p]}
 		response = adminRequest(http.MethodPost, "/admin/upstreams", domain.UpstreamInput{
@@ -133,27 +134,30 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 			t.Fatalf("upstream effort/logo = %+v", created)
 		}
 		logos[created.ID] = logo
-		bindings = append(bindings, domain.PolicyUpstreamBindingInput{UpstreamID: created.ID, Enabled: true})
+		binding := domain.PolicyUpstreamBindingInput{UpstreamID: created.ID, Enabled: true}
+		bindings = append(bindings, binding)
+		response = adminRequest(http.MethodPost, "/admin/policies", domain.PolicyInput{
+			Name: "internal-e2e-" + string(p), Enabled: true, Mode: domain.OrderFailover,
+			Upstreams: []domain.PolicyUpstreamBindingInput{binding},
+		})
+		var policy domain.PolicyDetailRead
+		if response.StatusCode != 201 || json.NewDecoder(response.Body).Decode(&policy) != nil {
+			t.Fatalf("create %s policy = %s", p, response.Status)
+		}
+		response.Body.Close()
+		policies[p] = policy
+		response = adminRequest(http.MethodPost, "/admin/downstreams", map[string]any{
+			"name": "public-e2e-" + string(p), "note": "", "enabled": true, "policy_id": policy.ID,
+		})
+		var downstream domain.Downstream
+		if response.StatusCode != 201 || json.NewDecoder(response.Body).Decode(&downstream) != nil {
+			t.Fatalf("create %s downstream = %s", p, response.Status)
+		}
+		response.Body.Close()
 	}
-	response = adminRequest(http.MethodPost, "/admin/policies", domain.PolicyInput{
-		Name: "internal-e2e", Enabled: true, Mode: domain.OrderFailover, Upstreams: bindings,
-	})
-	var policy domain.PolicyDetailRead
-	if response.StatusCode != 201 || json.NewDecoder(response.Body).Decode(&policy) != nil {
-		t.Fatalf("create policy = %s", response.Status)
-	}
-	response.Body.Close()
-	response = adminRequest(http.MethodPost, "/admin/downstreams", map[string]any{
-		"name": "public-e2e", "note": "", "enabled": true, "policy_id": policy.ID,
-	})
-	var downstream domain.Downstream
-	if response.StatusCode != 201 || json.NewDecoder(response.Body).Decode(&downstream) != nil {
-		t.Fatalf("create downstream = %s", response.Status)
-	}
-	response.Body.Close()
 
 	for _, p := range domain.Protocols() {
-		requestBody := `{"model":"public-e2e","prompt":"` + bodyMarker + `","reasoning_level":1}`
+		requestBody := `{"model":"public-e2e-` + string(p) + `","prompt":"` + bodyMarker + `","reasoning_level":1}`
 		request, _ := http.NewRequest(http.MethodPost, server.URL+p.Path(), strings.NewReader(requestBody))
 		request.Header.Set("Authorization", "Bearer "+gatewayKey)
 		request.Header.Set("Content-Type", "application/json")
@@ -178,13 +182,22 @@ func TestStandaloneThreeProtocolStackUsageRestartAndSafeLogs(t *testing.T) {
 	if response.StatusCode != 200 || len(runtimeBody.Runtime) != 3 {
 		t.Fatalf("runtime = %s %+v", response.Status, runtimeBody.Runtime)
 	}
+	expectedPolicies := make(map[string]bool, len(policies))
+	for _, policy := range policies {
+		expectedPolicies[policy.ID] = true
+	}
 	for _, view := range runtimeBody.Runtime {
-		if !view.HasRecord || view.Usage.RequestCount != 1 || view.Usage.InputTokens == 0 || view.Usage.OutputTokens != 2 || view.Usage.CacheReadTokens != 1 || len(view.PolicyIDs) != 1 || view.PolicyIDs[0] != policy.ID {
+		if !view.HasRecord || view.Usage.RequestCount != 1 || view.Usage.InputTokens == 0 || view.Usage.OutputTokens != 2 || view.Usage.CacheReadTokens != 1 || len(view.PolicyIDs) != 1 || !expectedPolicies[view.PolicyIDs[0]] {
 			t.Fatalf("runtime usage/policy ownership = %+v", view)
 		}
 	}
-	if !strings.Contains(logs.String(), `"policy_id":"`+policy.ID+`"`) || strings.Contains(logs.String(), "group_id") {
-		t.Fatalf("gateway logs do not use policy dimension: %s", logs.String())
+	for _, policy := range policies {
+		if !strings.Contains(logs.String(), `"policy_id":"`+policy.ID+`"`) {
+			t.Fatalf("gateway logs missing policy dimension for %s: %s", policy.ID, logs.String())
+		}
+	}
+	if strings.Contains(logs.String(), "group_id") {
+		t.Fatalf("gateway logs must not use legacy group_id dimension: %s", logs.String())
 	}
 	server.Close()
 	if err := st.Close(); err != nil {

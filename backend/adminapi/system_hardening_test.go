@@ -373,8 +373,8 @@ func TestSettingsStreamIdleTimeoutAdminAPI(t *testing.T) {
 	if err := json.Unmarshal(encodedBase, &rawMap); err != nil {
 		t.Fatal(err)
 	}
-	if len(rawMap) != 7 {
-		t.Fatalf("settings.Input marshaled to %d keys, want 7: %v", len(rawMap), rawMap)
+	if len(rawMap) != 9 {
+		t.Fatalf("settings.Input marshaled to %d keys, want 9: %v", len(rawMap), rawMap)
 	}
 	rawMap["updated_at"] = time.Now().UTC().Format(time.RFC3339)
 	if resp := systemRequest(t, handler, http.MethodPut, "/admin/settings", rawMap, true); resp.Code != http.StatusBadRequest {

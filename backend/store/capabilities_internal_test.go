@@ -58,7 +58,7 @@ func TestUpstreamColumnsAndScanAlignment(t *testing.T) {
 	wantColumns := []string{
 		"id", "name", "protocol", "base_url", "api_key", "native_model", "logo", "routing",
 		"headers_json", "defaults", "overrides", "efforts", "effort_format", "effort_in", "effort_off",
-		"effort_budgets", "effort_enabled", "capabilities", "strip", "enabled", "created_at", "updated_at",
+		"effort_budgets", "effort_enabled", "capabilities", "strip", "enabled", "created_at", "updated_at", "compat_report",
 	}
 	if !reflect.DeepEqual(names, wantColumns) {
 		t.Fatalf("upstreamColumns = %v, want %v", names, wantColumns)
@@ -74,6 +74,7 @@ func TestUpstreamColumnsAndScanAlignment(t *testing.T) {
 		"effort_budgets": []byte(`{}`), "effort_enabled": false,
 		"capabilities": []byte(`{"vision":"supported","reasoning":{"support":"supported","levels_known":true,"levels":["low","high"],"supports_off":"unknown","supports_budget":""}}`),
 		"strip":        []byte(`["private.path"]`), "enabled": true, "created_at": created, "updated_at": updated,
+		"compat_report": []byte(`{}`),
 	}
 	row := make(staticUpstreamRow, len(names))
 	for i, name := range names {

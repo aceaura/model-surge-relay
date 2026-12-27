@@ -763,6 +763,8 @@ class Policy {
     this.enabled = true,
     this.mode = 'failover',
     this.config,
+    this.protocol = '',
+    this.protocolMixed = false,
     this.upstreams = const [],
     this.upstreamCount = 0,
     this.downstreamCount = 0,
@@ -776,6 +778,8 @@ class Policy {
   final bool enabled;
   final String mode;
   final StrategyConfig? config;
+  final String protocol;
+  final bool protocolMixed;
   final List<PolicyUpstreamBinding> upstreams;
   final int upstreamCount;
   final int downstreamCount;
@@ -791,6 +795,8 @@ class Policy {
     config: json['config'] is Map<String, dynamic>
         ? StrategyConfig.fromJson(json['config'] as Map<String, dynamic>)
         : null,
+    protocol: _str(json['protocol']),
+    protocolMixed: _bool(json['protocol_mixed']),
     upstreams: _maps(
       json['upstreams'],
     ).map(PolicyUpstreamBinding.fromJson).toList(),
@@ -800,13 +806,21 @@ class Policy {
     updatedAt: _time(json['updated_at']),
   );
 
-  Policy copyWith({String? name, String? note, bool? enabled}) => Policy(
+  Policy copyWith({
+    String? name,
+    String? note,
+    bool? enabled,
+    String? protocol,
+    bool? protocolMixed,
+  }) => Policy(
     id: id,
     name: name ?? this.name,
     note: note ?? this.note,
     enabled: enabled ?? this.enabled,
     mode: mode,
     config: config,
+    protocol: protocol ?? this.protocol,
+    protocolMixed: protocolMixed ?? this.protocolMixed,
     upstreams: upstreams,
     upstreamCount: upstreamCount,
     downstreamCount: downstreamCount,
@@ -1184,6 +1198,97 @@ class UpstreamCapabilities {
   int get hashCode => Object.hash(vision, reasoning);
 }
 
+class UpstreamCompatibilityItem {
+  const UpstreamCompatibilityItem({
+    required this.name,
+    required this.status,
+    this.httpStatus = 0,
+    this.latencyMs = 0,
+    this.detail = '',
+  });
+
+  final String name;
+  final String status;
+  final int httpStatus;
+  final int latencyMs;
+  final String detail;
+
+  factory UpstreamCompatibilityItem.fromJson(Map<String, dynamic> json) =>
+      UpstreamCompatibilityItem(
+        name: _str(json['name']),
+        status: _str(json['status']),
+        httpStatus: _int(json['http_status']),
+        latencyMs: _int(json['latency_ms']),
+        detail: _str(json['detail']),
+      );
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'status': status,
+    'http_status': httpStatus,
+    'latency_ms': latencyMs,
+    'detail': detail,
+  };
+}
+
+class UpstreamCompatibilityReport {
+  const UpstreamCompatibilityReport({
+    required this.overallStatus,
+    this.checkedAt,
+    this.durationMs = 0,
+    this.protocol = '',
+    this.endpoint = '',
+    this.httpStatus = 0,
+    this.summary = '',
+    this.items = const [],
+    this.source = '',
+  });
+
+  final DateTime? checkedAt;
+  final int durationMs;
+  final String overallStatus;
+  final String protocol;
+  final String endpoint;
+  final int httpStatus;
+  final String summary;
+  final List<UpstreamCompatibilityItem> items;
+  final String source;
+
+  factory UpstreamCompatibilityReport.fromJson(Map<String, dynamic> json) =>
+      UpstreamCompatibilityReport(
+        checkedAt: _time(json['checked_at']),
+        durationMs: _int(json['duration_ms']),
+        overallStatus: _str(json['overall_status']),
+        protocol: _str(json['protocol']),
+        endpoint: _str(json['endpoint']),
+        httpStatus: _int(json['http_status']),
+        summary: _str(json['summary']),
+        items: _maps(
+          json['items'],
+        ).map(UpstreamCompatibilityItem.fromJson).toList(),
+        source: _str(json['source']),
+      );
+
+  Map<String, dynamic> toJson() => {
+    'checked_at': _dateText(checkedAt),
+    'duration_ms': durationMs,
+    'overall_status': overallStatus,
+    'protocol': protocol,
+    'endpoint': endpoint,
+    'http_status': httpStatus,
+    'summary': summary,
+    'items': [for (final item in items) item.toJson()],
+    'source': source,
+  };
+
+  UpstreamCompatibilityItem? itemNamed(String name) {
+    for (final item in items) {
+      if (item.name == name) return item;
+    }
+    return null;
+  }
+}
+
 class Upstream {
   const Upstream({
     required this.id,
@@ -1206,6 +1311,7 @@ class Upstream {
     this.effortEnabled = false,
     this.strip = const [],
     this.enabled = true,
+    this.compatibilityReport,
     this.createdAt,
     this.updatedAt,
   });
@@ -1230,6 +1336,7 @@ class Upstream {
   final bool effortEnabled;
   final List<String> strip;
   final bool enabled;
+  final UpstreamCompatibilityReport? compatibilityReport;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -1256,6 +1363,11 @@ class Upstream {
     effortEnabled: _bool(json['effort_enabled']),
     strip: _strings(json['strip']),
     enabled: _bool(json['enabled']),
+    compatibilityReport: json['compat_report'] is Map<String, dynamic>
+        ? UpstreamCompatibilityReport.fromJson(
+            json['compat_report'] as Map<String, dynamic>,
+          )
+        : null,
     createdAt: _time(json['created_at']),
     updatedAt: _time(json['updated_at']),
   );
@@ -1280,6 +1392,7 @@ class Upstream {
     bool? effortEnabled,
     List<String>? strip,
     bool? enabled,
+    UpstreamCompatibilityReport? compatibilityReport,
   }) => Upstream(
     id: id,
     name: name ?? this.name,
@@ -1301,6 +1414,7 @@ class Upstream {
     effortEnabled: effortEnabled ?? this.effortEnabled,
     strip: strip ?? this.strip,
     enabled: enabled ?? this.enabled,
+    compatibilityReport: compatibilityReport ?? this.compatibilityReport,
     createdAt: createdAt,
     updatedAt: updatedAt,
   );
@@ -2151,6 +2265,8 @@ class AppSettings {
     this.streamIdleTimeoutSeconds = 120,
     this.logRetentionDays = 7,
     this.captureBodies = false,
+    this.upstreamAutoCheck = true,
+    this.upstreamCheckTimeoutSeconds = 15,
     this.updatedAt,
   });
 
@@ -2161,6 +2277,8 @@ class AppSettings {
   final int streamIdleTimeoutSeconds;
   final int logRetentionDays;
   final bool captureBodies;
+  final bool upstreamAutoCheck;
+  final int upstreamCheckTimeoutSeconds;
   final DateTime? updatedAt;
 
   factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
@@ -2174,6 +2292,13 @@ class AppSettings {
     streamIdleTimeoutSeconds: _intOr(json['stream_idle_timeout_seconds'], 120),
     logRetentionDays: _intOr(json['log_retention_days'], 7),
     captureBodies: _bool(json['capture_bodies']),
+    upstreamAutoCheck: json['upstream_auto_check'] is bool
+        ? json['upstream_auto_check'] as bool
+        : true,
+    upstreamCheckTimeoutSeconds: _intOr(
+      json['upstream_check_timeout_seconds'],
+      15,
+    ),
     updatedAt: _time(json['updated_at']),
   );
 
@@ -2185,6 +2310,8 @@ class AppSettings {
     'stream_idle_timeout_seconds': streamIdleTimeoutSeconds,
     'log_retention_days': logRetentionDays,
     'capture_bodies': captureBodies,
+    'upstream_auto_check': upstreamAutoCheck,
+    'upstream_check_timeout_seconds': upstreamCheckTimeoutSeconds,
     'updated_at': _dateText(updatedAt),
   };
 
@@ -2196,6 +2323,8 @@ class AppSettings {
     'stream_idle_timeout_seconds': streamIdleTimeoutSeconds,
     'log_retention_days': logRetentionDays,
     'capture_bodies': captureBodies,
+    'upstream_auto_check': upstreamAutoCheck,
+    'upstream_check_timeout_seconds': upstreamCheckTimeoutSeconds,
   };
 
   AppSettings copyWith({
@@ -2206,6 +2335,8 @@ class AppSettings {
     int? streamIdleTimeoutSeconds,
     int? logRetentionDays,
     bool? captureBodies,
+    bool? upstreamAutoCheck,
+    int? upstreamCheckTimeoutSeconds,
     DateTime? updatedAt,
   }) => AppSettings(
     gatewayKey: gatewayKey ?? this.gatewayKey,
@@ -2218,6 +2349,9 @@ class AppSettings {
         streamIdleTimeoutSeconds ?? this.streamIdleTimeoutSeconds,
     logRetentionDays: logRetentionDays ?? this.logRetentionDays,
     captureBodies: captureBodies ?? this.captureBodies,
+    upstreamAutoCheck: upstreamAutoCheck ?? this.upstreamAutoCheck,
+    upstreamCheckTimeoutSeconds:
+        upstreamCheckTimeoutSeconds ?? this.upstreamCheckTimeoutSeconds,
     updatedAt: updatedAt ?? this.updatedAt,
   );
 }

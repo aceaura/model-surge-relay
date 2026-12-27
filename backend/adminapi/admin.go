@@ -37,7 +37,10 @@ type Server struct {
 	LogWriter   WriterStatsProvider
 	ServiceLogs *svclog.Ring
 	Chat        *chat.Service
+	ProbeRunner UpstreamProbeRunner
 
+	probeOnce            sync.Once
+	probeFallback        UpstreamProbeRunner
 	AffinityPins         *affinitypin.Store
 	affinityPinsOnce     sync.Once
 	affinityPinsFallback *affinitypin.Store
@@ -57,8 +60,10 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /admin/upstreams", s.listUpstreams)
 	mux.HandleFunc("POST /admin/upstreams", s.createUpstream)
+	mux.HandleFunc("POST /admin/upstreams/compatibility-check", s.probeUpstreamDraft)
 	mux.HandleFunc("GET /admin/upstreams/{id}", s.getUpstream)
 	mux.HandleFunc("PUT /admin/upstreams/{id}", s.updateUpstream)
+	mux.HandleFunc("POST /admin/upstreams/{id}/compatibility-check", s.probeSavedUpstream)
 	mux.HandleFunc("PATCH /admin/upstreams/{id}/enabled", s.setUpstreamEnabled)
 	mux.HandleFunc("DELETE /admin/upstreams/{id}", s.deleteUpstream)
 
@@ -130,6 +135,7 @@ func (s *Server) createUpstream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	s.maybeStartUpstreamAutoCheck(upstream.ID)
 	writeJSON(w, http.StatusCreated, upstream.Read())
 }
 
@@ -167,6 +173,7 @@ func (s *Server) updateUpstream(w http.ResponseWriter, r *http.Request) {
 			s.Runtime.NoteCredentialChanged(upstream.ID, newFP)
 		}
 	}
+	s.maybeStartUpstreamAutoCheck(upstream.ID)
 	writeJSON(w, http.StatusOK, upstream.Read())
 }
 

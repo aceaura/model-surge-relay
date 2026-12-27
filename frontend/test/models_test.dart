@@ -854,7 +854,7 @@ void main() {
       expect(draft.toWriteJson()['max_concurrency'], 8);
     });
 
-    test('AppSettings toWriteJson 恰含 7 键且 SettingsResponse 解析 log_writer', () {
+    test('AppSettings toWriteJson 恰含 9 键且 SettingsResponse 解析 log_writer', () {
       final settings = AppSettings.fromJson(const {
         'gateway_key': 'sk-g',
         'cooldown_threshold': 5,
@@ -863,9 +863,13 @@ void main() {
         'stream_idle_timeout_seconds': 180,
         'log_retention_days': 10,
         'capture_bodies': true,
+        'upstream_auto_check': false,
+        'upstream_check_timeout_seconds': 20,
         'updated_at': '2026-12-24T08:00:00Z',
       });
       expect(settings.streamIdleTimeoutSeconds, 180);
+      expect(settings.upstreamAutoCheck, isFalse);
+      expect(settings.upstreamCheckTimeoutSeconds, 20);
       final write = settings.toWriteJson();
       expect(write.keys.toSet(), {
         'gateway_key',
@@ -875,10 +879,16 @@ void main() {
         'stream_idle_timeout_seconds',
         'log_retention_days',
         'capture_bodies',
+        'upstream_auto_check',
+        'upstream_check_timeout_seconds',
       });
+      expect(write['upstream_auto_check'], isFalse);
+      expect(write['upstream_check_timeout_seconds'], 20);
       expect(write.containsKey('updated_at'), isFalse);
       expect(write.containsKey('log_writer'), isFalse);
       expect(AppSettings.fromJson(const {}).streamIdleTimeoutSeconds, 120);
+      expect(AppSettings.fromJson(const {}).upstreamAutoCheck, isTrue);
+      expect(AppSettings.fromJson(const {}).upstreamCheckTimeoutSeconds, 15);
 
       final response = SettingsResponse.fromJson(const {
         'settings': {'gateway_key': 'sk-g'},
@@ -1093,6 +1103,103 @@ void main() {
       expect(compare.firstCandidateChanged, isTrue);
       expect(compare.addedNames, ['上游B']);
       expect(compare.removedIds, ['u3']);
+    });
+  });
+
+  group('同协议与兼容性检查模型', () {
+    test('Policy 解析 protocol 与 protocol_mixed 并支持缺省与 copyWith', () {
+      final plain = Policy.fromJson(const {'id': 'p1', 'name': 'pool'});
+      expect(plain.protocol, '');
+      expect(plain.protocolMixed, isFalse);
+      final mixed = Policy.fromJson(const {
+        'id': 'p2',
+        'name': 'mixed',
+        'protocol': '',
+        'protocol_mixed': true,
+      });
+      expect(mixed.protocolMixed, isTrue);
+      final copied = mixed.copyWith(
+        protocol: 'openai_chat',
+        protocolMixed: false,
+      );
+      expect(copied.protocol, 'openai_chat');
+      expect(copied.protocolMixed, isFalse);
+    });
+
+    test(
+      'UpstreamCompatibilityReport 往返、itemNamed 与 Upstream compat_report 解析',
+      () {
+        final raw = <String, dynamic>{
+          'overall_status': 'partial',
+          'checked_at': '2026-12-27T08:00:00Z',
+          'duration_ms': 345,
+          'protocol': 'openai_chat',
+          'endpoint': 'https://u.example.com/v1/chat/completions',
+          'http_status': 200,
+          'summary': 'native ok, vision failed',
+          'source': 'manual',
+          'items': [
+            {
+              'name': 'protocol_endpoint',
+              'status': 'pass',
+              'http_status': 200,
+              'latency_ms': 40,
+            },
+            {
+              'name': 'response_schema',
+              'status': 'pass',
+              'http_status': 200,
+              'latency_ms': 50,
+              'detail': 'ok',
+            },
+            {
+              'name': 'vision',
+              'status': 'fail',
+              'http_status': 400,
+              'latency_ms': 12,
+              'detail': 'probe failed',
+            },
+          ],
+        };
+        final report = UpstreamCompatibilityReport.fromJson(raw);
+        expect(report.overallStatus, 'partial');
+        expect(report.checkedAt, isNotNull);
+        expect(report.durationMs, 345);
+        expect(report.source, 'manual');
+        expect(report.items, hasLength(3));
+        expect(report.itemNamed('vision')!.httpStatus, 400);
+        expect(report.itemNamed('missing'), isNull);
+        final round = UpstreamCompatibilityReport.fromJson(report.toJson());
+        expect(round.toJson(), report.toJson());
+        expect(round.checkedAt, report.checkedAt);
+
+        final jsonWithReport = upstreamJson(id: 'u1');
+        jsonWithReport['compat_report'] = report.toJson();
+        final withReport = Upstream.fromJson(jsonWithReport);
+        expect(withReport.compatibilityReport?.overallStatus, 'partial');
+        expect(
+          withReport.copyWith(compatibilityReport: null).compatibilityReport,
+          same(withReport.compatibilityReport),
+        );
+        expect(
+          Upstream.fromJson(upstreamJson(id: 'u2')).compatibilityReport,
+          isNull,
+        );
+      },
+    );
+
+    test('AppSettings 新字段 copyWith 往返与缺省值', () {
+      final base = AppSettings.fromJson(const {});
+      expect(base.upstreamAutoCheck, isTrue);
+      expect(base.upstreamCheckTimeoutSeconds, 15);
+      final updated = base.copyWith(
+        upstreamAutoCheck: false,
+        upstreamCheckTimeoutSeconds: 45,
+      );
+      expect(updated.upstreamAutoCheck, isFalse);
+      expect(updated.upstreamCheckTimeoutSeconds, 45);
+      expect(updated.toWriteJson()['upstream_auto_check'], isFalse);
+      expect(updated.toWriteJson()['upstream_check_timeout_seconds'], 45);
     });
   });
 }

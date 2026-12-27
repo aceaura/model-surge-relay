@@ -107,3 +107,25 @@ func containsAll(value string, parts ...string) bool {
 	}
 	return true
 }
+
+func TestUpstreamCheckTimeoutValidationAndDefaults(t *testing.T) {
+	for _, okVal := range []int{0, 1, 15, 60} {
+		in := validInput()
+		in.UpstreamCheckTimeoutSeconds = okVal
+		if err := Validate(in, "management-secret"); err != nil {
+			t.Fatalf("valid timeout %d rejected: %v", okVal, err)
+		}
+	}
+	for _, bad := range []int{-1, 61, 600} {
+		in := validInput()
+		in.UpstreamCheckTimeoutSeconds = bad
+		requireField(t, Validate(in, "management-secret"), "upstream_check_timeout_seconds")
+	}
+	s := settingsFromInput(validInput(), time.Now())
+	if s.UpstreamCheckTimeout != DefaultUpstreamCheckTimeout {
+		t.Fatalf("0 input timeout must normalize to default 15s, got %v", s.UpstreamCheckTimeout)
+	}
+	if s.Input().UpstreamCheckTimeoutSeconds != 15 {
+		t.Fatalf("Input() timeout seconds = %d, want 15", s.Input().UpstreamCheckTimeoutSeconds)
+	}
+}

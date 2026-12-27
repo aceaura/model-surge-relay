@@ -58,6 +58,8 @@ void main() {
       'stream_idle_timeout_seconds': 120,
       'log_retention_days': 7,
       'capture_bodies': false,
+      'upstream_auto_check': true,
+      'upstream_check_timeout_seconds': 15,
     });
   });
 

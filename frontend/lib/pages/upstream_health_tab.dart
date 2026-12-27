@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../api_client.dart';
 import '../models.dart';
 import '../theme.dart';
+import '../ui/compat_status.dart';
 import '../ui/feedback.dart';
 import '../ui/styled_dropdown.dart';
 import '../ui/summary_band.dart';
@@ -42,9 +43,11 @@ class UpstreamHealthTab extends StatefulWidget {
 class _UpstreamHealthTabState extends State<UpstreamHealthTab> {
   List<RuntimeState>? _states;
   AppSettings? _settings;
+  Map<String, Upstream> _upstreamsById = const {};
   Object? _error;
   bool _refreshing = false;
   final _resetting = <String>{};
+  final _rechecking = <String>{};
   String _policyFilter = 'all';
   String _upstreamFilter = 'all';
   String _statusFilter = 'all';
@@ -99,14 +102,17 @@ class _UpstreamHealthTabState extends State<UpstreamHealthTab> {
       final results = await Future.wait([
         widget.client.listRuntime(),
         widget.client.getSettings(),
+        widget.client.listUpstreams().catchError((Object _) => <Upstream>[]),
       ]);
       if (!mounted) return;
       final states = results[0] as List<RuntimeState>;
       final settings = (results[1] as SettingsResponse).settings;
+      final upstreams = results[2] as List<Upstream>;
       // 只替换数据，三个本地过滤器和滚动位置均不动。
       setState(() {
         _states = states;
         _settings = settings;
+        _upstreamsById = {for (final u in upstreams) u.id: u};
       });
     } catch (error) {
       if (mounted) setState(() => _error = error);
@@ -415,6 +421,7 @@ class _UpstreamHealthTabState extends State<UpstreamHealthTab> {
       columns: const [
         DataColumn(label: Text('分组 / Upstream')),
         DataColumn(label: Text('状态')),
+        DataColumn(label: Text('协议兼容性')),
         DataColumn(label: Text('冷却截止')),
         DataColumn(label: Text('连续失败'), numeric: true),
         DataColumn(label: Text('档位 / 原因')),
@@ -461,6 +468,7 @@ class _UpstreamHealthTabState extends State<UpstreamHealthTab> {
                 ),
               ),
               DataCell(_status(state)),
+              DataCell(_compatCell(state)),
               DataCell(
                 Text(
                   state.coolingUntil == null
@@ -528,21 +536,75 @@ class _UpstreamHealthTabState extends State<UpstreamHealthTab> {
                 Text(state.updatedAt == null ? '—' : _stamp(state.updatedAt!)),
               ),
               DataCell(
-                _resetting.contains(state.upstreamId)
-                    ? const SizedBox(
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_resetting.contains(state.upstreamId))
+                      const SizedBox(
                         width: 18,
                         height: 18,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : TextButton(
+                    else
+                      TextButton(
                         onPressed: () => _reset(state),
                         child: const Text('重置'),
                       ),
+                    TextButton(
+                      key: Key('health-recheck-${state.upstreamId}'),
+                      onPressed: _rechecking.contains(state.upstreamId)
+                          ? null
+                          : () => _recheck(state.upstreamId),
+                      child: Text(
+                        _rechecking.contains(state.upstreamId)
+                            ? '检查中…'
+                            : '重新检查',
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
       ],
     );
+  }
+
+  Widget _compatCell(RuntimeState state) {
+    final report = _upstreamsById[state.upstreamId]?.compatibilityReport;
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        compatStatusPill(
+          context,
+          report?.overallStatus,
+          key: Key('health-compat-badge-${state.upstreamId}'),
+        ),
+        Text(
+          report == null ? '—' : formatCompatTime(report.checkedAt),
+          key: Key('health-compat-time-${state.upstreamId}'),
+          style: TextStyle(fontSize: 10.5, color: context.tokens.faint),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _recheck(String upstreamId) async {
+    if (_rechecking.contains(upstreamId)) return;
+    setState(() => _rechecking.add(upstreamId));
+    try {
+      await widget.client.checkUpstreamCompatibility(upstreamId);
+      final upstreams = await widget.client.listUpstreams();
+      if (!mounted) return;
+      setState(() {
+        _upstreamsById = {for (final u in upstreams) u.id: u};
+      });
+    } catch (error) {
+      if (mounted) showError(context, error);
+    } finally {
+      if (mounted) setState(() => _rechecking.remove(upstreamId));
+    }
   }
 
   Widget _status(RuntimeState state) {

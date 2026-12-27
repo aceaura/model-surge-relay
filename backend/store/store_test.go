@@ -396,8 +396,8 @@ func TestPolicyAggregateCRUDOrderingCustomAndRollback(t *testing.T) {
 	firstInput := testUpstreamInput("first", domain.OpenAIChat)
 	firstInput.APIKey = stringPointer("policy-member-secret")
 	first := createTestUpstream(t, st, firstInput)
-	second := createTestUpstream(t, st, testUpstreamInput("second", domain.Anthropic))
-	third := createTestUpstream(t, st, testUpstreamInput("third", domain.OpenAIResponses))
+	second := createTestUpstream(t, st, testUpstreamInput("second", domain.OpenAIChat))
+	third := createTestUpstream(t, st, testUpstreamInput("third", domain.OpenAIChat))
 	initialMembers := []domain.PolicyUpstreamBindingInput{{UpstreamID: second.ID, Enabled: false, Weight: 7}, {UpstreamID: first.ID, Enabled: true}}
 
 	created, err := st.CreatePolicy(ctx, domain.PolicyInput{Name: "  primary / 华北  ", Note: "note", Enabled: true,
@@ -750,8 +750,8 @@ func TestRouteUsesOnlyUniquePolicyAndMemberPositions(t *testing.T) {
 	ctx := context.Background()
 	st := testStore(t)
 	chat := createTestUpstream(t, st, testUpstreamInput("chat", domain.OpenAIChat))
-	responses := createTestUpstream(t, st, testUpstreamInput("responses", domain.OpenAIResponses))
-	anthropic := createTestUpstream(t, st, testUpstreamInput("anthropic", domain.Anthropic))
+	responses := createTestUpstream(t, st, testUpstreamInput("responses", domain.OpenAIChat))
+	anthropic := createTestUpstream(t, st, testUpstreamInput("anthropic", domain.OpenAIChat))
 	config := &domain.StrategyConfig{MaxAttempts: 4,
 		RetryOn: []domain.RetryCondition{domain.RetryTransport, domain.RetryStatus5xx},
 		Cost:    &selection.CostConfig{Currency: "USD", DefaultOutputTokens: 256}}

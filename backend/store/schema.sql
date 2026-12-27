@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS upstreams (
     effort_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     capabilities   JSONB NOT NULL DEFAULT '{}'::jsonb,
     strip          JSONB NOT NULL DEFAULT '[]'::jsonb,
+    compat_report  JSONB NOT NULL DEFAULT '{}'::jsonb,
     enabled      BOOLEAN NOT NULL,
     created_at   TIMESTAMPTZ NOT NULL,
     updated_at   TIMESTAMPTZ NOT NULL,
@@ -57,6 +58,7 @@ ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS effort_off TEXT NOT NULL DEFAULT 
 ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS effort_budgets JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS effort_enabled BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS capabilities JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE upstreams ADD COLUMN IF NOT EXISTS compat_report JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 CREATE TABLE IF NOT EXISTS upstream_runtime (
     upstream_id          TEXT PRIMARY KEY REFERENCES upstreams(id) ON DELETE CASCADE,
@@ -437,6 +439,8 @@ CREATE TABLE IF NOT EXISTS system_settings (
     response_header_timeout_seconds INT NOT NULL CHECK (response_header_timeout_seconds BETWEEN 1 AND 600),
     log_retention_days            INT NOT NULL DEFAULT 7 CHECK (log_retention_days BETWEEN 1 AND 90),
     capture_bodies                BOOLEAN NOT NULL DEFAULT false,
+    upstream_auto_check           BOOLEAN NOT NULL DEFAULT TRUE,
+    upstream_check_timeout_seconds INT NOT NULL DEFAULT 15 CHECK (upstream_check_timeout_seconds BETWEEN 1 AND 60),
     updated_at                    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -539,6 +543,8 @@ ALTER TABLE upstream_runtime ADD COLUMN IF NOT EXISTS probe_until TIMESTAMPTZ;
 ALTER TABLE downstreams ADD COLUMN IF NOT EXISTS rpm INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE downstreams ADD COLUMN IF NOT EXISTS max_concurrency INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS stream_idle_timeout_seconds INT NOT NULL DEFAULT 120;
+ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS upstream_auto_check BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS upstream_check_timeout_seconds INT NOT NULL DEFAULT 15 CHECK (upstream_check_timeout_seconds BETWEEN 1 AND 60);
 
 CREATE TABLE IF NOT EXISTS policy_revisions (
     id         TEXT PRIMARY KEY,

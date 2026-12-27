@@ -494,7 +494,12 @@ void main() {
   });
 
   testWidgets('复选目录去重，按钮排序和成员启停随分组本体一次 POST 聚合保存', (tester) async {
-    final server = _Server();
+    final server = _Server(
+      upstreams: [
+        upstreamJson(id: 'u1', name: 'Alpha', nativeModel: 'gpt-alpha'),
+        upstreamJson(id: 'u2', name: 'Beta', nativeModel: 'gpt-beta'),
+      ],
+    );
     await _pump(tester, server);
     await _openCreate(tester);
 
@@ -645,7 +650,13 @@ void main() {
   });
 
   testWidgets('故障转移、轮询和粘性故障转移可拖动成员并按新顺序保存', (tester) async {
-    final server = _Server(policies: const []);
+    final server = _Server(
+      policies: const [],
+      upstreams: [
+        upstreamJson(id: 'u1', name: 'Alpha', nativeModel: 'gpt-alpha'),
+        upstreamJson(id: 'u2', name: 'Beta', nativeModel: 'gpt-beta'),
+      ],
+    );
     await _pump(tester, server);
     for (final entry in const {
       'failover': '故障转移',
@@ -1766,7 +1777,13 @@ void main() {
     tester.view.physicalSize = const Size(900, 600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final server = _Server(policies: const []);
+    final server = _Server(
+      policies: const [],
+      upstreams: [
+        upstreamJson(id: 'u1', name: 'Alpha', nativeModel: 'gpt-alpha'),
+        upstreamJson(id: 'u2', name: 'Beta', nativeModel: 'gpt-beta'),
+      ],
+    );
     await tester.pumpWidget(
       MaterialApp(
         theme: buildAppTheme(),
@@ -1840,9 +1857,16 @@ void main() {
         levels: const ['low'],
       ),
     ];
-    final server = _Server(policies: const [], upstreams: upstreams);
+    final legacyPolicy = _policyJson(
+      id: 'p-mixed',
+      name: 'Legacy mixed',
+      upstreams: upstreams,
+      upstreamIds: const ['u1', 'u2', 'u3', 'u4'],
+    );
+    final server = _Server(policies: [legacyPolicy], upstreams: upstreams);
     await _pump(tester, server);
-    await _openCreate(tester);
+    await tester.tap(find.byTooltip('编辑分组').first);
+    await tester.pumpAndSettle();
 
     const note = '混合组可保存；带显式图片或档位的请求只调度到满足条件的成员，未指定需求仍按分组策略选择。';
     final section = find.byKey(const Key('policy-capabilities-section'));
@@ -1852,6 +1876,10 @@ void main() {
     );
     expect(find.byType(FormPage), findsOneWidget);
     expect(find.byType(CollapsibleSection), findsNWidgets(6));
+    expect(
+      find.byKey(const Key('policy-protocol-mixed-banner')),
+      findsOneWidget,
+    );
     expect(find.text('成员原生能力概览'), findsOneWidget);
     expect(section, findsOneWidget);
 
@@ -1881,34 +1909,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getSize(sectionBody).height, greaterThan(0));
     expect(find.text(note), findsOneWidget);
-    expect(find.text('0 个已选成员 · 按协议汇总识图与推理档'), findsOneWidget);
-
-    await _selectOption(tester, 'u1');
-    await tester.pumpAndSettle();
-    expect(find.text('1 个已选成员 · 按协议汇总识图与推理档'), findsOneWidget);
-    expect(find.text('mixed'), findsNothing);
-    expect(find.text('unknown'), findsNothing);
-    expect(find.textContaining('全支持（supported）'), findsOneWidget);
-
-    await _selectOption(tester, 'u2');
-    await tester.pumpAndSettle();
+    expect(find.text('4 个已选成员 · 按协议汇总识图与推理档'), findsOneWidget);
     expect(find.text('mixed'), findsOneWidget);
-    expect(find.text('unknown'), findsNothing);
-    expect(find.textContaining('部分支持（mixed）'), findsOneWidget);
-    expect(find.textContaining('支持 1/2'), findsOneWidget);
-    expect(find.textContaining('[low]'), findsWidgets);
-    expect(find.text('profiles：2 种成员能力组合（去重，不取并集）'), findsOneWidget);
-
-    await _selectOption(tester, 'u3');
-    await tester.pumpAndSettle();
-    expect(find.text('mixed'), findsOneWidget);
-    expect(find.text('unknown'), findsOneWidget);
+    expect(find.text('unknown'), findsWidgets);
     expect(find.textContaining('未知（unknown）'), findsOneWidget);
     expect(find.textContaining('levels_known=false'), findsWidgets);
-
-    await _selectOption(tester, 'u4');
-    await tester.pumpAndSettle();
-    expect(find.text('4 个已选成员 · 按协议汇总识图与推理档'), findsOneWidget);
     expect(
       find.byKey(const Key('policy-cap-protocol-anthropic')),
       findsOneWidget,
@@ -2027,6 +2032,157 @@ void main() {
       {'upstream_id': 'u1', 'enabled': true, 'weight': 1},
       {'upstream_id': 'u2', 'enabled': true, 'weight': 1},
     ]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('已选成员锁定协议：异协议目录行禁用勾选与点击并显示锁定提示', (tester) async {
+    final upstreams = [
+      upstreamJson(id: 'u1', name: 'Alpha', nativeModel: 'gpt-alpha'),
+      upstreamJson(
+        id: 'u2',
+        name: 'Beta',
+        protocol: 'anthropic',
+        nativeModel: 'claude-beta',
+      ),
+      upstreamJson(
+        id: 'u3',
+        name: 'Gamma',
+        protocol: 'openai_responses',
+        nativeModel: 'gpt-resp',
+      ),
+    ];
+    final server = _Server(policies: const [], upstreams: upstreams);
+    await _pump(tester, server);
+    await _openCreate(tester);
+
+    expect(find.byKey(const Key('policy-protocol-lock-hint')), findsNothing);
+    await _selectOption(tester, 'u1');
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('policy-protocol-lock-hint')), findsOneWidget);
+    expect(find.textContaining('openai_chat'), findsWidgets);
+    expect(find.byKey(const Key('policy-upstream-locked-u2')), findsOneWidget);
+    expect(find.byKey(const Key('policy-upstream-locked-u3')), findsOneWidget);
+    expect(find.byKey(const Key('policy-upstream-locked-u1')), findsNothing);
+
+    final u2Checkbox = tester.widget<Checkbox>(
+      find.byKey(const Key('policy-upstream-option-u2')),
+    );
+    expect(u2Checkbox.value, isFalse);
+    expect(u2Checkbox.onChanged, isNull);
+
+    await _selectOption(tester, 'u2');
+    await _selectOption(tester, 'u3');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('policy-member-u2')), findsNothing);
+    expect(find.byKey(const Key('policy-member-u3')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('历史混用分组显示警告横幅并拦截保存，移除异协议成员收敛后可保存', (tester) async {
+    final upstreams = [
+      upstreamJson(id: 'u1', name: 'Alpha', nativeModel: 'gpt-alpha'),
+      upstreamJson(
+        id: 'u2',
+        name: 'Beta',
+        protocol: 'anthropic',
+        nativeModel: 'claude-beta',
+      ),
+    ];
+    final mixed = {
+      ..._policyJson(
+        id: 'p-mixed',
+        name: 'Legacy mixed',
+        upstreams: upstreams,
+        upstreamIds: const ['u1', 'u2'],
+      ),
+      'protocol': '',
+      'protocol_mixed': true,
+    };
+    final server = _Server(policies: [mixed], upstreams: upstreams);
+    await _pump(tester, server);
+    await tester.tap(find.byTooltip('编辑分组').first);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('policy-protocol-mixed-banner')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('openai_chat（'), findsOneWidget);
+    expect(find.textContaining('anthropic（'), findsOneWidget);
+
+    await _save(tester, '保存');
+    expect(server.writes, isEmpty);
+    expect(find.textContaining('仅支持同协议上游转发'), findsWidgets);
+    expect(find.byType(FormPage), findsOneWidget);
+
+    await _tap(tester, find.byKey(const Key('policy-member-remove-u2')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('policy-protocol-mixed-banner')), findsNothing);
+
+    await _save(tester, '保存');
+    expect(server.writes, hasLength(1));
+    expect(server.writes.single.method, 'PUT');
+    expect(server.writes.single.url.path, '/admin/policies/p-mixed');
+    final body = server.writeBody();
+    expect(body['upstreams'], [
+      {'upstream_id': 'u1', 'enabled': true, 'weight': 1},
+    ]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('分组列表卡片展示统一协议标签与协议混用警告徽标', (tester) async {
+    final upstreams = [
+      upstreamJson(id: 'u1', name: 'Alpha', nativeModel: 'gpt-alpha'),
+      upstreamJson(
+        id: 'u2',
+        name: 'Beta',
+        protocol: 'anthropic',
+        nativeModel: 'claude-beta',
+      ),
+    ];
+    final server = _Server(
+      upstreams: upstreams,
+      policies: [
+        {
+          ..._policyJson(
+            id: 'p-chat',
+            name: 'Chat pool',
+            upstreams: upstreams,
+            upstreamIds: const ['u1'],
+          ),
+          'protocol': 'openai_chat',
+          'protocol_mixed': false,
+        },
+        {
+          ..._policyJson(
+            id: 'p-mixed',
+            name: 'Mixed pool',
+            upstreams: upstreams,
+            upstreamIds: const ['u1', 'u2'],
+          ),
+          'protocol': '',
+          'protocol_mixed': true,
+        },
+      ],
+    );
+    await _pump(tester, server);
+
+    final chatBadge = find.byKey(const Key('policy-protocol-badge-p-chat'));
+    final mixedBadge = find.byKey(const Key('policy-protocol-badge-p-mixed'));
+    expect(chatBadge, findsOneWidget);
+    expect(mixedBadge, findsOneWidget);
+    expect(
+      find.descendant(
+        of: chatBadge,
+        matching: find.text(protocolLabel('openai_chat')),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: mixedBadge, matching: find.text('协议混用')),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 }

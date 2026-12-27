@@ -13,6 +13,7 @@ import (
 // Settings is an immutable service snapshot. Durations are represented as
 // seconds in PostgreSQL and JSON, and as time.Duration inside the backend.
 const DefaultStreamIdleTimeout = 120 * time.Second
+const DefaultUpstreamCheckTimeout = 15 * time.Second
 
 type Settings struct {
 	GatewayKey            string        `json:"gateway_key"`
@@ -22,6 +23,8 @@ type Settings struct {
 	StreamIdleTimeout     time.Duration `json:"-"`
 	LogRetentionDays      int           `json:"log_retention_days"`
 	CaptureBodies         bool          `json:"capture_bodies"`
+	UpstreamAutoCheck     bool          `json:"upstream_auto_check"`
+	UpstreamCheckTimeout  time.Duration `json:"-"`
 	UpdatedAt             time.Time     `json:"updated_at"`
 }
 
@@ -34,6 +37,8 @@ type Input struct {
 	StreamIdleTimeoutSeconds     int    `json:"stream_idle_timeout_seconds"`
 	LogRetentionDays             int    `json:"log_retention_days"`
 	CaptureBodies                bool   `json:"capture_bodies"`
+	UpstreamAutoCheck            bool   `json:"upstream_auto_check"`
+	UpstreamCheckTimeoutSeconds  int    `json:"upstream_check_timeout_seconds"`
 }
 
 // Input converts a snapshot to its administrative representation.
@@ -46,6 +51,8 @@ func (s Settings) Input() Input {
 		StreamIdleTimeoutSeconds:     streamIdleSeconds(s.StreamIdleTimeout),
 		LogRetentionDays:             s.LogRetentionDays,
 		CaptureBodies:                s.CaptureBodies,
+		UpstreamAutoCheck:            s.UpstreamAutoCheck,
+		UpstreamCheckTimeoutSeconds:  upstreamCheckSeconds(s.UpstreamCheckTimeout),
 	}
 }
 
@@ -64,6 +71,14 @@ func (s Settings) MarshalJSON() ([]byte, error) {
 		Input
 		UpdatedAt time.Time `json:"updated_at"`
 	}{Input: in, UpdatedAt: s.UpdatedAt})
+}
+
+func upstreamCheckSeconds(value time.Duration) int {
+	seconds := int(value / time.Second)
+	if seconds == 0 {
+		return int(DefaultUpstreamCheckTimeout / time.Second)
+	}
+	return seconds
 }
 
 // Validate rejects invalid fields without changing any runtime or stored state.
@@ -92,6 +107,9 @@ func Validate(in Input, managementKey string) error {
 	if in.LogRetentionDays < 1 || in.LogRetentionDays > 90 {
 		return apperr.Field(apperr.InvalidRequest, "log_retention_days", "log_retention_days must be between 1 and 90")
 	}
+	if in.UpstreamCheckTimeoutSeconds != 0 && (in.UpstreamCheckTimeoutSeconds < 1 || in.UpstreamCheckTimeoutSeconds > 60) {
+		return apperr.Field(apperr.InvalidRequest, "upstream_check_timeout_seconds", "upstream_check_timeout_seconds must be between 1 and 60")
+	}
 	return nil
 }
 
@@ -99,6 +117,10 @@ func settingsFromInput(in Input, updatedAt time.Time) Settings {
 	idleSeconds := in.StreamIdleTimeoutSeconds
 	if idleSeconds == 0 {
 		idleSeconds = int(DefaultStreamIdleTimeout / time.Second)
+	}
+	probeSeconds := in.UpstreamCheckTimeoutSeconds
+	if probeSeconds == 0 {
+		probeSeconds = int(DefaultUpstreamCheckTimeout / time.Second)
 	}
 	return Settings{
 		GatewayKey:            in.GatewayKey,
@@ -108,6 +130,8 @@ func settingsFromInput(in Input, updatedAt time.Time) Settings {
 		StreamIdleTimeout:     time.Duration(idleSeconds) * time.Second,
 		LogRetentionDays:      in.LogRetentionDays,
 		CaptureBodies:         in.CaptureBodies,
+		UpstreamAutoCheck:     in.UpstreamAutoCheck,
+		UpstreamCheckTimeout:  time.Duration(probeSeconds) * time.Second,
 		UpdatedAt:             updatedAt,
 	}
 }

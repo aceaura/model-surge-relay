@@ -12,6 +12,8 @@ void main() {
         'stream_idle_timeout_seconds': 120,
         'log_retention_days': 14,
         'capture_bodies': true,
+        'upstream_auto_check': false,
+        'upstream_check_timeout_seconds': 25,
         'updated_at': '2026-12-19T10:00:00.000Z',
         'future_field': 'ignored',
       },

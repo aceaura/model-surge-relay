@@ -180,6 +180,9 @@ func (e *LocalParameterError) Error() string { return e.message }
 
 func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *http.Request, upstream domain.Upstream, raw []byte, stream bool) (result Result) {
 	startedAt := a.currentTime()
+	if a.Adapter == nil || a.Adapter.Protocol() != upstream.Protocol {
+		return Result{Err: errors.New("inbound and upstream protocols do not match")}
+	}
 	var debugCap debugCappedBuffer
 	var (
 		sentToUpstream      bool
@@ -215,10 +218,8 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 	if err != nil {
 		return Result{Err: errors.New("build upstream request")}
 	}
-	copyRequestHeaders(request.Header, inbound.Header)
-	applyUpstreamHeaders(request.Header, upstream.Headers)
 	stage = "apply_auth"
-	if err := a.Adapter.ApplyAuth(request.Header, upstream); err != nil {
+	if err := ApplyUpstreamRequestHeaders(request.Header, inbound.Header, upstream, a.Adapter); err != nil {
 		return Result{Err: errors.New("apply upstream authentication")}
 	}
 	request.Host = ""
@@ -478,6 +479,17 @@ func connectionTokens(header http.Header) map[string]bool {
 		}
 	}
 	return tokens
+}
+
+// ApplyUpstreamRequestHeaders applies filtered inbound headers, custom upstream
+// headers and native auth in the exact order used by relay attempts. A nil
+// inboundHeaders is treated as empty for synthetic compatibility probes.
+func ApplyUpstreamRequestHeaders(destination http.Header, inboundHeaders http.Header, upstream domain.Upstream, adapter protocol.Adapter) error {
+	if inboundHeaders != nil {
+		copyRequestHeaders(destination, inboundHeaders)
+	}
+	applyUpstreamHeaders(destination, upstream.Headers)
+	return adapter.ApplyAuth(destination, upstream)
 }
 
 func copyRequestHeaders(destination, source http.Header) {

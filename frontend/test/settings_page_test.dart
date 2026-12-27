@@ -316,6 +316,66 @@ void main() {
     expect(await leave, isTrue);
     expect(gatewayKeyText(tester), 'sk-original');
   });
+
+  testWidgets('自动协议兼容性检查开关与 1–60 秒超时校验并随配置保存', (tester) async {
+    Map<String, dynamic>? submitted;
+    await pumpConnectedSettings(tester, onUpdate: (body) => submitted = body);
+    await tester.tap(find.text('健康与超时'));
+    await tester.pumpAndSettle();
+
+    SwitchListTile switchTile() => tester.widget<SwitchListTile>(
+      find.byKey(const Key('settings-upstream-auto-check-switch')),
+    );
+    expect(switchTile().value, isTrue);
+    expect(
+      tester
+          .widget<TextField>(
+            find.byKey(const Key('settings-upstream-check-timeout-field')),
+          )
+          .controller!
+          .text,
+      '15',
+    );
+
+    await tester.tap(
+      find.byKey(const Key('settings-upstream-auto-check-switch')),
+    );
+    await tester.pump();
+    expect(switchTile().value, isFalse);
+
+    final timeoutField = find.byKey(
+      const Key('settings-upstream-check-timeout-field'),
+    );
+    for (final invalid in ['0', '61']) {
+      await tester.enterText(timeoutField, invalid);
+      await tester.pump();
+      expect(
+        tester.widget<TextField>(timeoutField).decoration!.errorText,
+        '请输入 1–60 的整数',
+      );
+      expect(applyButton(tester).onPressed, isNull);
+    }
+
+    await tester.enterText(timeoutField, '30');
+    await tester.pump();
+    expect(
+      tester.widget<TextField>(timeoutField).decoration!.errorText,
+      isNull,
+    );
+    expect(applyButton(tester).onPressed, isNotNull);
+
+    await tester.ensureVisible(find.byKey(const Key('settings-apply-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('settings-apply-button')));
+    await tester.pumpAndSettle();
+
+    expect(submitted, isNotNull);
+    expect(submitted!['upstream_auto_check'], isFalse);
+    expect(submitted!['upstream_check_timeout_seconds'], 30);
+    expect(applyButton(tester).onPressed, isNull);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+  });
 }
 
 FilledButton applyButton(WidgetTester tester) =>

@@ -518,7 +518,13 @@ func TestDryRunUsesCurrentOffsetWithoutSideEffects(t *testing.T) {
 	two := makeUpstream("two", domain.OpenAIChat)
 	three := makeUpstream("three", domain.OpenAIChat)
 	other := makeUpstream("other", domain.Anthropic)
-	policy := createPolicy(t, f, policyInput("round-robin", domain.OrderRoundRobin, one, two, three, other))
+	policy := createPolicy(t, f, policyInput("round-robin", domain.OrderRoundRobin, one, two, three))
+	// Seed a legacy mixed-protocol membership directly in SQL (store guard now
+	// forbids new mixed writes) so dry-run still exercises protocol_mismatch.
+	if _, err := f.store.Pool().Exec(ctx, `INSERT INTO policy_upstreams (policy_id, upstream_id, enabled, weight, position)
+		VALUES ($1, $2, TRUE, 1, 3)`, policy.ID, other.ID); err != nil {
+		t.Fatal(err)
+	}
 	downstream := createDownstream(t, f, "public", policy.ID)
 	if _, err := f.store.ReserveOffset(ctx, policy.ID, domain.OpenAIChat); err != nil {
 		t.Fatal(err)
@@ -571,7 +577,7 @@ func TestDryRunUsesCurrentOffsetWithoutSideEffects(t *testing.T) {
 		t.Fatalf("tried dry-run = %s", tried.Body.String())
 	}
 
-	configuredInput := policyInput("round-robin", domain.OrderRoundRobin, one, two, three, other)
+	configuredInput := policyInput("round-robin", domain.OrderRoundRobin, one, two, three)
 	configuredInput.Config = &domain.StrategyConfig{MaxAttempts: 2,
 		RetryOn: []domain.RetryCondition{domain.RetryStatus429}}
 	if got := f.request(t, http.MethodPut, "/admin/policies/"+policy.ID, configuredInput); got.Code != 200 {

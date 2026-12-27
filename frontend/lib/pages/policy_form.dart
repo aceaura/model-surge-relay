@@ -715,6 +715,14 @@ class _PolicyFormState extends State<PolicyForm> {
 
   Future<void> _submit() async {
     if (_busy) return;
+    if (_hasMixedProtocols) {
+      final protocols = _sortedMemberProtocols.map(protocolLabel).join('、');
+      setState(() {
+        _upstreamsError =
+            '协议混用：当前成员涉及 $protocols，仅支持同协议上游转发，请移除异协议成员收敛为单一协议后再保存';
+      });
+      return;
+    }
     final retryPolicyError = _retryPolicyEnabled
         ? _validateRetryPolicyDraft()
         : null;
@@ -853,11 +861,30 @@ class _PolicyFormState extends State<PolicyForm> {
     );
   }
 
+  Set<String> get _memberProtocols {
+    final protocols = <String>{};
+    for (final binding in _bindings) {
+      if (binding.upstream.protocol.isNotEmpty) {
+        protocols.add(binding.upstream.protocol);
+      }
+    }
+    return protocols;
+  }
+
+  bool get _hasMixedProtocols => _memberProtocols.length > 1;
+
+  String? get _lockedMemberProtocol =>
+      _memberProtocols.length == 1 ? _memberProtocols.first : null;
+
+  List<String> get _sortedMemberProtocols => _memberProtocols.toList()..sort();
+
   void _setSelected(Upstream upstream, bool selected) {
     final index = _bindings.indexWhere(
       (binding) => binding.upstreamId == upstream.id,
     );
     if (selected) {
+      final locked = _lockedMemberProtocol;
+      if (locked != null && upstream.protocol != locked) return;
       if (index >= 0) return; // 复选目录与初始化都保证同一分组内不重复。
       _weightControllers.putIfAbsent(
         upstream.id,
@@ -944,6 +971,10 @@ class _PolicyFormState extends State<PolicyForm> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (_hasMixedProtocols) ...[
+                  _protocolMixedBanner(),
+                  const SizedBox(height: 14),
+                ],
                 if (widget.initialUpstreams != null) ...[
                   _prefillAdviceBanner(),
                   const SizedBox(height: 14),
@@ -2491,6 +2522,46 @@ class _PolicyFormState extends State<PolicyForm> {
     return result;
   }
 
+  Widget _protocolMixedBanner() {
+    final t = context.tokens;
+    final protocols = _sortedMemberProtocols
+        .map((p) => '$p（${protocolLabel(p)}）')
+        .join('、');
+    return Container(
+      key: const Key('policy-protocol-mixed-banner'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: t.dangerSoft,
+        border: Border.all(color: t.danger),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.warning_amber_rounded, size: 18, color: t.dangerInk),
+              const SizedBox(width: 8),
+              Text(
+                '协议混用警告',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: t.dangerInk,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '当前分组包含不同协议的上游：$protocols。Relay 仅支持同类型协议转发，请移除异协议成员（或调整成员上游协议）收敛为单一协议后再保存。',
+            style: TextStyle(fontSize: 12.5, color: t.dangerInk, height: 1.45),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _upstreamsSection() => CollapsibleSection(
     key: const Key('policy-upstreams-section'),
     icon: Icons.arrow_circle_up_outlined,
@@ -2500,6 +2571,30 @@ class _PolicyFormState extends State<PolicyForm> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (_lockedMemberProtocol != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
+              key: const Key('policy-protocol-lock-hint'),
+              children: [
+                Icon(
+                  Icons.lock_outline,
+                  size: 15,
+                  color: context.tokens.primaryInk,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '当前分组已锁定协议：${protocolLabel(_lockedMemberProtocol!)}（${_lockedMemberProtocol!}），异协议上游不可勾选',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: context.tokens.primaryInk,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         LabeledField(
           label: '上游目录',
           hint: '勾选零个或多个上游；同一上游在同一分组中只会出现一次',
@@ -2608,8 +2703,15 @@ class _PolicyFormState extends State<PolicyForm> {
 
   Widget _upstreamCatalogTile(Upstream upstream, bool selected) {
     final t = context.tokens;
+    final lockedProtocol = _lockedMemberProtocol;
+    final lockedOut =
+        lockedProtocol != null && upstream.protocol != lockedProtocol;
     return Material(
-      color: selected ? t.primarySoft : t.surface,
+      color: selected
+          ? t.primarySoft
+          : lockedOut
+          ? t.bg
+          : t.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(9),
         side: BorderSide(color: selected ? t.primary : t.border),
@@ -2617,7 +2719,9 @@ class _PolicyFormState extends State<PolicyForm> {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         key: Key('policy-upstream-card-${upstream.id}'),
-        onTap: _busy ? null : () => _setSelected(upstream, !selected),
+        onTap: (_busy || lockedOut)
+            ? null
+            : () => _setSelected(upstream, !selected),
         child: Padding(
           padding: const EdgeInsets.all(10),
           child: Column(
@@ -2633,7 +2737,7 @@ class _PolicyFormState extends State<PolicyForm> {
                       child: Checkbox(
                         key: Key('policy-upstream-option-${upstream.id}'),
                         value: selected,
-                        onChanged: _busy
+                        onChanged: (_busy || lockedOut)
                             ? null
                             : (value) => _setSelected(upstream, value ?? false),
                         activeColor: t.primary,
@@ -2659,10 +2763,21 @@ class _PolicyFormState extends State<PolicyForm> {
                       style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
-                        color: t.ink,
+                        color: lockedOut ? t.faint : t.ink,
                       ),
                     ),
                   ),
+                  if (lockedOut)
+                    Tooltip(
+                      message:
+                          '当前分组已锁定为 ${protocolLabel(lockedProtocol)}，不能混入 ${protocolLabel(upstream.protocol)}',
+                      child: Icon(
+                        Icons.lock_outline,
+                        key: Key('policy-upstream-locked-${upstream.id}'),
+                        size: 14,
+                        color: t.faint,
+                      ),
+                    ),
                   if (!upstream.enabled)
                     Tooltip(
                       message: '上游全局已禁用',

@@ -96,14 +96,31 @@ type StrategyConfig struct {
 
 // Policy is both a reusable ordered upstream group and its relay strategy.
 type Policy struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Note      string          `json:"note"`
-	Enabled   bool            `json:"enabled"`
-	Mode      SelectionOrder  `json:"mode"`
-	Config    *StrategyConfig `json:"config,omitempty"`
-	CreatedAt time.Time       `json:"created_at"`
-	UpdatedAt time.Time       `json:"updated_at"`
+	ID            string          `json:"id"`
+	Name          string          `json:"name"`
+	Note          string          `json:"note"`
+	Enabled       bool            `json:"enabled"`
+	Mode          SelectionOrder  `json:"mode"`
+	Config        *StrategyConfig `json:"config,omitempty"`
+	Protocol      Protocol        `json:"protocol"`
+	ProtocolMixed bool            `json:"protocol_mixed"`
+	CreatedAt     time.Time       `json:"created_at"`
+	UpdatedAt     time.Time       `json:"updated_at"`
+}
+
+func PolicyProtocol(protocols []Protocol) (Protocol, bool) {
+	distinct := make(map[Protocol]bool)
+	for _, p := range protocols {
+		if p != "" {
+			distinct[p] = true
+		}
+	}
+	if len(distinct) == 1 {
+		for p := range distinct {
+			return p, false
+		}
+	}
+	return "", len(distinct) > 1
 }
 
 // PolicyUpstreamBindingInput deliberately has no client-controlled position;
@@ -494,11 +511,14 @@ type PolicyDetailRead struct {
 
 func (d PolicyDetail) Read() PolicyDetailRead {
 	upstreams := make([]PolicyUpstreamBindingRead, 0, len(d.Upstreams))
+	protocols := make([]Protocol, 0, len(d.Upstreams))
 	for _, binding := range d.Upstreams {
 		upstreams = append(upstreams, binding.Read())
+		protocols = append(protocols, binding.Upstream.Protocol)
 	}
 	policy := d.Policy
 	policy.Config = CloneStrategyConfig(d.Policy.Config)
+	policy.Protocol, policy.ProtocolMixed = PolicyProtocol(protocols)
 	return PolicyDetailRead{Policy: policy, Upstreams: upstreams}
 }
 
@@ -605,28 +625,29 @@ func validLogoMagic(mime string, decoded []byte) bool {
 // Upstream is an independently managed native endpoint. APIKey must never be
 // serialized by a read API; admin responses use UpstreamRead instead.
 type Upstream struct {
-	ID            string            `json:"id"`
-	Name          string            `json:"name"`
-	Protocol      Protocol          `json:"protocol"`
-	BaseURL       string            `json:"base_url"`
-	APIKey        string            `json:"-"`
-	NativeModel   string            `json:"native_model"`
-	Logo          Logo              `json:"logo"`
-	Routing       UpstreamRouting   `json:"routing"`
-	Headers       map[string]string `json:"headers"`
-	Defaults      map[string]any    `json:"defaults"`
-	Overrides     map[string]any    `json:"overrides"`
-	Efforts       []EffortEntry     `json:"efforts"`
-	EffortFormat  string            `json:"effort_format"`
-	EffortIn      string            `json:"effort_in"`
-	EffortOff     string            `json:"effort_off"`
-	EffortBudgets map[string]int    `json:"effort_budgets"`
-	EffortEnabled bool              `json:"effort_enabled"`
-	Capabilities  Capabilities      `json:"capabilities"`
-	Strip         []string          `json:"strip"`
-	Enabled       bool              `json:"enabled"`
-	CreatedAt     time.Time         `json:"created_at"`
-	UpdatedAt     time.Time         `json:"updated_at"`
+	ID            string               `json:"id"`
+	Name          string               `json:"name"`
+	Protocol      Protocol             `json:"protocol"`
+	BaseURL       string               `json:"base_url"`
+	APIKey        string               `json:"-"`
+	NativeModel   string               `json:"native_model"`
+	Logo          Logo                 `json:"logo"`
+	Routing       UpstreamRouting      `json:"routing"`
+	Headers       map[string]string    `json:"headers"`
+	Defaults      map[string]any       `json:"defaults"`
+	Overrides     map[string]any       `json:"overrides"`
+	Efforts       []EffortEntry        `json:"efforts"`
+	EffortFormat  string               `json:"effort_format"`
+	EffortIn      string               `json:"effort_in"`
+	EffortOff     string               `json:"effort_off"`
+	EffortBudgets map[string]int       `json:"effort_budgets"`
+	EffortEnabled bool                 `json:"effort_enabled"`
+	Capabilities  Capabilities         `json:"capabilities"`
+	Strip         []string             `json:"strip"`
+	Enabled       bool                 `json:"enabled"`
+	CompatReport  *CompatibilityReport `json:"compat_report"`
+	CreatedAt     time.Time            `json:"created_at"`
+	UpdatedAt     time.Time            `json:"updated_at"`
 }
 
 // UpstreamInput is a complete upstream write. APIKey is required for both
@@ -655,28 +676,29 @@ type UpstreamInput struct {
 }
 
 type UpstreamRead struct {
-	ID               string            `json:"id"`
-	Name             string            `json:"name"`
-	Protocol         Protocol          `json:"protocol"`
-	BaseURL          string            `json:"base_url"`
-	APIKeyConfigured bool              `json:"api_key_configured"`
-	NativeModel      string            `json:"native_model"`
-	Logo             Logo              `json:"logo"`
-	Routing          UpstreamRouting   `json:"routing"`
-	Headers          map[string]string `json:"headers"`
-	Defaults         map[string]any    `json:"defaults"`
-	Overrides        map[string]any    `json:"overrides"`
-	Efforts          []EffortEntry     `json:"efforts"`
-	EffortFormat     string            `json:"effort_format"`
-	EffortIn         string            `json:"effort_in"`
-	EffortOff        string            `json:"effort_off"`
-	EffortBudgets    map[string]int    `json:"effort_budgets"`
-	EffortEnabled    bool              `json:"effort_enabled"`
-	Capabilities     Capabilities      `json:"capabilities"`
-	Strip            []string          `json:"strip"`
-	Enabled          bool              `json:"enabled"`
-	CreatedAt        time.Time         `json:"created_at"`
-	UpdatedAt        time.Time         `json:"updated_at"`
+	ID               string               `json:"id"`
+	Name             string               `json:"name"`
+	Protocol         Protocol             `json:"protocol"`
+	BaseURL          string               `json:"base_url"`
+	APIKeyConfigured bool                 `json:"api_key_configured"`
+	NativeModel      string               `json:"native_model"`
+	Logo             Logo                 `json:"logo"`
+	Routing          UpstreamRouting      `json:"routing"`
+	Headers          map[string]string    `json:"headers"`
+	Defaults         map[string]any       `json:"defaults"`
+	Overrides        map[string]any       `json:"overrides"`
+	Efforts          []EffortEntry        `json:"efforts"`
+	EffortFormat     string               `json:"effort_format"`
+	EffortIn         string               `json:"effort_in"`
+	EffortOff        string               `json:"effort_off"`
+	EffortBudgets    map[string]int       `json:"effort_budgets"`
+	EffortEnabled    bool                 `json:"effort_enabled"`
+	Capabilities     Capabilities         `json:"capabilities"`
+	Strip            []string             `json:"strip"`
+	Enabled          bool                 `json:"enabled"`
+	CompatReport     *CompatibilityReport `json:"compat_report"`
+	CreatedAt        time.Time            `json:"created_at"`
+	UpdatedAt        time.Time            `json:"updated_at"`
 }
 
 func (u Upstream) Read() UpstreamRead {
@@ -693,7 +715,8 @@ func (u Upstream) Read() UpstreamRead {
 		EffortIn: u.EffortIn, EffortOff: u.EffortOff, EffortBudgets: cloneBudgets(u.EffortBudgets),
 		EffortEnabled: u.EffortEnabled, Capabilities: CloneCapabilities(u.Capabilities),
 		Strip: append([]string{}, u.Strip...), Enabled: u.Enabled,
-		CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
+		CompatReport: u.CompatReport.Clone(),
+		CreatedAt:    u.CreatedAt, UpdatedAt: u.UpdatedAt,
 	}
 }
 

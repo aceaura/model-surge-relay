@@ -244,6 +244,25 @@ func (s *Store) ImportPolicies(ctx context.Context, in domain.PolicyExport) (int
 		return 0, nil, err
 	}
 	defer tx.Rollback(ctx)
+	names := make([]string, 0, len(inputs))
+	for _, input := range inputs {
+		names = append(names, strings.TrimSpace(input.Name))
+	}
+	lockRows, err := tx.Query(ctx, `SELECT id FROM policies WHERE name = ANY($1) ORDER BY id FOR UPDATE`, names)
+	if err != nil {
+		return 0, nil, err
+	}
+	for lockRows.Next() {
+		var locked string
+		if err := lockRows.Scan(&locked); err != nil {
+			lockRows.Close()
+			return 0, nil, err
+		}
+	}
+	lockRows.Close()
+	if err := lockRows.Err(); err != nil {
+		return 0, nil, err
+	}
 	details := make([]domain.PolicyDetail, 0, len(inputs))
 	for _, input := range inputs {
 		input = input.Normalized()

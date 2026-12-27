@@ -40,6 +40,7 @@ Map<String, dynamic> _upstreamJson({
   String? effortOff,
   Map<String, int>? effortBudgets,
   bool? effortEnabled,
+  Map<String, dynamic>? compatReport,
 }) => {
   'id': id,
   'name': name ?? id,
@@ -61,8 +62,68 @@ Map<String, dynamic> _upstreamJson({
   'effort_off': ?effortOff,
   'effort_budgets': ?effortBudgets,
   'effort_enabled': ?effortEnabled,
+  'compat_report': ?compatReport,
   'created_at': '2026-11-28T08:00:00Z',
   'updated_at': '2026-11-28T09:00:00Z',
+};
+
+Map<String, dynamic> _compatReportJson({
+  String overallStatus = 'compatible',
+  String source = 'draft',
+  String summary = 'native protocol compatible',
+  String checkedAt = '2026-12-27T08:00:00Z',
+  List<Map<String, dynamic>>? items,
+}) => {
+  'checked_at': checkedAt,
+  'duration_ms': 123,
+  'overall_status': overallStatus,
+  'protocol': 'openai_chat',
+  'endpoint': 'https://u1.example.com/v1/chat/completions',
+  'http_status': 200,
+  'summary': summary,
+  'source': source,
+  'items':
+      items ??
+      const [
+        {
+          'name': 'protocol_endpoint',
+          'status': 'pass',
+          'http_status': 200,
+          'latency_ms': 12,
+        },
+        {
+          'name': 'auth',
+          'status': 'pass',
+          'http_status': 200,
+          'latency_ms': 10,
+        },
+        {
+          'name': 'model',
+          'status': 'pass',
+          'http_status': 200,
+          'latency_ms': 15,
+        },
+        {
+          'name': 'response_schema',
+          'status': 'pass',
+          'http_status': 200,
+          'latency_ms': 18,
+        },
+        {
+          'name': 'vision',
+          'status': 'skipped',
+          'http_status': 0,
+          'latency_ms': 0,
+          'detail': 'declared unsupported',
+        },
+        {
+          'name': 'reasoning',
+          'status': 'skipped',
+          'http_status': 0,
+          'latency_ms': 0,
+          'detail': 'effort disabled',
+        },
+      ],
 };
 
 class _Server {
@@ -74,6 +135,10 @@ class _Server {
   bool failWrites = false;
   Completer<void>? writeGate;
   var _generated = 0;
+  int compatChecks = 0;
+  Completer<void>? compatGate;
+  Map<String, dynamic>? nextCompatReport;
+  final draftCompatBodies = <Map<String, dynamic>>[];
 
   ApiClient client() => fakeClient(handle);
 
@@ -112,6 +177,34 @@ class _Server {
     requests.add(request);
     if (request.method == 'GET' && request.url.path == '/admin/upstreams') {
       return http.Response(jsonEncode({'upstreams': upstreams}), 200);
+    }
+    if (request.method == 'POST' &&
+        request.url.path == '/admin/upstreams/compatibility-check') {
+      compatChecks++;
+      draftCompatBodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+      if (compatGate != null) await compatGate!.future;
+      return http.Response(
+        jsonEncode(nextCompatReport ?? _compatReportJson()),
+        200,
+      );
+    }
+    if (request.method == 'POST' &&
+        request.url.pathSegments.length == 4 &&
+        request.url.pathSegments[0] == 'admin' &&
+        request.url.pathSegments[1] == 'upstreams' &&
+        request.url.pathSegments[3] == 'compatibility-check') {
+      compatChecks++;
+      if (compatGate != null) await compatGate!.future;
+      final id = request.url.pathSegments[2];
+      final report = nextCompatReport ?? _compatReportJson(source: 'manual');
+      upstreams = [
+        for (final upstream in upstreams)
+          if (upstream['id'] == id)
+            {...upstream, 'compat_report': report}
+          else
+            upstream,
+      ];
+      return http.Response(jsonEncode(report), 200);
     }
     if (request.method == 'POST' && request.url.path == '/admin/upstreams') {
       if (failWrites) return _rejected();
@@ -1777,5 +1870,230 @@ void main() {
     expect(server.writeBody()['api_key'], 'busy-secret');
     expect(find.text('before-save'), findsOneWidget);
     expect(find.text('late-edit-must-not-stick'), findsNothing);
+  });
+
+  testWidgets('上游卡片展示兼容性徽标与检查时间，重新检查调用已存探测并刷新', (tester) async {
+    final server = _Server(
+      upstreams: [
+        _upstreamJson(
+          id: 'm1',
+          name: 'Alpha',
+          compatReport: _compatReportJson(overallStatus: 'partial'),
+        ),
+        _upstreamJson(id: 'm2', name: 'Beta'),
+      ],
+    );
+    await _pump(tester, server);
+
+    expect(find.byKey(const Key('upstream-compat-badge-m1')), findsOneWidget);
+    expect(find.text('部分兼容'), findsOneWidget);
+    expect(find.byKey(const Key('upstream-compat-time-m1')), findsOneWidget);
+    expect(find.text('未检查'), findsOneWidget);
+
+    server.nextCompatReport = _compatReportJson(
+      overallStatus: 'compatible',
+      source: 'manual',
+      checkedAt: '2026-12-27T09:00:00Z',
+    );
+    await _tapKey(tester, const Key('upstream-recheck-m1'));
+    await tester.pumpAndSettle();
+
+    expect(server.compatChecks, 1);
+    expect(
+      server.requests
+          .where(
+            (request) =>
+                request.method == 'POST' &&
+                request.url.path == '/admin/upstreams/m1/compatibility-check',
+          )
+          .length,
+      1,
+    );
+    expect(find.text('已兼容'), findsWidgets);
+    expect(find.text('部分兼容'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('草稿检查兼容性防重复点击、展示完整报告且应用实测能力只改草稿不保存', (tester) async {
+    final server = _Server(upstreams: const []);
+    server.compatGate = Completer<void>();
+    server.nextCompatReport = _compatReportJson(
+      overallStatus: 'partial',
+      summary: 'base ok, capabilities differ',
+      items: const [
+        {
+          'name': 'protocol_endpoint',
+          'status': 'pass',
+          'http_status': 200,
+          'latency_ms': 12,
+        },
+        {
+          'name': 'auth',
+          'status': 'pass',
+          'http_status': 200,
+          'latency_ms': 10,
+        },
+        {
+          'name': 'model',
+          'status': 'pass',
+          'http_status': 200,
+          'latency_ms': 15,
+        },
+        {
+          'name': 'response_schema',
+          'status': 'pass',
+          'http_status': 200,
+          'latency_ms': 18,
+        },
+        {
+          'name': 'vision',
+          'status': 'pass',
+          'http_status': 200,
+          'latency_ms': 30,
+          'detail': 'image accepted',
+        },
+        {
+          'name': 'reasoning',
+          'status': 'fail',
+          'http_status': 400,
+          'latency_ms': 22,
+          'detail': 'reasoning rejected',
+        },
+      ],
+    );
+    await _pump(tester, server);
+    await _openCreate(tester);
+    await _fillRequired(tester, 'Draft probe');
+
+    final checkButton = find.byKey(const Key('upstream-check-compat-button'));
+    await tester.ensureVisible(checkButton);
+    await tester.pumpAndSettle();
+    await tester.tap(checkButton);
+    await tester.pump();
+    expect(find.text('检查中…'), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(checkButton).onPressed, isNull);
+    expect(server.compatChecks, 1);
+    expect(find.byKey(const Key('upstream-compat-report-panel')), findsNothing);
+
+    server.compatGate!.complete();
+    server.compatGate = null;
+    await tester.pumpAndSettle();
+
+    expect(server.compatChecks, 1);
+    expect(
+      server.draftCompatBodies.single['draft'],
+      isA<Map<String, dynamic>>(),
+    );
+    expect(
+      (server.draftCompatBodies.single['draft']
+          as Map<String, dynamic>)['name'],
+      'Draft probe',
+    );
+    expect(
+      server.writes.where(
+        (request) => !request.url.path.contains('compatibility-check'),
+      ),
+      isEmpty,
+    );
+    expect(
+      find.byKey(const Key('upstream-compat-report-panel')),
+      findsOneWidget,
+    );
+    expect(find.text('部分兼容'), findsOneWidget);
+    expect(find.text('协议 openai_chat'), findsOneWidget);
+    expect(
+      find.text('https://u1.example.com/v1/chat/completions'),
+      findsOneWidget,
+    );
+    expect(find.text('耗时 123 ms'), findsOneWidget);
+    expect(find.textContaining('检查时间 2026-'), findsOneWidget);
+    expect(find.textContaining('base ok, capabilities differ'), findsOneWidget);
+    final visionRow = find.byKey(const Key('compat-item-vision'));
+    expect(
+      find.descendant(of: visionRow, matching: find.textContaining('pass')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('image accepted'), findsOneWidget);
+    expect(find.textContaining('reasoning rejected'), findsOneWidget);
+    expect(
+      find.byKey(const Key('upstream-apply-compat-capabilities')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('识图声明 未知，实测支持'), findsOneWidget);
+
+    await _tapKey(tester, const Key('upstream-apply-compat-capabilities'));
+
+    expect(
+      _dropdownValue(tester, const Key('upstream-cap-vision')),
+      'supported',
+    );
+    expect(
+      _dropdownValue(tester, const Key('upstream-cap-reasoning-support')),
+      'unsupported',
+    );
+    expect(
+      find.byKey(const Key('upstream-apply-compat-capabilities')),
+      findsNothing,
+    );
+    expect(
+      server.writes.where(
+        (request) => !request.url.path.contains('compatibility-check'),
+      ),
+      isEmpty,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('上游保存 400 展示错误横幅并保留名称与密钥草稿', (tester) async {
+    final server = _Server(upstreams: const [])..failWrites = true;
+    await _pump(tester, server);
+    await _openCreate(tester);
+    await _fillRequired(tester, 'Rejected draft', apiKey: 'keep-secret');
+
+    await _tapKey(tester, const Key('upstream-check-compat-button'));
+    await tester.pumpAndSettle();
+    // 探测接口成功但保存接口返回 400 时互不影响。
+    expect(
+      find.byKey(const Key('upstream-compat-report-panel')),
+      findsOneWidget,
+    );
+
+    await tester.ensureVisible(find.text('创建'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('创建'));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('upstream-save-error-banner')), findsOneWidget);
+    expect(find.textContaining('write rejected'), findsWidgets);
+    expect(
+      tester
+          .widget<EditableText>(
+            find.descendant(
+              of: find.byKey(const Key('upstream-name-field')),
+              matching: find.byType(EditableText),
+            ),
+          )
+          .controller
+          .text,
+      'Rejected draft',
+    );
+    expect(
+      tester
+          .widget<EditableText>(
+            find.descendant(
+              of: find.byKey(const Key('upstream-api-key-field')),
+              matching: find.byType(EditableText),
+            ),
+          )
+          .controller
+          .text,
+      'keep-secret',
+    );
+    final crudWrites = server.writes
+        .where((request) => !request.url.path.contains('compatibility-check'))
+        .toList();
+    expect(crudWrites, hasLength(1));
+    expect(crudWrites.single.method, 'POST');
+    expect(tester.takeException(), isNull);
   });
 }

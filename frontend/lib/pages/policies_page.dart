@@ -284,6 +284,8 @@ class PoliciesPageState extends State<PoliciesPage> {
     enabled: detail.enabled,
     mode: detail.mode,
     config: detail.config,
+    protocol: detail.protocol,
+    protocolMixed: detail.protocolMixed,
     upstreams: detail.upstreams,
     // 详情/PUT 响应不含列表统计；启停不改变成员或下游引用。
     upstreamCount: summary.upstreamCount,
@@ -651,6 +653,23 @@ class PoliciesPageState extends State<PoliciesPage> {
                       ),
                       const SizedBox(width: 8),
                       IconTag(label: policyModeLabel(policy.mode)),
+                      if (policy.protocolMixed) ...[
+                        const SizedBox(width: 6),
+                        KeyedSubtree(
+                          key: Key('policy-protocol-badge-${policy.id}'),
+                          child: StatusPill(
+                            label: '协议混用',
+                            color: t.dangerInk,
+                            background: t.dangerSoft,
+                          ),
+                        ),
+                      ] else if (policy.protocol.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        KeyedSubtree(
+                          key: Key('policy-protocol-badge-${policy.id}'),
+                          child: IconTag(label: protocolLabel(policy.protocol)),
+                        ),
+                      ],
                     ],
                   ),
                   const SizedBox(height: 4),

@@ -5,6 +5,7 @@ import '../api_client.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../ui/collapsible_section.dart';
+import '../ui/compat_status.dart';
 import '../ui/draft_guard.dart';
 import '../ui/feedback.dart';
 import '../ui/form_page.dart';
@@ -44,6 +45,7 @@ class UpstreamsPageState extends State<UpstreamsPage> {
   bool _loading = false;
   bool _refreshing = false;
   final _mutating = <String>{};
+  final _rechecking = <String>{};
 
   final _searchController = TextEditingController();
   String _query = '';
@@ -390,6 +392,22 @@ class UpstreamsPageState extends State<UpstreamsPage> {
                       ),
                       const SizedBox(width: 8),
                       _ProtocolTag(upstream.protocol),
+                      const SizedBox(width: 6),
+                      compatStatusPill(
+                        context,
+                        upstream.compatibilityReport?.overallStatus,
+                        key: Key('upstream-compat-badge-${upstream.id}'),
+                      ),
+                      if (upstream.compatibilityReport?.checkedAt != null) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          formatCompatTime(
+                            upstream.compatibilityReport!.checkedAt,
+                          ),
+                          key: Key('upstream-compat-time-${upstream.id}'),
+                          style: TextStyle(fontSize: 11, color: t.faint),
+                        ),
+                      ],
                     ],
                   ),
                   const SizedBox(height: 4),
@@ -406,6 +424,25 @@ class UpstreamsPageState extends State<UpstreamsPage> {
               ),
             ),
             const SizedBox(width: 8),
+            if (_rechecking.contains(upstream.id))
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 8),
+                child: SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              )
+            else
+              TextButton(
+                key: Key('upstream-recheck-${upstream.id}'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                onPressed: () => _recheck(upstream),
+                child: const Text('重新检查', style: TextStyle(fontSize: 12)),
+              ),
             if (busy)
               const SizedBox(
                 width: 30,
@@ -457,6 +494,21 @@ class UpstreamsPageState extends State<UpstreamsPage> {
         ),
       ),
     );
+  }
+
+  Future<void> _recheck(Upstream upstream) async {
+    if (_rechecking.contains(upstream.id)) return;
+    setState(() => _rechecking.add(upstream.id));
+    try {
+      await widget.client.checkUpstreamCompatibility(upstream.id);
+      final fresh = await widget.client.listUpstreams();
+      if (!mounted) return;
+      setState(() => _upstreams = fresh);
+    } catch (error) {
+      if (mounted) showError(context, error);
+    } finally {
+      if (mounted) setState(() => _rechecking.remove(upstream.id));
+    }
   }
 
   Widget _action(
@@ -643,6 +695,11 @@ class _UpstreamFormState extends State<UpstreamForm> {
   bool _dirty = false;
   bool _busy = false;
   String? _headersSemanticError;
+  bool _compatChecking = false;
+  late UpstreamCompatibilityReport? _compatReport =
+      widget.editing?.compatibilityReport;
+  String? _compatError;
+  String? _saveError;
 
   String get _initialName =>
       widget.editing?.name ??
@@ -934,21 +991,46 @@ class _UpstreamFormState extends State<UpstreamForm> {
 
   Future<void> _submit() async {
     if (_busy || !(_formKey.currentState?.validate() ?? false)) return;
-    if (!_headersValid || !_defaultsValid || !_overridesValid) return;
+    final draft = _buildDraft();
+    if (draft == null) return;
+
+    _setBusy(true);
+    setState(() => _saveError = null);
+    try {
+      if (_isEdit) {
+        await widget.client.updateUpstream(draft);
+      } else {
+        await widget.client.createUpstream(draft);
+      }
+      if (!mounted) return;
+      widget.onDone(true);
+    } catch (error) {
+      // 表单与所有控制器保持原样，运维者可直接修正或重试。
+      if (mounted) {
+        setState(() => _saveError = describeError(error));
+        showError(context, error);
+      }
+    } finally {
+      if (mounted) _setBusy(false);
+    }
+  }
+
+  UpstreamDraft? _buildDraft() {
+    if (!_headersValid || !_defaultsValid || !_overridesValid) return null;
     final (headerJson, headersError) = parseJsonObject(_headers.text);
     final (defaults, defaultsError) = parseJsonObject(_defaults.text);
     final (overrides, overridesError) = parseJsonObject(_overrides.text);
     if (headersError != null ||
         defaultsError != null ||
         overridesError != null) {
-      return;
+      return null;
     }
 
     final headers = <String, String>{};
     for (final entry in headerJson!.entries) {
       if (entry.value is! String) {
         setState(() => _headersSemanticError = 'header「${entry.key}」的值必须是字符串');
-        return;
+        return null;
       }
       if (const {
         'authorization',
@@ -958,13 +1040,13 @@ class _UpstreamFormState extends State<UpstreamForm> {
           () => _headersSemanticError =
               '自定义 headers 不能覆盖 Authorization 或 x-api-key',
         );
-        return;
+        return null;
       }
       headers[entry.key] = entry.value as String;
     }
     _headersSemanticError = null;
 
-    final draft = UpstreamDraft(
+    return UpstreamDraft(
       id: widget.editing?.id ?? '',
       name: _name.text.trim(),
       protocol: _protocol,
@@ -1007,22 +1089,159 @@ class _UpstreamFormState extends State<UpstreamForm> {
       ],
       enabled: _enabled,
     );
+  }
 
-    _setBusy(true);
-    try {
-      if (_isEdit) {
-        await widget.client.updateUpstream(draft);
-      } else {
-        await widget.client.createUpstream(draft);
-      }
-      if (!mounted) return;
-      widget.onDone(true);
-    } catch (error) {
-      // 表单与所有控制器保持原样，运维者可直接修正或重试。
-      if (mounted) showError(context, error);
-    } finally {
-      if (mounted) _setBusy(false);
+  Future<void> _checkCompatibility() async {
+    if (_compatChecking || _busy) return;
+    if (_apiKey.text.trim().isEmpty) {
+      setState(() => _compatError = 'API Key 不能为空，填写后才能进行协议兼容性检查');
+      return;
     }
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    final draft = _buildDraft();
+    if (draft == null) return;
+
+    setState(() {
+      _compatChecking = true;
+      _compatError = null;
+    });
+    try {
+      final report = await widget.client.checkUpstreamDraftCompatibility(
+        draft: draft,
+      );
+      if (!mounted) return;
+      setState(() {
+        _compatReport = report;
+        _compatChecking = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _compatError = describeError(error);
+        _compatChecking = false;
+      });
+    }
+  }
+
+  ({UpstreamCapabilities capabilities, String reason})?
+  _capabilitySuggestion() {
+    final report = _compatReport;
+    if (report == null) return null;
+    if (report.itemNamed('protocol_endpoint')?.status != 'pass' ||
+        report.itemNamed('response_schema')?.status != 'pass') {
+      return null;
+    }
+    var next = _currentCapabilities;
+    final reasons = <String>[];
+    final vision = report.itemNamed('vision');
+    if (vision != null &&
+        (vision.status == 'pass' || vision.status == 'fail')) {
+      final suggested = vision.status == 'pass' ? triSupported : triUnsupported;
+      if (suggested != _capVision) {
+        next = next.copyWith(vision: suggested);
+        reasons.add(
+          '识图声明 ${capabilityTriLabel(_capVision)}，实测${vision.status == 'pass' ? '支持' : '不支持'}',
+        );
+      }
+    }
+    final reasoning = report.itemNamed('reasoning');
+    if (reasoning != null &&
+        (reasoning.status == 'pass' || reasoning.status == 'fail')) {
+      final suggested = reasoning.status == 'pass'
+          ? triSupported
+          : triUnsupported;
+      if (suggested != _capReasoningSupport) {
+        next = next.copyWith(
+          reasoning: next.reasoning.copyWith(support: suggested),
+        );
+        reasons.add(
+          '推理声明 ${capabilityTriLabel(_capReasoningSupport)}，实测${reasoning.status == 'pass' ? '支持' : '不支持'}',
+        );
+      }
+    }
+    if (reasons.isEmpty) return null;
+    return (capabilities: next, reason: reasons.join('；'));
+  }
+
+  void _applyMeasuredCapabilities() {
+    final suggestion = _capabilitySuggestion();
+    if (suggestion == null) return;
+    setState(() {
+      _capVision = suggestion.capabilities.vision;
+      _capReasoningSupport = suggestion.capabilities.reasoning.support;
+    });
+    _changed();
+  }
+
+  Widget _compatibilitySection() {
+    final t = context.tokens;
+    final suggestion = _capabilitySuggestion();
+    return Container(
+      key: const Key('upstream-compatibility-section'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: t.bg,
+        border: Border.all(color: t.border),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '协议兼容性检查',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: t.ink,
+                  ),
+                ),
+              ),
+              OutlinedButton.icon(
+                key: const Key('upstream-check-compat-button'),
+                onPressed: (_compatChecking || _busy)
+                    ? null
+                    : _checkCompatibility,
+                icon: _compatChecking
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.fact_check_outlined, size: 17),
+                label: Text(_compatChecking ? '检查中…' : '检查兼容性'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '按当前表单草稿向目标端点发送原生非流式探测请求；草稿检查不会保存上游配置。',
+            style: TextStyle(fontSize: 12, color: t.faint),
+          ),
+          if (_compatError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(
+                _compatError!,
+                key: const Key('upstream-compat-error'),
+                style: TextStyle(fontSize: 12.5, color: t.danger),
+              ),
+            ),
+          if (_compatReport != null) ...[
+            const SizedBox(height: 12),
+            UpstreamCompatReportPanel(
+              report: _compatReport!,
+              onApplyCapabilities: suggestion == null
+                  ? null
+                  : _applyMeasuredCapabilities,
+              capabilityDiffText: suggestion?.reason,
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   String get _basicSubtitle {
@@ -1069,7 +1288,28 @@ class _UpstreamFormState extends State<UpstreamForm> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (_saveError != null) ...[
+                  Container(
+                    key: const Key('upstream-save-error-banner'),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: context.tokens.dangerSoft,
+                      border: Border.all(color: context.tokens.danger),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      _saveError!,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: context.tokens.dangerInk,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                ],
                 _basicSection(),
+                const SizedBox(height: 26),
+                _compatibilitySection(),
                 const SizedBox(height: 26),
                 _nativeCapabilitiesSection(),
                 const SizedBox(height: 26),

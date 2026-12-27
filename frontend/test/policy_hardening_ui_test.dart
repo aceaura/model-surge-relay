@@ -902,7 +902,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('设置页流空闲超时初值与日志写入器警告展示及 7 字段提交契约', (tester) async {
+  testWidgets('设置页流空闲超时初值与日志写入器警告展示及 9 字段提交契约', (tester) async {
     final putBodies = <Map<String, dynamic>>[];
     final client = fakeClient((request) async {
       if (request.method == 'GET' && request.url.path == '/admin/settings') {
@@ -1012,6 +1012,8 @@ void main() {
         'stream_idle_timeout_seconds',
         'log_retention_days',
         'capture_bodies',
+        'upstream_auto_check',
+        'upstream_check_timeout_seconds',
       ]),
     );
     expect(body.containsKey('updated_at'), isFalse);

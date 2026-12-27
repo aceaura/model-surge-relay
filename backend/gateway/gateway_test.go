@@ -31,8 +31,15 @@ type fixture struct {
 func newTestStore(t *testing.T) *store.Store {
 	t.Helper()
 	st := testenv.Open(t)
-	if _, err := st.Pool().Exec(context.Background(), `TRUNCATE system_settings, upstream_runtime, policy_cursors, policy_upstreams, downstreams, upstreams, policies CASCADE`); err != nil {
-		t.Fatalf("truncate policy test tables: %v", err)
+	for attempt := 0; ; attempt++ {
+		_, err := st.Pool().Exec(context.Background(), `TRUNCATE system_settings, upstream_runtime, policy_cursors, policy_upstreams, downstreams, upstreams, policies CASCADE`)
+		if err == nil {
+			break
+		}
+		if attempt >= 9 || !strings.Contains(err.Error(), "deadlock detected") {
+			t.Fatalf("truncate policy test tables: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	return st
 }
@@ -558,12 +565,12 @@ func TestAllRetryableCandidatesExhaustedReturnsSafe503(t *testing.T) {
 
 func TestModelsListsEnabledPoliciesAndProtocolArrays(t *testing.T) {
 	f := newFixture(t, 1)
-	f.route(t, draft("chat", "https://unused.invalid", domain.OpenAIChat), draft("anthropic", "https://unused.invalid", domain.Anthropic))
+	f.route(t, draft("chat", "https://unused.invalid", domain.OpenAIChat), draft("chat-two", "https://unused.invalid", domain.OpenAIChat))
 	request := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	request.Header.Set("Authorization", "Bearer gateway-secret")
 	recorder := httptest.NewRecorder()
 	f.handler.ServeHTTP(recorder, request)
-	if recorder.Code != 200 || !strings.Contains(recorder.Body.String(), `"id":"public"`) || !strings.Contains(recorder.Body.String(), `"protocols":["openai_chat","anthropic"]`) || strings.Contains(recorder.Body.String(), "unused.invalid") {
+	if recorder.Code != 200 || !strings.Contains(recorder.Body.String(), `"id":"public"`) || !strings.Contains(recorder.Body.String(), `"protocols":["openai_chat"]`) || strings.Contains(recorder.Body.String(), "unused.invalid") {
 		t.Fatalf("models = %d %s", recorder.Code, recorder.Body.String())
 	}
 }

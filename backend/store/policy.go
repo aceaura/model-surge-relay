@@ -169,6 +169,9 @@ func createPolicyTx(ctx context.Context, tx pgx.Tx, input domain.PolicyInput) (d
 		}
 		return domain.PolicyDetail{}, err
 	}
+	if err := lockUpstreamsForPolicyTx(ctx, tx, input.Upstreams); err != nil {
+		return domain.PolicyDetail{}, err
+	}
 	if err := replacePolicyUpstreams(ctx, tx, id, input.Upstreams); err != nil {
 		return domain.PolicyDetail{}, err
 	}
@@ -195,6 +198,11 @@ func getPolicyDetail(ctx context.Context, db policyDB, id string) (domain.Policy
 	if err != nil {
 		return domain.PolicyDetail{}, err
 	}
+	protocols := make([]domain.Protocol, 0, len(bindings))
+	for _, b := range bindings {
+		protocols = append(protocols, b.Upstream.Protocol)
+	}
+	policy.Protocol, policy.ProtocolMixed = domain.PolicyProtocol(protocols)
 	return domain.PolicyDetail{Policy: policy, Upstreams: bindings}, nil
 }
 
@@ -202,7 +210,13 @@ func (s *Store) ListPolicies(ctx context.Context) ([]domain.PolicySummary, error
 	rows, err := s.pool.Query(ctx, `SELECT p.id, p.name, p.note, p.enabled, p.mode, p.custom,
 		p.created_at, p.updated_at,
 		(SELECT count(*) FROM policy_upstreams pu WHERE pu.policy_id = p.id) AS upstream_count,
-		(SELECT count(*) FROM downstreams d WHERE d.policy_id = p.id) AS downstream_count
+		(SELECT count(*) FROM downstreams d WHERE d.policy_id = p.id) AS downstream_count,
+		COALESCE((SELECT CASE WHEN COUNT(DISTINCT u.protocol) = 1 THEN MIN(u.protocol) ELSE '' END
+			FROM policy_upstreams pu JOIN upstreams u ON u.id = pu.upstream_id
+			WHERE pu.policy_id = p.id), '') AS protocol,
+		COALESCE((SELECT COUNT(DISTINCT u.protocol) > 1
+			FROM policy_upstreams pu JOIN upstreams u ON u.id = pu.upstream_id
+			WHERE pu.policy_id = p.id), FALSE) AS protocol_mixed
 		FROM policies p ORDER BY lower(p.name), p.id`)
 	if err != nil {
 		return nil, err
@@ -212,13 +226,16 @@ func (s *Store) ListPolicies(ctx context.Context) ([]domain.PolicySummary, error
 	for rows.Next() {
 		var summary domain.PolicySummary
 		var custom []byte
+		var proto string
 		if err := rows.Scan(&summary.ID, &summary.Name, &summary.Note, &summary.Enabled, &summary.Mode,
-			&custom, &summary.CreatedAt, &summary.UpdatedAt, &summary.UpstreamCount, &summary.DownstreamCount); err != nil {
+			&custom, &summary.CreatedAt, &summary.UpdatedAt, &summary.UpstreamCount, &summary.DownstreamCount,
+			&proto, &summary.ProtocolMixed); err != nil {
 			return nil, err
 		}
 		if err := decodePolicy(&summary.Policy, custom); err != nil {
 			return nil, err
 		}
+		summary.Protocol = domain.Protocol(proto)
 		policies = append(policies, summary)
 	}
 	return policies, rows.Err()
@@ -281,6 +298,9 @@ func updatePolicyTx(ctx context.Context, tx pgx.Tx, id string, input domain.Poli
 		return domain.PolicyDetail{}, apperr.Field(apperr.Conflict, "name", "a policy with this name already exists")
 	}
 	if err != nil {
+		return domain.PolicyDetail{}, err
+	}
+	if err := lockUpstreamsForPolicyTx(ctx, tx, input.Upstreams); err != nil {
 		return domain.PolicyDetail{}, err
 	}
 	if err := replacePolicyUpstreams(ctx, tx, id, input.Upstreams); err != nil {
