@@ -1099,17 +1099,13 @@ class _UpstreamFormState extends State<UpstreamForm> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        LabeledField(
-          label: 'Logo',
-          hint: '选择常用厂商，或上传不超过 256 KiB 的 PNG、JPEG、WebP 图片',
-          child: LogoPicker(
-            key: const Key('upstream-logo-picker'),
-            value: _logo,
-            onChanged: (logo) {
-              setState(() => _logo = logo);
-              _changed();
-            },
-          ),
+        LogoPicker(
+          key: const Key('upstream-logo-picker'),
+          value: _logo,
+          onChanged: (logo) {
+            setState(() => _logo = logo);
+            _changed();
+          },
         ),
         const SizedBox(height: 20),
         LabeledField(

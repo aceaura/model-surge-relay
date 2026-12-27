@@ -406,12 +406,7 @@ void main() {
           .logo,
       selectedLogo,
     );
-    expect(
-      tester
-          .widget<UpstreamAvatar>(find.byKey(const Key('logo-picker-preview')))
-          .logo,
-      selectedLogo,
-    );
+    expect(find.byKey(const Key('logo-picker-preview')), findsNothing);
     final selectedDecoration =
         tester
                 .widget<AnimatedContainer>(

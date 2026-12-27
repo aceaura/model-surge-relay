@@ -34,6 +34,7 @@ Future<PlatformFile?> _pickLogoFile() async {
 }
 
 /// 只更新表单草稿中的 Logo；实际持久化由上游保存请求统一完成。
+/// 自定义上传条内嵌预览，上传按钮在各状态下保持固定尺寸与边框。
 class LogoPicker extends StatefulWidget {
   const LogoPicker({
     super.key,
@@ -53,12 +54,6 @@ class LogoPicker extends StatefulWidget {
 class _LogoPickerState extends State<LogoPicker> {
   bool _uploading = false;
   String? _error;
-
-  String get _currentLabel => switch (widget.value.kind) {
-    'builtin' => logoVendorLabels[widget.value.vendor] ?? '内置厂商 Logo',
-    'custom' => '自定义 Logo',
-    _ => '默认 Logo',
-  };
 
   void _select(Logo logo) {
     setState(() => _error = null);
@@ -119,12 +114,11 @@ class _LogoPickerState extends State<LogoPicker> {
       return;
     }
 
-    final logo = Logo(
-      kind: 'custom',
-      data: base64Encode(bytes),
-      mime: mime,
-    );
-    setState(() => _uploading = false);
+    final logo = Logo(kind: 'custom', data: base64Encode(bytes), mime: mime);
+    setState(() {
+      _uploading = false;
+      _error = null;
+    });
     widget.onChanged(logo);
   }
 
@@ -144,104 +138,205 @@ class _LogoPickerState extends State<LogoPicker> {
   @override
   Widget build(BuildContext context) {
     final t = context.tokens;
+    final isCustom = widget.value.kind == 'custom';
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            UpstreamAvatar(
-              key: const Key('logo-picker-preview'),
-              logo: widget.value,
-              size: 48,
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    _currentLabel,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: t.ink,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    '当前预览 · 保存上游后生效',
-                    style: TextStyle(fontSize: 12, color: t.faint),
-                  ),
-                ],
-              ),
-            ),
-          ],
+        Text(
+          'Logo',
+          style: TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+            color: t.ink,
+          ),
         ),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 10,
-          runSpacing: 8,
-          children: [
-            OutlinedButton.icon(
-              key: const Key('logo-upload'),
-              onPressed: _uploading ? null : _upload,
-              icon: _uploading
-                  ? const SizedBox(
-                      width: 15,
-                      height: 15,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.upload_outlined, size: 17),
-              label: Text(_uploading ? '正在读取' : '上传 Logo'),
+        const SizedBox(height: 6),
+        DecoratedBox(
+          key: const Key('logo-upload-card'),
+          decoration: BoxDecoration(
+            color: t.surface,
+            border: Border.all(
+              color: isCustom ? t.primary : t.border,
+              width: 1,
             ),
-            OutlinedButton.icon(
-              key: const Key('logo-default'),
-              onPressed: _uploading
-                  ? null
-                  : () => _select(const Logo(kind: 'default')),
-              style: OutlinedButton.styleFrom(
-                side: BorderSide(
-                  color: widget.value.kind == 'default' ? t.primary : t.border,
-                  width: widget.value.kind == 'default' ? 1.8 : 1,
+            borderRadius: BorderRadius.circular(AppConst.radiusCtrl),
+          ),
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(AppConst.radiusCtrl),
+              onTap: _uploading ? null : _upload,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      key: const Key('logo-upload-preview-slot'),
+                      width: 38,
+                      height: 38,
+                      child: Center(
+                        child: isCustom
+                            ? UpstreamAvatar(logo: widget.value, size: 38)
+                            : Container(
+                                width: 38,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                  color: t.primarySoft,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  Icons.image_outlined,
+                                  size: 19,
+                                  color: t.primary,
+                                ),
+                              ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            children: [
+                              Text(
+                                '自定义 Logo',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: t.ink,
+                                ),
+                              ),
+                              if (isCustom) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  key: const Key('logo-custom-active-badge'),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: t.primarySoft,
+                                    borderRadius: BorderRadius.circular(5),
+                                  ),
+                                  child: Text(
+                                    '当前使用',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: t.primaryInk,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          if (_error != null)
+                            Text(
+                              _error!,
+                              key: const Key('logo-upload-error'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, color: t.danger),
+                            )
+                          else
+                            Text(
+                              isCustom
+                                  ? '已上传自定义图片，保存上游后生效'
+                                  : '支持 PNG、JPEG、WebP，不超过 256 KiB',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, color: t.faint),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    OutlinedButton.icon(
+                      key: const Key('logo-upload'),
+                      onPressed: _uploading ? null : _upload,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: t.primaryInk,
+                        disabledForegroundColor: t.primaryInk,
+                        backgroundColor: t.primarySoft,
+                        disabledBackgroundColor: t.primarySoft,
+                        iconColor: t.primaryInk,
+                        disabledIconColor: t.primaryInk,
+                        alignment: Alignment.center,
+                        fixedSize: const Size(116, 34),
+                        minimumSize: const Size(116, 34),
+                        maximumSize: const Size(116, 34),
+                        padding: EdgeInsets.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        side: BorderSide(color: t.primary, width: 1),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(AppConst.radiusCtrl),
+                        ),
+                        textStyle: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          fontFamily: AppConst.fontFamily,
+                          fontFamilyFallback: AppConst.fontFallback,
+                        ),
+                      ),
+                      icon: SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: _uploading
+                            ? CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: t.primaryInk,
+                              )
+                            : const Icon(Icons.upload_outlined, size: 15),
+                      ),
+                      label: const Text('上传 Logo'),
+                    ),
+                  ],
                 ),
               ),
-              icon: const Icon(Icons.image_outlined, size: 17),
-              label: const Text('使用默认 Logo'),
-            ),
-          ],
-        ),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              _error!,
-              key: const Key('logo-upload-error'),
-              style: TextStyle(fontSize: 12, color: t.danger),
             ),
           ),
-        const SizedBox(height: 16),
+        ),
+        const SizedBox(height: 10),
         GridView.builder(
           key: const Key('logo-vendor-grid'),
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 3,
+            crossAxisCount: 5,
             mainAxisSpacing: 10,
             crossAxisSpacing: 10,
-            mainAxisExtent: 64,
+            mainAxisExtent: 52,
           ),
-          itemCount: logoVendors.length,
+          itemCount: logoVendors.length + 1,
           itemBuilder: (context, index) {
-            final vendor = logoVendors[index];
-            final selected =
-                widget.value.kind == 'builtin' &&
-                widget.value.vendor == vendor;
+            final isDefault = index == 0;
+            final vendor = isDefault ? null : logoVendors[index - 1];
+            final logo = isDefault
+                ? const Logo(kind: 'default')
+                : Logo(kind: 'builtin', vendor: vendor!);
+            final selected = isDefault
+                ? widget.value.kind == 'default'
+                : widget.value.kind == 'builtin' &&
+                      widget.value.vendor == vendor;
+            final label = isDefault
+                ? '默认'
+                : logoVendorLabels[vendor] ?? vendor!;
+
             return Semantics(
               button: true,
               selected: selected,
-              label: logoVendorLabels[vendor],
+              label: isDefault ? '默认 Logo' : label,
               child: AnimatedContainer(
-                key: Key('logo-vendor-$vendor'),
+                key: isDefault
+                    ? const Key('logo-default')
+                    : Key('logo-vendor-$vendor'),
                 duration: const Duration(milliseconds: 120),
                 decoration: BoxDecoration(
                   color: selected ? t.primarySoft : t.surface,
@@ -255,23 +350,16 @@ class _LogoPickerState extends State<LogoPicker> {
                   color: Colors.transparent,
                   child: InkWell(
                     borderRadius: BorderRadius.circular(AppConst.radiusCtrl),
-                    onTap: _uploading
-                        ? null
-                        : () => _select(
-                            Logo(kind: 'builtin', vendor: vendor),
-                          ),
+                    onTap: _uploading ? null : () => _select(logo),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 10),
                       child: Row(
                         children: [
-                          UpstreamAvatar(
-                            logo: Logo(kind: 'builtin', vendor: vendor),
-                            size: 32,
-                          ),
+                          UpstreamAvatar(logo: logo, size: 26),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              logoVendorLabels[vendor] ?? vendor,
+                              label,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 12.5,
