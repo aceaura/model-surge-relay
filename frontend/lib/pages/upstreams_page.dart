@@ -10,6 +10,7 @@ import '../ui/draft_guard.dart';
 import '../ui/feedback.dart';
 import '../ui/form_page.dart';
 import '../ui/hover_card.dart';
+import '../ui/icon_tag.dart';
 import '../ui/json_field.dart';
 import '../ui/logo_picker.dart';
 import '../ui/page_header.dart';
@@ -300,6 +301,7 @@ class UpstreamsPageState extends State<UpstreamsPage> {
                 upstreams
                     .where((upstream) => upstream.protocol == protocols[index])
                     .length,
+                colorKey: protocols[index],
               ),
           ],
           searchHint: '搜索名称、真实模型或地址，空格分隔多关键字取交集',
@@ -393,7 +395,7 @@ class UpstreamsPageState extends State<UpstreamsPage> {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      _ProtocolTag(upstream.protocol),
+                      IconTag(label: protocolLabel(upstream.protocol)),
                     ],
                   ),
                   const SizedBox(height: 4),
@@ -581,32 +583,6 @@ class UpstreamsPageState extends State<UpstreamsPage> {
 }
 
 /// Upstream 模型卡片同款浅蓝协议标签，避免使用较高的 Material Chip。
-class _ProtocolTag extends StatelessWidget {
-  const _ProtocolTag(this.protocol);
-
-  final String protocol;
-
-  @override
-  Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-      decoration: BoxDecoration(
-        color: dark ? const Color(0xFF2B4560) : const Color(0xFFE7F0FB),
-        borderRadius: BorderRadius.circular(7),
-      ),
-      child: Text(
-        protocolLabel(protocol),
-        style: TextStyle(
-          fontSize: 11.5,
-          fontWeight: FontWeight.w500,
-          color: dark ? const Color(0xFF9CC6EC) : const Color(0xFF3D7BC4),
-        ),
-      ),
-    );
-  }
-}
-
 /// 上游页的内联创建/编辑表单。拷贝创建只继承非密钥配置；创建、编辑和
 /// 拷贝都必须重新手动输入 API Key，已有密钥不会回显。
 class UpstreamForm extends StatefulWidget {

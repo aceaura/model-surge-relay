@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../theme.dart';
-
 const _lightIconPalette = [
   (Color(0xFFDDF2E4), Color(0xFF15803D)),
   (Color(0xFFE0ECFD), Color(0xFF2E49D6)),
@@ -31,7 +29,7 @@ const _darkIconPalette = [
   return palette[hash % palette.length];
 }
 
-/// 与品牌 ICON 主色一致的小标签（primarySoft 底 + primaryInk 字）。
+/// 与 Upstream ProviderTag 一致的固定浅蓝小标签（无边框）。
 class IconTag extends StatelessWidget {
   const IconTag({super.key, required this.label});
 
@@ -39,11 +37,11 @@ class IconTag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final t = context.tokens;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
       decoration: BoxDecoration(
-        color: t.primarySoft,
+        color: dark ? const Color(0xFF2B4560) : const Color(0xFFE7F0FB),
         borderRadius: BorderRadius.circular(7),
       ),
       child: Text(
@@ -51,7 +49,7 @@ class IconTag extends StatelessWidget {
         style: TextStyle(
           fontSize: 11.5,
           fontWeight: FontWeight.w500,
-          color: t.primaryInk,
+          color: dark ? const Color(0xFF9CC6EC) : const Color(0xFF3D7BC4),
         ),
       ),
     );

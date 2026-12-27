@@ -7,10 +7,11 @@ import '../theme.dart';
 import 'icon_tag.dart';
 
 class BandStat {
-  const BandStat(this.label, this.count);
+  const BandStat(this.label, this.count, {this.colorKey});
 
   final String label;
   final int count;
+  final String? colorKey;
 }
 
 /// 页面摘要、可点击统计和可选多关键字标签搜索。
@@ -233,7 +234,10 @@ class _SummaryBandState extends State<SummaryBand> {
 
   Widget _stat(BandStat stat) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final (background, foreground) = iconPaletteColors(stat.label, dark: dark);
+    final (background, foreground) = iconPaletteColors(
+      stat.colorKey ?? stat.label,
+      dark: dark,
+    );
     final active = _keywords.any(
       (keyword) => keyword.toLowerCase() == stat.label.toLowerCase(),
     );

@@ -135,7 +135,7 @@ void main() {
     expect(queries.last, '启用');
   });
 
-  testWidgets('卡片标签用主题柔底且 SummaryBand 胶囊尺寸对齐', (tester) async {
+  testWidgets('卡片标签用 Upstream 浅蓝且 SummaryBand 胶囊尺寸对齐', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: buildAppTheme(),
@@ -167,7 +167,7 @@ void main() {
     final expected = iconPaletteColors('轮询', dark: false);
     expect(
       (tagContainer.decoration as BoxDecoration).color,
-      AppTokens.light.primarySoft,
+      const Color(0xFFE7F0FB),
     );
     expect((statContainer.decoration as BoxDecoration).color, expected.$1);
     expect(
@@ -178,6 +178,51 @@ void main() {
       statContainer.padding,
       const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
     );
+  });
+
+  testWidgets('IconTag 暗色为 Upstream 深底浅蓝且 BandStat 优先按 colorKey 取色', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme().copyWith(brightness: Brightness.dark),
+        home: const Scaffold(
+          body: Column(
+            children: [
+              IconTag(label: 'Anthropic Messages'),
+              SummaryBand(
+                summary: '1 个上游',
+                stats: [
+                  BandStat('Anthropic Messages', 1, colorKey: 'anthropic'),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    final tagContainer = tester.widget<Container>(
+      find
+          .ancestor(
+            of: find.text('Anthropic Messages'),
+            matching: find.byType(Container),
+          )
+          .first,
+    );
+    final statContainer = tester.widget<Container>(
+      find
+          .ancestor(
+            of: find.text('Anthropic Messages: 1'),
+            matching: find.byType(Container),
+          )
+          .first,
+    );
+    expect(
+      (tagContainer.decoration as BoxDecoration).color,
+      const Color(0xFF2B4560),
+    );
+    final expected = iconPaletteColors('anthropic', dark: true);
+    expect((statContainer.decoration as BoxDecoration).color, expected.$1);
   });
 
   testWidgets('PageHeader 复用 Upstream 的 crumb 路径与数量样式', (tester) async {
