@@ -1098,7 +1098,7 @@ class _ChatPageState extends State<ChatPage> {
                       ),
                       if (protocolOptions.isNotEmpty) ...[
                         SizedBox(
-                          width: 136,
+                          width: 156,
                           child: StyledDropdown(
                             key: const Key('chat-effort-picker'),
                             value: _effort,

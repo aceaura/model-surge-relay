@@ -1265,6 +1265,19 @@ void main() {
     );
     expect(decorator.decoration.enabledBorder, isA<OutlineInputBorder>());
 
+    expect(
+      (tester.getTopLeft(protocolFinder).dy -
+                  tester
+                      .getTopLeft(
+                        find.byKey(const Key('chat-downstream-picker')),
+                      )
+                      .dy)
+              .abs() <
+          1,
+      isTrue,
+      reason: '常规宽度下三个下拉胶囊同一行',
+    );
+
     final attachLeft = tester.getTopLeft(attachFinder).dx;
     expect(
       attachLeft > tester.getTopRight(protocolFinder).dx,
