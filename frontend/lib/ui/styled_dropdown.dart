@@ -23,7 +23,6 @@ class StyledDropdown extends StatefulWidget {
     this.toolbar = false,
     this.prefixIcon,
     this.maxToolbarWidth = 170.0,
-    this.maxFitWidth,
   });
 
   final String? value;
@@ -41,10 +40,6 @@ class StyledDropdown extends StatefulWidget {
   final bool toolbar;
   final IconData? prefixIcon;
   final double maxToolbarWidth;
-
-  /// 限制触发器 fitContent 宽度上限（默认 null 仍封顶 420）；
-  /// 设置后展开菜单与触发器左右同宽对齐（对齐 Upstream 紧凑筛选），长选项行内省略。
-  final double? maxFitWidth;
 
   @override
   State<StyledDropdown> createState() => _StyledDropdownState();
@@ -119,7 +114,7 @@ class _StyledDropdownState extends State<StyledDropdown> {
       width = math.max(width, painter.width);
       painter.dispose();
     }
-    return math.min(width + 54, widget.maxFitWidth ?? 420.0);
+    return math.min(width + 54, 420.0);
   }
 
   void _show() {
@@ -137,12 +132,10 @@ class _StyledDropdownState extends State<StyledDropdown> {
     final available = math.max(0.0, (openUp ? above - 6.0 : below - 6.0));
     final menuHeight = math.min(fullMenuHeight, available);
     final dy = openUp ? -(menuHeight + 6.0) : renderObject.size.height + 6.0;
-    final menuWidth = widget.maxFitWidth != null
-        ? renderObject.size.width
-        : math.max(
-            renderObject.size.width,
-            math.min(_maxOptionTextWidth() + 58, 420.0),
-          );
+    final menuWidth = math.max(
+      renderObject.size.width,
+      math.min(_maxOptionTextWidth() + 58, 420.0),
+    );
     _entry = OverlayEntry(
       builder: (_) => Stack(
         children: [

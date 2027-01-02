@@ -258,7 +258,7 @@ void main() {
     expect(follower, findsNothing, reason: '点击选项后菜单应关闭');
   });
 
-  testWidgets('maxFitWidth 限制触发器宽度且菜单与触发器左右同宽，长 label 省略仍可选中', (tester) async {
+  testWidgets('fitContent 触发器随最长选项撑宽封顶 420，菜单随框同宽且长 label 完整可选中', (tester) async {
     tester.view.physicalSize = const Size(1000, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -266,7 +266,7 @@ void main() {
     String? selected = 'a';
     final follower = find.byType(CompositedTransformFollower);
 
-    Future<void> pumpHost(double? maxFitWidth) => tester.pumpWidget(
+    await tester.pumpWidget(
       MaterialApp(
         theme: buildAppTheme(),
         home: Scaffold(
@@ -276,19 +276,20 @@ void main() {
               value: selected,
               options: const ['a', longLabel],
               fitContent: true,
-              maxFitWidth: maxFitWidth,
               onChanged: (value) => selected = value,
             ),
           ),
         ),
       ),
     );
-
-    await pumpHost(124);
     await tester.pumpAndSettle();
     final triggerWidth = tester.getSize(find.byType(StyledDropdown)).width;
-    expect(triggerWidth, lessThanOrEqualTo(124.0));
-    expect(triggerWidth, 124.0);
+    expect(
+      triggerWidth,
+      greaterThan(124.0),
+      reason: '触发器应随最长选项撑宽（Upstream 日志页规格），不应压窄截断',
+    );
+    expect(triggerWidth, lessThanOrEqualTo(420.0));
 
     await tester.tap(find.byType(StyledDropdown));
     await tester.pumpAndSettle();
@@ -296,10 +297,11 @@ void main() {
     final menuRect = tester.getRect(
       find.descendant(of: follower, matching: find.byType(Container)).first,
     );
+    expect(menuRect.width, greaterThanOrEqualTo(triggerWidth));
     expect(
       menuRect.width,
-      triggerWidth,
-      reason: '菜单应与触发器左右同宽对齐（Upstream 紧凑筛选规格）',
+      lessThanOrEqualTo(420.0),
+      reason: '菜单左右缘应跟随触发器宽度（Upstream 规格，w600 量宽略大于触发器 w400）',
     );
     final menuLabel = find.descendant(
       of: follower,
@@ -307,31 +309,12 @@ void main() {
     );
     expect(menuLabel, findsOneWidget);
     final paragraph = tester.renderObject<RenderParagraph>(menuLabel);
-    expect(paragraph.didExceedMaxLines, isTrue, reason: '同宽菜单内长 label 应行内省略');
+    expect(paragraph.didExceedMaxLines, isFalse, reason: '菜单内长 label 应完整显示不省略');
 
     await tester.tap(menuLabel);
     await tester.pumpAndSettle();
     expect(selected, longLabel);
     expect(follower, findsNothing);
-    expect(tester.takeException(), isNull);
-
-    // 不传 maxFitWidth 时默认仍封顶 420（长 label 宽度 + 54 超过 124），
-    // 菜单仍按选项自然宽展开，表单下拉不受同宽约束影响。
-    await pumpHost(null);
-    await tester.pumpAndSettle();
-    final defaultTriggerWidth = tester
-        .getSize(find.byType(StyledDropdown))
-        .width;
-    expect(defaultTriggerWidth, greaterThan(124.0));
-    expect(defaultTriggerWidth, lessThanOrEqualTo(420.0));
-    await tester.tap(find.byType(StyledDropdown));
-    await tester.pumpAndSettle();
-    expect(follower, findsOneWidget);
-    final defaultMenuRect = tester.getRect(
-      find.descendant(of: follower, matching: find.byType(Container)).first,
-    );
-    expect(defaultMenuRect.width, greaterThan(124.0));
-    expect(defaultMenuRect.width, greaterThanOrEqualTo(defaultTriggerWidth));
     expect(tester.takeException(), isNull);
   });
 }

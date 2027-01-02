@@ -185,7 +185,6 @@ void main() {
           expect(dd.labelOf!(dd.value!), entry.$3);
           expect(find.text(entry.$3), findsOneWidget);
           expect(dd.fitContent, isTrue);
-          expect(dd.maxFitWidth, 124.0);
           expect(dd.showValue, isTrue);
           expect(dd.toolbar, isFalse);
         }

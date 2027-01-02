@@ -365,7 +365,6 @@ class _LogsPageState extends State<LogsPage> {
               labelOf: (o) => o == 'all' ? '全部来源' : o,
               onChanged: (v) => setState(() => _sourceFilter = v ?? 'all'),
               fitContent: true,
-              maxFitWidth: 124,
             ),
             StyledDropdown(
               key: const ValueKey('logs-upstream-filter'),
@@ -374,7 +373,6 @@ class _LogsPageState extends State<LogsPage> {
               labelOf: (o) => o == 'all' ? '全部上游' : o,
               onChanged: (v) => setState(() => _upstreamFilter = v ?? 'all'),
               fitContent: true,
-              maxFitWidth: 124,
             ),
             StyledDropdown(
               key: const ValueKey('logs-model-filter'),
@@ -383,7 +381,6 @@ class _LogsPageState extends State<LogsPage> {
               labelOf: (o) => o == 'all' ? '全部模型' : o,
               onChanged: (v) => setState(() => _modelFilter = v ?? 'all'),
               fitContent: true,
-              maxFitWidth: 124,
             ),
             StyledDropdown(
               key: const ValueKey('logs-level-filter'),
@@ -392,7 +389,6 @@ class _LogsPageState extends State<LogsPage> {
               labelOf: (o) => _levelLabels[o] ?? o,
               onChanged: (v) => setState(() => _level = v ?? 'all'),
               fitContent: true,
-              maxFitWidth: 124,
             ),
             Tooltip(
               message: _follow ? '自动跟随：开（点击释放）' : '自动跟随：关（点击激活）',

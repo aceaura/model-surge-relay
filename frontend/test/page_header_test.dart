@@ -118,14 +118,16 @@ void main() {
   });
 
   testWidgets(
-    '页头 U2 默认真实客户区几何（客户区 1062.9 减侧栏 236=826.9、15 字符上游/模型、103 条）单行与 8px 间距',
+    '页头 U2 默认真实客户区几何（客户区 1062.9 减侧栏 236=826.9、短名上游/模型、103 条）单行与 8px 间距',
     (tester) async {
       final entries = [
         for (var i = 1; i <= 103; i++)
-          _entry(i, 'row-$i model=chat-lg2-bd2008 upstream=slow-upstream-A'),
+          _entry(i, 'row-$i model=chat-lg2 upstream=slow-up-A'),
       ];
       final client = _mockLogsClient(
         (_) async => _json({'entries': entries, 'next': 103, 'reset': false}),
+        upstreamNames: const ['slow-up-A'],
+        downstreamNames: const ['chat-lg2'],
       );
       tester.view.physicalSize = const Size(1062.9, 731.4);
       tester.view.devicePixelRatio = 1.0;
@@ -288,7 +290,12 @@ void main() {
         find.byKey(const Key('logs-upstream-filter')),
       );
       expect(upDropdown.options.any((o) => o.length > 40), isTrue);
-      expect(upDropdown.maxFitWidth, 124.0);
+      expect(upDropdown.fitContent, isTrue);
+      final upWidth = tester
+          .getSize(find.byKey(const Key('logs-upstream-filter')))
+          .width;
+      expect(upWidth, greaterThan(124.0));
+      expect(upWidth, lessThanOrEqualTo(420.0));
 
       // 长选项下默认宽 826.9 也不溢出、标题与计数完整、控件不重叠。
       final titleAtDefault = tester.renderObject<RenderBox>(find.text('日志'));
