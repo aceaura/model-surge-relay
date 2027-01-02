@@ -29,7 +29,7 @@ String retryConditionLabel(String condition) => switch (condition) {
   'status_429' => 'HTTP 429',
   'status_5xx' => 'HTTP 5xx',
   'status_402' => 'HTTP 402（欠费）',
-  'status_409' => 'HTTP 409（冲突/锁）',
+  'status_409' => 'HTTP 409（冲突）',
   'status_404' => 'HTTP 404（未找到）',
   _ => condition,
 };
