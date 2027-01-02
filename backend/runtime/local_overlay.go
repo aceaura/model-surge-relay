@@ -425,6 +425,15 @@ func (m *Manager) runWriteOp(ctx context.Context, upstreamID string, op localOp)
 	}
 	m.localMu.Unlock()
 
+	// Replay any outage backlog BEFORE committing this newer online op so each
+	// upstream's ops apply in chronological order (an older queued success must
+	// never clear a newer online failure's cooldown). Fast path is lock-free when
+	// unflushedCount==0; a failed flush opens the PG breaker so the online write
+	// below falls back to local enqueue instead of jumping the queue.
+	if m.Store != nil {
+		m.flushUnflushed(ctx)
+	}
+
 	var (
 		pgErr        error
 		committed    domain.Runtime
