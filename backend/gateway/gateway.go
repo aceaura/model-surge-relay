@@ -950,8 +950,10 @@ func failureCooldownFloor(result proxy.Result, rp *domain.RetryPolicyConfig) tim
 	if result.Billing || result.Status == http.StatusPaymentRequired {
 		floor = rp.BillingCooldownDuration()
 	}
-	if rl := rp.RateLimitMinCooldown(); rl > floor {
-		floor = rl
+	if result.Status == http.StatusTooManyRequests {
+		if rl := rp.RateLimitMinCooldown(); rl > floor {
+			floor = rl
+		}
 	}
 	return floor
 }
