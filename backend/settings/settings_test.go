@@ -76,7 +76,6 @@ func TestValidateGatewayKey(t *testing.T) {
 		})
 	}
 	in := validInput()
-	in.CaptureBodies = true
 	if err := Validate(in, "management-secret"); err != nil {
 		t.Fatalf("valid input rejected: %v", err)
 	}

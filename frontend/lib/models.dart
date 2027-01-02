@@ -2300,7 +2300,6 @@ class AppSettings {
     this.cooldownDurationSeconds = 60,
     this.responseHeaderTimeoutSeconds = 60,
     this.streamIdleTimeoutSeconds = 120,
-    this.captureBodies = true,
     this.upstreamAutoCheck = true,
     this.upstreamCheckTimeoutSeconds = 15,
     this.updatedAt,
@@ -2311,7 +2310,6 @@ class AppSettings {
   final int cooldownDurationSeconds;
   final int responseHeaderTimeoutSeconds;
   final int streamIdleTimeoutSeconds;
-  final bool captureBodies;
   final bool upstreamAutoCheck;
   final int upstreamCheckTimeoutSeconds;
   final DateTime? updatedAt;
@@ -2325,7 +2323,6 @@ class AppSettings {
       60,
     ),
     streamIdleTimeoutSeconds: _intOr(json['stream_idle_timeout_seconds'], 120),
-    captureBodies: _bool(json['capture_bodies']),
     upstreamAutoCheck: json['upstream_auto_check'] is bool
         ? json['upstream_auto_check'] as bool
         : true,
@@ -2342,7 +2339,6 @@ class AppSettings {
     'cooldown_duration_seconds': cooldownDurationSeconds,
     'response_header_timeout_seconds': responseHeaderTimeoutSeconds,
     'stream_idle_timeout_seconds': streamIdleTimeoutSeconds,
-    'capture_bodies': captureBodies,
     'upstream_auto_check': upstreamAutoCheck,
     'upstream_check_timeout_seconds': upstreamCheckTimeoutSeconds,
     'updated_at': _dateText(updatedAt),
@@ -2354,7 +2350,6 @@ class AppSettings {
     'cooldown_duration_seconds': cooldownDurationSeconds,
     'response_header_timeout_seconds': responseHeaderTimeoutSeconds,
     'stream_idle_timeout_seconds': streamIdleTimeoutSeconds,
-    'capture_bodies': captureBodies,
     'upstream_auto_check': upstreamAutoCheck,
     'upstream_check_timeout_seconds': upstreamCheckTimeoutSeconds,
   };
@@ -2365,7 +2360,6 @@ class AppSettings {
     int? cooldownDurationSeconds,
     int? responseHeaderTimeoutSeconds,
     int? streamIdleTimeoutSeconds,
-    bool? captureBodies,
     bool? upstreamAutoCheck,
     int? upstreamCheckTimeoutSeconds,
     DateTime? updatedAt,
@@ -2378,7 +2372,6 @@ class AppSettings {
         responseHeaderTimeoutSeconds ?? this.responseHeaderTimeoutSeconds,
     streamIdleTimeoutSeconds:
         streamIdleTimeoutSeconds ?? this.streamIdleTimeoutSeconds,
-    captureBodies: captureBodies ?? this.captureBodies,
     upstreamAutoCheck: upstreamAutoCheck ?? this.upstreamAutoCheck,
     upstreamCheckTimeoutSeconds:
         upstreamCheckTimeoutSeconds ?? this.upstreamCheckTimeoutSeconds,

@@ -105,15 +105,15 @@ void main() {
     expect(find.text('请输入有效的 http:// 或 https:// 服务地址'), findsOneWidget);
   });
 
-  testWidgets('已连接页展示摘要卡与五个可折叠分区', (tester) async {
+  testWidgets('已连接页展示摘要卡与四个可折叠分区', (tester) async {
     await pumpConnectedSettings(tester);
 
-    expect(find.byType(CollapsibleSection), findsNWidgets(5));
+    expect(find.byType(CollapsibleSection), findsNWidgets(4));
     expect(find.byKey(const Key('settings-summary-gateway')), findsOneWidget);
     expect(find.byKey(const Key('settings-summary-admin')), findsOneWidget);
     expect(find.byKey(const Key('settings-summary-redis')), findsOneWidget);
     expect(find.byKey(const Key('settings-summary-updated')), findsOneWidget);
-    for (final title in ['网关', '健康与超时', '日志', '连接', '环境变量']) {
+    for (final title in ['网关', '健康与超时', '连接', '环境变量']) {
       expect(find.text(title), findsOneWidget);
     }
     expect(find.text('已连接'), findsOneWidget);
@@ -442,7 +442,6 @@ http.Response settingsResponse() => http.Response(
       'cooldown_duration_seconds': 60,
       'response_header_timeout_seconds': 60,
       'stream_idle_timeout_seconds': 120,
-      'capture_bodies': false,
       'updated_at': '2026-12-31T08:00:00Z',
     },
     'env': [

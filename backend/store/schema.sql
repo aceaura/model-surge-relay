@@ -324,7 +324,6 @@ BEGIN
             ('system_settings', 'cooldown_threshold', 'integer'),
             ('system_settings', 'cooldown_duration_seconds', 'integer'),
             ('system_settings', 'response_header_timeout_seconds', 'integer'),
-            ('system_settings', 'capture_bodies', 'boolean'),
             ('system_settings', 'updated_at', 'timestamp with time zone'),
             ('request_logs', 'id', 'text'),
             ('request_logs', 'created_at', 'timestamp with time zone'),
@@ -436,7 +435,6 @@ CREATE TABLE IF NOT EXISTS system_settings (
     cooldown_threshold            INT NOT NULL CHECK (cooldown_threshold BETWEEN 1 AND 100),
     cooldown_duration_seconds     INT NOT NULL CHECK (cooldown_duration_seconds BETWEEN 1 AND 3600),
     response_header_timeout_seconds INT NOT NULL CHECK (response_header_timeout_seconds BETWEEN 1 AND 600),
-    capture_bodies                BOOLEAN NOT NULL DEFAULT true,
     upstream_auto_check           BOOLEAN NOT NULL DEFAULT TRUE,
     upstream_check_timeout_seconds INT NOT NULL DEFAULT 15 CHECK (upstream_check_timeout_seconds BETWEEN 1 AND 60),
     updated_at                    TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -546,6 +544,10 @@ ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS upstream_check_timeout_seco
 -- Request logs follow the Upstream standard: kept until explicitly cleared,
 -- never purged by age. Drop the legacy retention knob from older databases.
 ALTER TABLE system_settings DROP COLUMN IF EXISTS log_retention_days;
+
+-- Body capture follows the Upstream always-on standard: not a setting.
+-- Drop the legacy toggle from older databases.
+ALTER TABLE system_settings DROP COLUMN IF EXISTS capture_bodies;
 
 CREATE TABLE IF NOT EXISTS policy_revisions (
     id         TEXT PRIMARY KEY,

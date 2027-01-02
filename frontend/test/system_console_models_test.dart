@@ -10,7 +10,6 @@ void main() {
         'cooldown_duration_seconds': 90,
         'response_header_timeout_seconds': 45,
         'stream_idle_timeout_seconds': 120,
-        'capture_bodies': true,
         'upstream_auto_check': false,
         'upstream_check_timeout_seconds': 25,
         'updated_at': '2026-12-19T10:00:00.000Z',
@@ -43,8 +42,8 @@ void main() {
     expect(response.env.first.isSet, isTrue);
     expect(response.derived.redisCacheTtlSeconds, 300);
     expect(
-      response.settings.copyWith(captureBodies: false).captureBodies,
-      isFalse,
+      response.settings.copyWith(upstreamAutoCheck: true).upstreamAutoCheck,
+      isTrue,
     );
   });
 

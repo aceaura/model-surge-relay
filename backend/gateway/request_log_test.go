@@ -223,7 +223,7 @@ func TestRequestLogsCoverRoutingOutcomes(t *testing.T) {
 	})
 }
 
-func TestExternalRequestCannotSpoofChatSourceAndCaptureDefaultsOff(t *testing.T) {
+func TestExternalRequestCannotSpoofChatSourceAndCaptureAlwaysRedacted(t *testing.T) {
 	f := newFixture(t, 3)
 	capture := captureRequestLogs(f)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -241,14 +241,15 @@ func TestExternalRequestCannotSpoofChatSourceAndCaptureDefaultsOff(t *testing.T)
 		t.Fatalf("response/logs = %d %+v", response.Code, capture.snapshot())
 	}
 	log := capture.snapshot()[0]
-	if log.Source != "gateway" || log.RequestBody != nil || log.ResponseBody != "" {
-		t.Fatalf("source/default capture = %+v", log)
+	// 采集对齐 Upstream 常开：摘要恒存在，但必须脱敏限长。
+	if log.Source != "gateway" || log.RequestBody == nil || log.ResponseBody == "" {
+		t.Fatalf("source/always-on capture = %+v", log)
 	}
 	raw, err := json.Marshal(log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(raw), "private-body") {
-		t.Fatalf("default-disabled capture leaked body: %s", raw)
+		t.Fatalf("always-on capture leaked body: %s", raw)
 	}
 }

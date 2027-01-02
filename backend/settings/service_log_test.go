@@ -143,7 +143,7 @@ func TestSettingsSyncOnceDeferredRecoveredAndAppliedOrdering(t *testing.T) {
 	if rec.Level != "info" || rec.Source != "server" || rec.Message != "settings sync recovered" {
 		t.Fatalf("recovered entry = %+v", rec)
 	}
-	wantApplied := "applied settings capture_bodies=false cooldown_duration_seconds=60 cooldown_threshold=5 gateway_key=changed origin=sync response_header_timeout_seconds=30 stream_idle_timeout_seconds=60"
+	wantApplied := "applied settings cooldown_duration_seconds=60 cooldown_threshold=5 gateway_key=changed origin=sync response_header_timeout_seconds=30 stream_idle_timeout_seconds=60"
 	if applied.Level != "info" || applied.Source != "proxy" || applied.Message != wantApplied {
 		t.Fatalf("applied sync message =\n%q\nwant\n%q", applied.Message, wantApplied)
 	}

@@ -847,14 +847,13 @@ void main() {
       expect(draft.toWriteJson()['max_concurrency'], 8);
     });
 
-    test('AppSettings toWriteJson 恰含 9 键且 SettingsResponse 解析 log_writer', () {
+    test('AppSettings toWriteJson 恰含 7 键且 SettingsResponse 解析 log_writer', () {
       final settings = AppSettings.fromJson(const {
         'gateway_key': 'sk-g',
         'cooldown_threshold': 5,
         'cooldown_duration_seconds': 30,
         'response_header_timeout_seconds': 45,
         'stream_idle_timeout_seconds': 180,
-        'capture_bodies': true,
         'upstream_auto_check': false,
         'upstream_check_timeout_seconds': 20,
         'updated_at': '2026-12-24T08:00:00Z',
@@ -869,7 +868,6 @@ void main() {
         'cooldown_duration_seconds',
         'response_header_timeout_seconds',
         'stream_idle_timeout_seconds',
-        'capture_bodies',
         'upstream_auto_check',
         'upstream_check_timeout_seconds',
       });

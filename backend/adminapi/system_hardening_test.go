@@ -373,8 +373,8 @@ func TestSettingsStreamIdleTimeoutAdminAPI(t *testing.T) {
 	if err := json.Unmarshal(encodedBase, &rawMap); err != nil {
 		t.Fatal(err)
 	}
-	if len(rawMap) != 8 {
-		t.Fatalf("settings.Input marshaled to %d keys, want 8: %v", len(rawMap), rawMap)
+	if len(rawMap) != 7 {
+		t.Fatalf("settings.Input marshaled to %d keys, want 7: %v", len(rawMap), rawMap)
 	}
 	rawMap["updated_at"] = time.Now().UTC().Format(time.RFC3339)
 	if resp := systemRequest(t, handler, http.MethodPut, "/admin/settings", rawMap, true); resp.Code != http.StatusBadRequest {
@@ -384,5 +384,10 @@ func TestSettingsStreamIdleTimeoutAdminAPI(t *testing.T) {
 	rawMap["log_retention_days"] = 7
 	if resp := systemRequest(t, handler, http.MethodPut, "/admin/settings", rawMap, true); resp.Code != http.StatusBadRequest {
 		t.Fatalf("PUT with removed log_retention_days = %d, want 400", resp.Code)
+	}
+	delete(rawMap, "log_retention_days")
+	rawMap["capture_bodies"] = true
+	if resp := systemRequest(t, handler, http.MethodPut, "/admin/settings", rawMap, true); resp.Code != http.StatusBadRequest {
+		t.Fatalf("PUT with removed capture_bodies = %d, want 400", resp.Code)
 	}
 }

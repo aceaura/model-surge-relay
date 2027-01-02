@@ -57,7 +57,6 @@ func TestLoadSeedsOnlyAbsentRowAndApplyPersists(t *testing.T) {
 	in.CooldownThreshold = 8
 	in.CooldownDurationSeconds = 120
 	in.ResponseHeaderTimeoutSeconds = 30
-	in.CaptureBodies = true
 	applied, err := service.Apply(ctx, in)
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +118,6 @@ func TestConcurrentApplyIsSerializedAndMatchesDatabase(t *testing.T) {
 			in.CooldownThreshold = index + 1
 			in.CooldownDurationSeconds = index + 1
 			in.ResponseHeaderTimeoutSeconds = index + 1
-			in.CaptureBodies = index%2 == 0
 			_, err := service.Apply(ctx, in)
 			errs <- err
 		}(i)

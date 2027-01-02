@@ -42,6 +42,10 @@ func TestPreFeatureSchemaMigrationKeepsMixedPolicyAndSeedsSettingsDefaults(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Emulate the legacy capture toggle column so the old row insert below works.
+	if _, err := st.Pool().Exec(ctx, `ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS capture_bodies BOOLEAN NOT NULL DEFAULT false`); err != nil {
+		t.Fatalf("add legacy capture column: %v", err)
+	}
 	if _, err := st.Pool().Exec(ctx, `INSERT INTO system_settings
 		(id, gateway_key, cooldown_threshold, cooldown_duration_seconds,
 		 response_header_timeout_seconds, stream_idle_timeout_seconds, capture_bodies, updated_at)
@@ -91,6 +95,14 @@ func TestPreFeatureSchemaMigrationKeepsMixedPolicyAndSeedsSettingsDefaults(t *te
 	}
 	if retentionCols != 0 {
 		t.Fatal("migration must drop the legacy log_retention_days column")
+	}
+	var captureCols int
+	if err := migrated.Pool().QueryRow(ctx, `SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'system_settings' AND column_name = 'capture_bodies'`).Scan(&captureCols); err != nil {
+		t.Fatal(err)
+	}
+	if captureCols != 0 {
+		t.Fatal("migration must drop the legacy capture_bodies column")
 	}
 
 	gotPol, err := migrated.GetPolicy(ctx, p.ID)

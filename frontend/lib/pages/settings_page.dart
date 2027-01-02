@@ -55,7 +55,6 @@ class _SettingsPageState extends State<SettingsPage> {
   LogWriterStats _logWriterStats = const LogWriterStats();
   List<EnvEntry> _env = const [];
   SettingsDerived? _derived;
-  bool _captureBodies = true;
   bool _upstreamAutoCheck = true;
   bool _revealGatewayKey = false;
   bool _loading = false;
@@ -158,7 +157,6 @@ class _SettingsPageState extends State<SettingsPage> {
     _cooldownDuration.text = '${settings.cooldownDurationSeconds}';
     _responseHeaderTimeout.text = '${settings.responseHeaderTimeoutSeconds}';
     _streamIdleTimeout.text = '${settings.streamIdleTimeoutSeconds}';
-    _captureBodies = settings.captureBodies;
     _upstreamAutoCheck = settings.upstreamAutoCheck;
     _upstreamCheckTimeout.text = '${settings.upstreamCheckTimeoutSeconds}';
     _serverErrors.clear();
@@ -173,7 +171,6 @@ class _SettingsPageState extends State<SettingsPage> {
         _responseHeaderTimeout.text !=
             '${settings.responseHeaderTimeoutSeconds}' ||
         _streamIdleTimeout.text != '${settings.streamIdleTimeoutSeconds}' ||
-        _captureBodies != settings.captureBodies ||
         _upstreamAutoCheck != settings.upstreamAutoCheck ||
         _upstreamCheckTimeout.text != '${settings.upstreamCheckTimeoutSeconds}';
   }
@@ -263,7 +260,6 @@ class _SettingsPageState extends State<SettingsPage> {
           cooldownDurationSeconds: int.parse(_cooldownDuration.text),
           responseHeaderTimeoutSeconds: int.parse(_responseHeaderTimeout.text),
           streamIdleTimeoutSeconds: int.parse(_streamIdleTimeout.text),
-          captureBodies: _captureBodies,
           upstreamAutoCheck: _upstreamAutoCheck,
           upstreamCheckTimeoutSeconds: int.parse(_upstreamCheckTimeout.text),
         ),
@@ -408,14 +404,6 @@ class _SettingsPageState extends State<SettingsPage> {
             title: '健康与超时',
             subtitle: '失败冷却阈值、冷却时长、响应头与流空闲超时',
             child: _healthSection(),
-          ),
-          const SizedBox(height: 14),
-          CollapsibleSection(
-            key: const Key('settings-section-logs'),
-            icon: Icons.article_outlined,
-            title: '日志',
-            subtitle: '请求内容采集',
-            child: _logsSection(),
           ),
           const SizedBox(height: 14),
           _logWriterCard(),
@@ -786,23 +774,6 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         ),
       ),
-    );
-  }
-
-  Widget _logsSection() {
-    return Column(
-      children: [
-        SwitchListTile(
-          key: const Key('settings-capture-bodies-switch'),
-          value: _captureBodies,
-          onChanged: _saving
-              ? null
-              : (value) => setState(() => _captureBodies = value),
-          contentPadding: EdgeInsets.zero,
-          title: const Text('记录请求与响应内容'),
-          subtitle: const Text('默认开启；采集时会脱敏并限制采集大小'),
-        ),
-      ],
     );
   }
 

@@ -423,11 +423,10 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 	if s.Settings != nil {
 		attempt.StreamIdleTimeout = func() time.Duration { return s.Settings.Current().StreamIdleTimeout }
 	}
-	if s.Settings != nil && s.Settings.Current().CaptureBodies {
-		capturedRequest = reqlog.RedactRequest(raw)
-		capture = reqlog.NewLimitedBuffer(64 << 10)
-		attempt.Capture = capture
-	}
+	// 请求/响应内容采集对齐 Upstream 常开：不作为配置项，恒保存脱敏限长摘要。
+	capturedRequest = reqlog.RedactRequest(raw)
+	capture = reqlog.NewLimitedBuffer(64 << 10)
+	attempt.Capture = capture
 	for {
 		if entry.Attempts > 0 {
 			// 每次重选前刷新冷却与半开状态：前序尝试的冷却（含 Retry-After、阈值冷却）

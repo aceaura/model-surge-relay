@@ -21,7 +21,6 @@ type Settings struct {
 	CooldownDuration      time.Duration `json:"-"`
 	ResponseHeaderTimeout time.Duration `json:"-"`
 	StreamIdleTimeout     time.Duration `json:"-"`
-	CaptureBodies         bool          `json:"capture_bodies"`
 	UpstreamAutoCheck     bool          `json:"upstream_auto_check"`
 	UpstreamCheckTimeout  time.Duration `json:"-"`
 	UpdatedAt             time.Time     `json:"updated_at"`
@@ -34,7 +33,6 @@ type Input struct {
 	CooldownDurationSeconds      int    `json:"cooldown_duration_seconds"`
 	ResponseHeaderTimeoutSeconds int    `json:"response_header_timeout_seconds"`
 	StreamIdleTimeoutSeconds     int    `json:"stream_idle_timeout_seconds"`
-	CaptureBodies                bool   `json:"capture_bodies"`
 	UpstreamAutoCheck            bool   `json:"upstream_auto_check"`
 	UpstreamCheckTimeoutSeconds  int    `json:"upstream_check_timeout_seconds"`
 }
@@ -47,7 +45,6 @@ func (s Settings) Input() Input {
 		CooldownDurationSeconds:      int(s.CooldownDuration / time.Second),
 		ResponseHeaderTimeoutSeconds: int(s.ResponseHeaderTimeout / time.Second),
 		StreamIdleTimeoutSeconds:     streamIdleSeconds(s.StreamIdleTimeout),
-		CaptureBodies:                s.CaptureBodies,
 		UpstreamAutoCheck:            s.UpstreamAutoCheck,
 		UpstreamCheckTimeoutSeconds:  upstreamCheckSeconds(s.UpstreamCheckTimeout),
 	}
@@ -122,7 +119,6 @@ func settingsFromInput(in Input, updatedAt time.Time) Settings {
 		CooldownDuration:      time.Duration(in.CooldownDurationSeconds) * time.Second,
 		ResponseHeaderTimeout: time.Duration(in.ResponseHeaderTimeoutSeconds) * time.Second,
 		StreamIdleTimeout:     time.Duration(idleSeconds) * time.Second,
-		CaptureBodies:         in.CaptureBodies,
 		UpstreamAutoCheck:     in.UpstreamAutoCheck,
 		UpstreamCheckTimeout:  time.Duration(probeSeconds) * time.Second,
 		UpdatedAt:             updatedAt,
