@@ -121,6 +121,17 @@ func ValidateNonStreamBody(body []byte, contentType string) (valid bool, billing
 		return false, false, 0
 	}
 	lowerCT := strings.ToLower(contentType)
+	probe := trimmed
+	if len(probe) > 32 {
+		probe = probe[:32]
+	}
+	head := strings.ToLower(string(probe))
+	// An HTML document (WAF challenge / reverse-proxy error interstitial) is never a
+	// valid chat completion even when served with 200, text/plain or missing CT.
+	if strings.Contains(lowerCT, "text/html") || strings.Contains(lowerCT, "application/xhtml") ||
+		strings.HasPrefix(head, "<!doctype html") || strings.HasPrefix(head, "<html") {
+		return false, false, 0
+	}
 	if !strings.Contains(lowerCT, "json") && trimmed[0] != '{' {
 		return true, false, 0
 	}
