@@ -995,9 +995,23 @@ func ruleNumber(value any) (*big.Rat, bool, error) {
 	default:
 		return nil, false, nil
 	}
+	// Guard against decimal expansion bombs like 1e1000000000 reaching big.Rat.SetString
+	// (which materializes 10^exp as an integer of exp digits).
+	if len(text) > 128 {
+		return nil, true, fmt.Errorf("numeric literal too long for rule comparison")
+	}
+	if idx := strings.IndexAny(text, "eE"); idx >= 0 {
+		exp, err := strconv.ParseInt(text[idx+1:], 10, 32)
+		if err != nil || exp > 10000 || exp < -10000 {
+			return nil, true, fmt.Errorf("numeric exponent out of supported range")
+		}
+	}
 	rational := new(big.Rat)
 	if _, ok := rational.SetString(text); !ok {
 		return nil, true, fmt.Errorf("invalid number %q", text)
+	}
+	if rational.Num().BitLen() > 131072 || rational.Denom().BitLen() > 131072 {
+		return nil, true, fmt.Errorf("numeric magnitude out of supported range")
 	}
 	return rational, true, nil
 }
