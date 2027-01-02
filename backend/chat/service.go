@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -26,6 +27,9 @@ type Service struct {
 	routes  RouteLookup
 	gateway Gateway
 	now     func() time.Time
+
+	sendLocksMu sync.Mutex
+	sendLocks   map[string]chan struct{}
 }
 
 // New constructs a PostgreSQL-backed chat service. store.Store satisfies
@@ -90,6 +94,25 @@ func (s *Service) ClearMessages(ctx context.Context, id string) error {
 func (s *Service) Send(ctx context.Context, id string, in SendInput) ([]Message, error) {
 	if err := validateAttachments(in.Content, in.Attachments); err != nil {
 		return nil, err
+	}
+	// Serialize turns of the same conversation so history read, upstream call and
+	// user/assistant persistence cannot interleave into u1,u2,a2,a1 orderings.
+	// Different sessions still run concurrently; queue wait honors ctx cancel.
+	s.sendLocksMu.Lock()
+	if s.sendLocks == nil {
+		s.sendLocks = make(map[string]chan struct{})
+	}
+	sem := s.sendLocks[id]
+	if sem == nil {
+		sem = make(chan struct{}, 1)
+		s.sendLocks[id] = sem
+	}
+	s.sendLocksMu.Unlock()
+	select {
+	case sem <- struct{}{}:
+		defer func() { <-sem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 	session, err := s.repo.getSession(ctx, id)
 	if err != nil {
