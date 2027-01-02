@@ -76,8 +76,15 @@ class ApiClient {
     Map<String, String>? query,
     Duration? timeout,
   }) async {
-    final request = http.Request(method, _uri(path, query))
-      ..headers.addAll(_headers);
+    // 放弃请求时必须连带中止底层连接：只给 Future 加 timeout 会让 socket 与
+    // 在途响应流一直挂着，轮询场景下不断堆积。abortTrigger 由 http 客户端落实
+    // （IOClient 中止请求、BrowserClient 触发 AbortController）。
+    final abort = Completer<void>();
+    final request = http.AbortableRequest(
+      method,
+      _uri(path, query),
+      abortTrigger: abort.future,
+    )..headers.addAll(_headers);
     if (body != null) request.body = jsonEncode(body);
 
     http.Response response;
@@ -90,11 +97,13 @@ class ApiClient {
         return http.Response.fromStream(streamed);
       }().timeout(effectiveTimeout);
     } on TimeoutException {
+      if (!abort.isCompleted) abort.complete();
       throw UnreachableException(
         baseUrl,
         '请求超过 ${effectiveTimeout.inSeconds} 秒未返回：服务端可能仍在处理，请勿立即重复提交',
       );
     } catch (_) {
+      if (!abort.isCompleted) abort.complete();
       throw UnreachableException(baseUrl, '无法连接服务：$baseUrl');
     }
 
