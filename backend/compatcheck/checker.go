@@ -31,7 +31,7 @@ const (
 	maxResponseBody    = 256 << 10
 	maxDetailRunes     = 512
 	maxRedirects       = 3
-	logSource          = "compatcheck"
+	logSource          = "check"
 	itemProtocolEndpt  = "protocol_endpoint"
 	itemAuth           = "auth"
 	itemModel          = "model"
