@@ -425,6 +425,14 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		attempt.Capture = capture
 	}
 	for {
+		if entry.Attempts > 0 {
+			// 每次重选前刷新冷却与半开状态：前序尝试的冷却（含 Retry-After、阈值冷却）
+			// 已同步写入 PG，同时反映并发请求刚写入的冷却与退避期内的恢复变化；
+			// 读取失败时保留上一份快照兜底，不中断重试。
+			if freshStates, stErr := s.Runtime.StatesForRouting(r.Context()); stErr == nil && freshStates != nil {
+				states = freshStates
+			}
+		}
 		mergedExcluded := make(map[string]bool, len(tried)+len(unavailable))
 		for id := range tried {
 			mergedExcluded[id] = true
