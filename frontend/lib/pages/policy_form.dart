@@ -2252,6 +2252,8 @@ class _PolicyFormState extends State<PolicyForm> {
     if (_dryRunBusy) return;
     final body = await _dryRunRequestBody();
     if (body == null || !mounted) return;
+    final policyId = widget.editing?.id;
+    if (policyId != null && policyId.isNotEmpty) body['policy_id'] = policyId;
     setState(() {
       _dryRunBusy = true;
       _dryRunError = null;

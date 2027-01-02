@@ -253,6 +253,7 @@ void main() {
     final dryRunBody = jsonDecode(dryRunRequest.body) as Map<String, dynamic>;
     expect(dryRunBody.keys, containsAll(<String>['policy', 'protocol']));
     expect(dryRunBody['protocol'], isA<String>());
+    expect(dryRunBody['policy_id'], 'p1');
     final policyMap = (dryRunBody['policy'] as Map).cast<String, dynamic>();
     expect(
       policyMap.keys,
