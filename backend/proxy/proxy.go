@@ -289,7 +289,9 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 	// 仅在缺省 Content-Type 或 text/plain 时保留请求级 stream 兜底以兼容极简 SSE 服务。
 	lowerCT := strings.ToLower(strings.TrimSpace(response.Header.Get("Content-Type")))
 	streaming := strings.HasPrefix(lowerCT, "text/event-stream") || (stream && (lowerCT == "" || strings.HasPrefix(lowerCT, "text/plain")))
-	bufferNonStream := response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices && !streaming && a.RetryPolicy.BadBody
+	bufferNonStream := response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices &&
+		response.StatusCode != http.StatusNoContent && response.StatusCode != http.StatusResetContent &&
+		!streaming && a.RetryPolicy.BadBody
 	commitNow := !bufferNonStream
 	if commitNow {
 		copyResponseHeaders(w.Header(), response.Header)
