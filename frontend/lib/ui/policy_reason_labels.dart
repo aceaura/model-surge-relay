@@ -28,10 +28,16 @@ String retryPolicySummaryLabel(RetryPolicyConfig policy) {
   final respectText = respect
       ? '尊重 Retry-After（单次等待 ≤ ${policy.maxWaitMs}ms，401/403 零退避）'
       : '不等待 Retry-After（单次等待 ≤ ${policy.maxWaitMs}ms）';
+  final billingSecs = policy.billingCooldownSeconds ?? 1800;
+  final rateLimitSecs = policy.rateLimitCooldownSeconds ?? 0;
+  final secondPass = policy.allowSecondPass ?? true;
   return [
     if (limits.isNotEmpty) '分类上限：${limits.join('、')}' else '分类上限：不限',
     backoffText,
     respectText,
+    billingSecs == 0 ? '欠费冷却已关闭' : '欠费冷却 ${billingSecs}s',
+    if (rateLimitSecs > 0) '429 最小冷却 ${rateLimitSecs}s' else '429 最小冷却 0s',
+    secondPass ? '二轮重试开启' : '二轮重试关闭',
   ].join('；');
 }
 

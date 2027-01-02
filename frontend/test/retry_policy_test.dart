@@ -121,6 +121,22 @@ void main() {
     expect(text, contains('1200ms'));
   });
 
+  test('retryPolicySummaryLabel 覆盖欠费冷却、429 最小冷却与二轮重试开关', () {
+    final defaultsLabel = retryPolicySummaryLabel(RetryPolicyConfig());
+    expect(defaultsLabel, contains('欠费冷却 1800s'));
+    expect(defaultsLabel, contains('429 最小冷却 0s'));
+    expect(defaultsLabel, contains('二轮重试开启'));
+
+    final customLabel = retryPolicySummaryLabel(const RetryPolicyConfig(
+      billingCooldownSeconds: 60,
+      rateLimitCooldownSeconds: 45,
+      allowSecondPass: false,
+    ));
+    expect(customLabel, contains('欠费冷却 60s'));
+    expect(customLabel, contains('429 最小冷却 45s'));
+    expect(customLabel, contains('二轮重试关闭'));
+  });
+
   testWidgets('默认关闭且折叠；开启后填写完整参数保存到 config.retry_policy', (tester) async {
     final writes = <Map<String, dynamic>>[];
     final dirtyStates = <bool>[];
