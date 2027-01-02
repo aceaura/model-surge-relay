@@ -147,10 +147,28 @@ func (s *Store) cachedRoutes(ctx context.Context) ([]routeDownstream, error) {
 	return cache.ReadThroughLocked(ctx, s.cache, RoutesCacheKey, func(locked func() error) error {
 		return s.routeCacheLock(ctx, func(tx pgx.Tx) error {
 			routeTx = tx
+			defer func() { routeTx = nil }()
 			return locked()
 		})
 	}, func() ([]routeDownstream, error) {
-		return s.loadRoutes(ctx, routeTx)
+		if routeTx != nil {
+			return s.loadRoutes(ctx, routeTx)
+		}
+		// Direct fallback path (Redis degraded, cache lock intentionally skipped):
+		// load authoritative routes in its own bounded read-only transaction.
+		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		loaded, err := s.loadRoutes(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+		return loaded, nil
 	})
 }
 
