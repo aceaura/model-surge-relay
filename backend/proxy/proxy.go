@@ -284,9 +284,11 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 		}
 	}
 
-	// 非 2xx 和流式响应立即提交响应头（非 2xx 透传与流式客户端即时读取/取消契约不可破坏）；
-	// 仅 2xx 非流式响应缓冲到完整 JSON 校验通过后再提交响应头。
-	streaming := stream || strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream")
+	// 以实际上游 Content-Type 判定 SSE 流：显式 application/json 等非 SSE 响应即使客户端
+	// 请求了 stream=true 也按非流式处理（不要求 [DONE] 终止符、按 JSON 解析用量）；
+	// 仅在缺省 Content-Type 或 text/plain 时保留请求级 stream 兜底以兼容极简 SSE 服务。
+	lowerCT := strings.ToLower(strings.TrimSpace(response.Header.Get("Content-Type")))
+	streaming := strings.HasPrefix(lowerCT, "text/event-stream") || (stream && (lowerCT == "" || strings.HasPrefix(lowerCT, "text/plain")))
 	bufferNonStream := response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices && !streaming && a.RetryPolicy.BadBody
 	commitNow := !bufferNonStream
 	if commitNow {
