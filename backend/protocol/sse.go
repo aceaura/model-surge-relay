@@ -42,14 +42,40 @@ func (o *sseObserver) Observe(chunk []byte) {
 	}
 	o.buffer = append(o.buffer, chunk...)
 	for {
-		index := bytes.IndexByte(o.buffer, '\n')
-		if index < 0 {
+		line, ok := o.nextLine(false)
+		if !ok {
 			return
 		}
-		line := string(bytes.TrimSuffix(o.buffer[:index], []byte{'\r'}))
-		o.buffer = append(o.buffer[:0], o.buffer[index+1:]...)
 		o.consumeLine(line)
 	}
+}
+
+// nextLine extracts one SSE line terminated by LF, CRLF or bare CR (all three are
+// valid per the SSE specification). On non-final reads a trailing CR is held back
+// until the next byte arrives so a chunk-split CRLF never injects a fake blank line.
+func (o *sseObserver) nextLine(final bool) (string, bool) {
+	for i := 0; i < len(o.buffer); i++ {
+		b := o.buffer[i]
+		if b != '\n' && b != '\r' {
+			continue
+		}
+		if b == '\r' && i+1 == len(o.buffer) && !final {
+			return "", false
+		}
+		line := string(o.buffer[:i])
+		advance := i + 1
+		if b == '\r' && advance < len(o.buffer) && o.buffer[advance] == '\n' {
+			advance++
+		}
+		o.buffer = append(o.buffer[:0], o.buffer[advance:]...)
+		return line, true
+	}
+	if final && len(o.buffer) > 0 {
+		line := string(o.buffer)
+		o.buffer = nil
+		return line, true
+	}
+	return "", false
 }
 
 func (o *sseObserver) consumeLine(line string) {
@@ -120,9 +146,11 @@ func (o *sseObserver) Finish() {
 		return
 	}
 	o.finished = true
-	if len(o.buffer) != 0 {
-		line := string(bytes.TrimSuffix(o.buffer, []byte{'\r'}))
-		o.buffer = nil
+	for {
+		line, ok := o.nextLine(true)
+		if !ok {
+			break
+		}
 		o.consumeLine(line)
 	}
 	o.dispatch()
