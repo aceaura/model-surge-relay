@@ -361,7 +361,9 @@ func (s *Server) executeDryRun(ctx context.Context, route domain.Route, params d
 		raw = json.RawMessage(`{}`)
 	}
 	var bodyMap map[string]any
-	if err := json.Unmarshal(raw, &bodyMap); err != nil || bodyMap == nil {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	if err := dec.Decode(&bodyMap); err != nil || bodyMap == nil {
 		return nil, apperr.Field(apperr.InvalidRequest, "body", "invalid native request body")
 	}
 	if model, ok := bodyMap["model"].(string); !ok || model == "" {
