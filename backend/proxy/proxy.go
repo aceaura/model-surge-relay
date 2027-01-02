@@ -140,6 +140,12 @@ func newNativeTransport(responseHeaderTimeout time.Duration) *http.Transport {
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: responseHeaderTimeout,
 		ExpectContinueTimeout: time.Second,
+		// Bare http.Transport defaults MaxIdleConnsPerHost to 2, recycling most
+		// connections after a burst and forcing repeated TCP/TLS handshakes on
+		// the next wave. Keep enough idle connections warm for concurrent LLM traffic.
+		MaxIdleConns:        256,
+		MaxIdleConnsPerHost: 64,
+		IdleConnTimeout:     90 * time.Second,
 	}
 }
 
