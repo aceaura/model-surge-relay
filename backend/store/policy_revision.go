@@ -186,8 +186,26 @@ func strategyConfigDiffSummary(before, after *domain.StrategyConfig) []string {
 	if b.RetryBackoffMS != a.RetryBackoffMS {
 		out = append(out, fmt.Sprintf("切换退避由 %d ms 改为 %d ms", b.RetryBackoffMS, a.RetryBackoffMS))
 	}
-	if !sameStrings(b.RetryOn, a.RetryOn) {
+	if !sameRetryConditionSet(b.RetryOn, a.RetryOn) {
 		out = append(out, fmt.Sprintf("重试条件由 %s 改为 %s", retryOnLabel(b.RetryOn), retryOnLabel(a.RetryOn)))
+	}
+	bRanges, aRanges := normRangesLabel(b.RetryStatusRanges), normRangesLabel(a.RetryStatusRanges)
+	if bRanges != aRanges {
+		out = append(out, fmt.Sprintf("额外重试状态码区间由 %s 改为 %s", bRanges, aRanges))
+	}
+	bp, ap := normRetryPolicyForDiff(b.RetryPolicy), normRetryPolicyForDiff(a.RetryPolicy)
+	if bp.BillingCooldownDuration() != ap.BillingCooldownDuration() {
+		out = append(out, fmt.Sprintf("欠费长冷却由 %d 秒改为 %d 秒", int(bp.BillingCooldownDuration().Seconds()), int(ap.BillingCooldownDuration().Seconds())))
+	}
+	if bp.RateLimitMinCooldown() != ap.RateLimitMinCooldown() {
+		out = append(out, fmt.Sprintf("429 最小冷却由 %d 秒改为 %d 秒", int(bp.RateLimitMinCooldown().Seconds()), int(ap.RateLimitMinCooldown().Seconds())))
+	}
+	if bp.AllowSecondPassEnabled() != ap.AllowSecondPassEnabled() {
+		out = append(out, fmt.Sprintf("二轮重试由 %t 改为 %t", bp.AllowSecondPassEnabled(), ap.AllowSecondPassEnabled()))
+	}
+	if bp.MaxWaitMS != ap.MaxWaitMS || bp.RespectRetryAfterEnabled() != ap.RespectRetryAfterEnabled() ||
+		!sameJSON(bp.PerConditionMaxRetries, ap.PerConditionMaxRetries) || !sameJSON(bp.Backoff, ap.Backoff) {
+		out = append(out, "细粒度重试退避与类别预算配置已调整")
 	}
 	if !sameJSON(b.Adaptive, a.Adaptive) {
 		out = append(out, "adaptive 配置已调整")
@@ -313,6 +331,43 @@ func memberDiffSummary(before, after []domain.PolicyUpstreamBindingInput, upstre
 		if beforeBinding.Enabled != binding.Enabled {
 			out = append(out, fmt.Sprintf("成员 %s 绑定启用改为 %t", label, binding.Enabled))
 		}
+	}
+	return out
+}
+
+func sameRetryConditionSet(a, b []domain.RetryCondition) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	set := make(map[domain.RetryCondition]bool, len(a))
+	for _, c := range a {
+		set[c] = true
+	}
+	for _, c := range b {
+		if !set[c] {
+			return false
+		}
+	}
+	return true
+}
+
+func normRangesLabel(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return "（无）"
+	}
+	if normalized, err := domain.NormalizeStatusCodeRanges(raw); err == nil && normalized != "" {
+		return normalized
+	}
+	return strings.TrimSpace(raw)
+}
+
+func normRetryPolicyForDiff(rp *domain.RetryPolicyConfig) domain.RetryPolicyConfig {
+	if rp == nil {
+		rp = &domain.RetryPolicyConfig{}
+	}
+	out := rp.Normalize()
+	if out.PerConditionMaxRetries == nil {
+		out.PerConditionMaxRetries = map[string]int{}
 	}
 	return out
 }
