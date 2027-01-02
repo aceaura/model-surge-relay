@@ -283,7 +283,7 @@ class _SettingsPageState extends State<SettingsPage> {
       );
       if (!mounted) return;
       setState(() => _adoptSettings(saved));
-      showInfo(context, '配置已应用并即时生效');
+      showInfo(context, '已应用，对新请求与后续调度生效');
     } catch (error) {
       if (!mounted) return;
       setState(() {

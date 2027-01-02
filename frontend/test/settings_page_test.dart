@@ -220,7 +220,7 @@ void main() {
     expect(submitted, isNotNull);
     expect(submitted!['cooldown_threshold'], 9);
     expect(submitted!['gateway_key'], 'sk-original');
-    expect(find.text('配置已应用并即时生效'), findsOneWidget);
+    expect(find.text('已应用，对新请求与后续调度生效'), findsOneWidget);
     expect(applyButton(tester).onPressed, isNull);
     expect(find.textContaining('2027-01-02'), findsOneWidget);
     await tester.pump(const Duration(seconds: 3));

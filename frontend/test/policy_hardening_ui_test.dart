@@ -897,7 +897,7 @@ void main() {
     expect(body.containsKey('log_writer'), isFalse);
     expect(body['stream_idle_timeout_seconds'], 180);
     expect(body['stream_idle_timeout_seconds'], isA<int>());
-    expect(find.text('配置已应用并即时生效'), findsOneWidget);
+    expect(find.text('已应用，对新请求与后续调度生效'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     await _drainToast(tester);
