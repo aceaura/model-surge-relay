@@ -363,7 +363,12 @@ func (m *Manager) ResetHealth(ctx context.Context, upstreamID string) error {
 	if m.Store != nil {
 		// Flush any pending usage writes first so reset never discards recorded tokens.
 		m.flushPendingWindows(ctx)
+		// flushUpstream drains unflushed queues and removes committed prefixes;
+		// it must hold flushMu like flushUnflushed so concurrent replays never
+		// double-apply a batch or delete newly queued ops.
+		m.flushMu.Lock()
 		m.flushUpstream(ctx, upstreamID)
+		m.flushMu.Unlock()
 		qctx, cancel := context.WithTimeout(ctx, pgQueryTimeout)
 		var one int
 		err := m.Store.Pool().QueryRow(qctx, `SELECT 1 FROM upstreams WHERE id = $1`, upstreamID).Scan(&one)
