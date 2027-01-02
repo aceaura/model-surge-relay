@@ -117,6 +117,10 @@ func (m *Manager) addPendingWindows(upstreamID string, at time.Time, u domain.Us
 	minuteStart := at.UTC().Truncate(time.Minute)
 	dayStart := at.UTC().Truncate(24 * time.Hour)
 	m.winMu.Lock()
+	if m.winClosed {
+		m.winMu.Unlock()
+		return
+	}
 	if m.pendingWindows == nil {
 		m.pendingWindows = make(map[windowBucketKey]domain.Usage)
 	}
@@ -133,13 +137,51 @@ func (m *Manager) addPendingWindows(upstreamID string, at time.Time, u domain.Us
 		m.pendingWindows[k] = cur
 	}
 	startTicker := !m.winTickerRunning
+	var stop chan struct{}
+	var done chan struct{}
 	if startTicker {
 		m.winTickerRunning = true
+		stop = make(chan struct{})
+		done = make(chan struct{})
+		m.winTickerStop = stop
+		m.winTickerDone = done
 	}
 	m.winMu.Unlock()
 	if startTicker {
-		go m.runWindowFlushTicker()
+		go m.runWindowFlushTicker(stop, done)
 	}
+}
+
+// Close stops the background window flush ticker, waits for its in-flight tick to
+// finish (bounded by PG timeout), then performs one best-effort final flush so
+// shutdown or store cleanup never leaves a goroutine writing to a closed pool.
+// Idempotent and safe to call multiple times.
+func (m *Manager) Close() {
+	if m == nil {
+		return
+	}
+	m.winMu.Lock()
+	if m.winClosed {
+		m.winMu.Unlock()
+		return
+	}
+	m.winClosed = true
+	stop := m.winTickerStop
+	done := m.winTickerDone
+	if stop != nil {
+		close(stop)
+	}
+	m.winMu.Unlock()
+
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	m.flushPendingWindows(ctx)
+	cancel()
 }
 
 // NoteUpstreamDeleted drops in-memory unflushed ops, pending window deltas and
@@ -169,22 +211,30 @@ func (m *Manager) NoteUpstreamDeleted(upstreamID string) {
 	m.clearFailureRateWindow(upstreamID)
 }
 
-func (m *Manager) runWindowFlushTicker() {
+func (m *Manager) runWindowFlushTicker(stop <-chan struct{}, done chan struct{}) {
 	ticker := time.NewTicker(windowFlushInterval)
 	defer ticker.Stop()
-	for range ticker.C {
-		ctx, cancel := context.WithTimeout(context.Background(), pgQueryTimeout)
-		m.flushPendingWindows(ctx)
-		cancel()
-
+	defer func() {
 		m.winMu.Lock()
-		empty := len(m.pendingWindows) == 0
-		if empty {
-			m.winTickerRunning = false
-		}
+		m.winTickerRunning = false
 		m.winMu.Unlock()
-		if empty {
+		close(done)
+	}()
+	for {
+		select {
+		case <-stop:
 			return
+		case <-ticker.C:
+			ctx, cancel := context.WithTimeout(context.Background(), pgQueryTimeout)
+			m.flushPendingWindows(ctx)
+			cancel()
+
+			m.winMu.Lock()
+			empty := len(m.pendingWindows) == 0
+			m.winMu.Unlock()
+			if empty {
+				return
+			}
 		}
 	}
 }

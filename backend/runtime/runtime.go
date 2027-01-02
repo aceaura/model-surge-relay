@@ -62,6 +62,9 @@ type Manager struct {
 	pendingWindows   map[windowBucketKey]domain.Usage
 	routingWinSnap   *routingWindowsSnapshot
 	winTickerRunning bool
+	winClosed        bool
+	winTickerStop    chan struct{}
+	winTickerDone    chan struct{}
 }
 
 // New accepts either the current CooldownFunc or the legacy threshold and

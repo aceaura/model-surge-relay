@@ -72,6 +72,7 @@ func setupBenchStore(b *testing.B) (*store.Store, domain.Upstream) {
 func BenchmarkRecordSuccessPG(b *testing.B) {
 	st, upstream := setupBenchStore(b)
 	m := New(st, 3, time.Minute)
+	b.Cleanup(m.Close)
 	ctx := context.Background()
 	usage := domain.Usage{InputTokens: 100, OutputTokens: 40, CacheReadTokens: 10}
 	metrics := domain.AttemptMetrics{TTFT: 50 * time.Millisecond, ThroughputTPS: 30, FirstByte: true, RawBytes: 512, ResponseBytes: 256}
@@ -87,6 +88,7 @@ func BenchmarkRecordSuccessPG(b *testing.B) {
 func BenchmarkStatesPG(b *testing.B) {
 	st, upstream := setupBenchStore(b)
 	m := New(st, 3, time.Minute)
+	b.Cleanup(m.Close)
 	ctx := context.Background()
 	if err := m.RecordSuccessWithMetrics(ctx, upstream.ID, domain.Usage{InputTokens: 10, OutputTokens: 5},
 		domain.AttemptMetrics{TTFT: 40 * time.Millisecond, ThroughputTPS: 25, FirstByte: true}); err != nil {

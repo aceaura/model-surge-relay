@@ -109,7 +109,11 @@ func runWithRing(log *slog.Logger, ring *svclog.Ring) error {
 	shutdown := func() error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return errors.Join(adminServer.Shutdown(shutdownCtx), gatewayServer.Shutdown(shutdownCtx), logWriter.Close(shutdownCtx))
+		httpErr := errors.Join(adminServer.Shutdown(shutdownCtx), gatewayServer.Shutdown(shutdownCtx))
+		// After HTTP drains, stop window ticker and flush remaining window deltas
+		// while st.pool is still open (st.Close runs via defer on run() return).
+		states.Close()
+		return errors.Join(httpErr, logWriter.Close(shutdownCtx))
 	}
 	select {
 	case err := <-errCh:
