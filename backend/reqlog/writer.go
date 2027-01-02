@@ -187,7 +187,23 @@ func (w *Writer) loop(ctx context.Context) {
 				}
 			}
 		case <-runCtx.Done():
-			return
+			// Flush local batch and currently queued entries with a fresh bounded
+			// context (never the canceled runCtx) so cancellation never silently
+			// discards items already pulled out of w.ch.
+			fctx, fcancel := context.WithTimeout(context.Background(), 5*time.Second)
+			for {
+				select {
+				case log := <-w.ch:
+					batch = append(batch, log)
+					if len(batch) >= w.opts.BatchSize {
+						flush(fctx)
+					}
+				default:
+					flush(fctx)
+					fcancel()
+					return
+				}
+			}
 		}
 	}
 }
