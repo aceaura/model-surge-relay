@@ -192,7 +192,7 @@ func TestSettingsLogWriterAndPGConnEnvAdminAPI(t *testing.T) {
 	_ = testenv.RedisRequired(t)
 	service, err := settings.Load(context.Background(), settings.NewRepo(st.Pool()), settings.Settings{
 		GatewayKey: "gateway-secret", CooldownThreshold: 3, CooldownDuration: time.Minute,
-		ResponseHeaderTimeout: 2 * time.Second, LogRetentionDays: 7,
+		ResponseHeaderTimeout: 2 * time.Second,
 	}, "admin-secret")
 	if err != nil {
 		t.Fatal(err)
@@ -291,7 +291,7 @@ func TestSettingsStreamIdleTimeoutAdminAPI(t *testing.T) {
 	_ = testenv.RedisRequired(t)
 	service, err := settings.Load(context.Background(), settings.NewRepo(st.Pool()), settings.Settings{
 		GatewayKey: "gateway-secret", CooldownThreshold: 3, CooldownDuration: time.Minute,
-		ResponseHeaderTimeout: 2 * time.Second, LogRetentionDays: 7,
+		ResponseHeaderTimeout: 2 * time.Second,
 	}, "admin-secret")
 	if err != nil {
 		t.Fatal(err)
@@ -373,11 +373,16 @@ func TestSettingsStreamIdleTimeoutAdminAPI(t *testing.T) {
 	if err := json.Unmarshal(encodedBase, &rawMap); err != nil {
 		t.Fatal(err)
 	}
-	if len(rawMap) != 9 {
-		t.Fatalf("settings.Input marshaled to %d keys, want 9: %v", len(rawMap), rawMap)
+	if len(rawMap) != 8 {
+		t.Fatalf("settings.Input marshaled to %d keys, want 8: %v", len(rawMap), rawMap)
 	}
 	rawMap["updated_at"] = time.Now().UTC().Format(time.RFC3339)
 	if resp := systemRequest(t, handler, http.MethodPut, "/admin/settings", rawMap, true); resp.Code != http.StatusBadRequest {
 		t.Fatalf("PUT with updated_at = %d, want 400", resp.Code)
+	}
+	delete(rawMap, "updated_at")
+	rawMap["log_retention_days"] = 7
+	if resp := systemRequest(t, handler, http.MethodPut, "/admin/settings", rawMap, true); resp.Code != http.StatusBadRequest {
+		t.Fatalf("PUT with removed log_retention_days = %d, want 400", resp.Code)
 	}
 }

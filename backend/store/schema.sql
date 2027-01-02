@@ -324,7 +324,6 @@ BEGIN
             ('system_settings', 'cooldown_threshold', 'integer'),
             ('system_settings', 'cooldown_duration_seconds', 'integer'),
             ('system_settings', 'response_header_timeout_seconds', 'integer'),
-            ('system_settings', 'log_retention_days', 'integer'),
             ('system_settings', 'capture_bodies', 'boolean'),
             ('system_settings', 'updated_at', 'timestamp with time zone'),
             ('request_logs', 'id', 'text'),
@@ -437,7 +436,6 @@ CREATE TABLE IF NOT EXISTS system_settings (
     cooldown_threshold            INT NOT NULL CHECK (cooldown_threshold BETWEEN 1 AND 100),
     cooldown_duration_seconds     INT NOT NULL CHECK (cooldown_duration_seconds BETWEEN 1 AND 3600),
     response_header_timeout_seconds INT NOT NULL CHECK (response_header_timeout_seconds BETWEEN 1 AND 600),
-    log_retention_days            INT NOT NULL DEFAULT 7 CHECK (log_retention_days BETWEEN 1 AND 90),
     capture_bodies                BOOLEAN NOT NULL DEFAULT false,
     upstream_auto_check           BOOLEAN NOT NULL DEFAULT TRUE,
     upstream_check_timeout_seconds INT NOT NULL DEFAULT 15 CHECK (upstream_check_timeout_seconds BETWEEN 1 AND 60),
@@ -545,6 +543,9 @@ ALTER TABLE downstreams ADD COLUMN IF NOT EXISTS max_concurrency INTEGER NOT NUL
 ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS stream_idle_timeout_seconds INT NOT NULL DEFAULT 120;
 ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS upstream_auto_check BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS upstream_check_timeout_seconds INT NOT NULL DEFAULT 15 CHECK (upstream_check_timeout_seconds BETWEEN 1 AND 60);
+-- Request logs follow the Upstream standard: kept until explicitly cleared,
+-- never purged by age. Drop the legacy retention knob from older databases.
+ALTER TABLE system_settings DROP COLUMN IF EXISTS log_retention_days;
 
 CREATE TABLE IF NOT EXISTS policy_revisions (
     id         TEXT PRIMARY KEY,

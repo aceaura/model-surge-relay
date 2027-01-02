@@ -784,7 +784,6 @@ GET 返回 `settings`、只读 `env`、`derived` 和 `log_writer`：
     "cooldown_duration_seconds": 60,
     "response_header_timeout_seconds": 60,
     "stream_idle_timeout_seconds": 120,
-    "log_retention_days": 7,
     "capture_bodies": false,
     "upstream_auto_check": true,
     "upstream_check_timeout_seconds": 15,
@@ -796,7 +795,7 @@ GET 返回 `settings`、只读 `env`、`derived` 和 `log_writer`：
 }
 ```
 
-- 9 个可修改字段（PUT 全量提交，**拒绝 `updated_at`、`log_writer` 等额外字段**）：`gateway_key`、`cooldown_threshold`、`cooldown_duration_seconds`、`response_header_timeout_seconds`、`stream_idle_timeout_seconds`、`log_retention_days`、`capture_bodies`、`upstream_auto_check`、`upstream_check_timeout_seconds`。PUT 成功返回 200 `settings.Settings` JSON（即上述 `settings` 对象的同构结构，含 9 个输入字段与 `updated_at`）。因是全量替换，省略字段会按 Go 零值写入（例如省略 `upstream_auto_check` 会将其改为 `false`），调用方应先 GET 再改后 PUT。
+- 8 个可修改字段（PUT 全量提交，**拒绝 `updated_at`、`log_writer`、已移除的 `log_retention_days` 等额外字段**）：`gateway_key`、`cooldown_threshold`、`cooldown_duration_seconds`、`response_header_timeout_seconds`、`stream_idle_timeout_seconds`、`capture_bodies`、`upstream_auto_check`、`upstream_check_timeout_seconds`。PUT 成功返回 200 `settings.Settings` JSON（即上述 `settings` 对象的同构结构，含 8 个输入字段与 `updated_at`）。因是全量替换，省略字段会按 Go 零值写入（例如省略 `upstream_auto_check` 会将其改为 `false`），调用方应先 GET 再改后 PUT。日志保留策略对齐 Upstream：请求日志长期保留直至显式清空，没有按天自动清理，旧库的 `log_retention_days` 列在启动迁移时删除。
 - `upstream_auto_check`：是否启用上游自动检查；`upstream_check_timeout_seconds`：上游自动检查超时秒数，合法值为 `0`（归一为默认 `15`）或 `1..60`。
 - `stream_idle_timeout_seconds`：上游响应/流每次读取的最大空闲秒数；合法值为 `0`（归一为默认 `120`）或 `5..3600`，其他值（如 `3`）返回 400 且 `field == "stream_idle_timeout_seconds"`。旧库默认迁移为 120。
 - `log_writer`：异步日志写入器实时计数器 `queued`（当前队列深度，int）、`written`（累计成功写入条数）、`dropped`（因队列满丢弃条数，>0 时 UI 显示显著告警）、`failed_batches`（PG 写入失败批次数）；未接入写入器时返回全 0 对象。
@@ -824,7 +823,7 @@ DELETE /admin/logs/requests
 | `retried` | `true` 或 `false` | 是否发生真实重试/切换（按 `l.attempts > 1` 过滤） |
 | `cursor`、`limit` | string / int | 分页游标与每页条数（默认每页 50 条） |
 
-默认返回含 `items`（同 `logs` 字段）与 `next_cursor`（无更多时为 `null`）。详情包含完整 `trace`（`schema=1`）、`attempts` 尝试记录（`request_attempts` 行，含 `upstream_name`、`retry_reason`、`retried`、`error_kind`、`ttfb_ms` 等），以及仅在显式开启 `capture_bodies` 时存在的脱敏请求/响应摘要。DELETE 清空全部请求日志。请求日志异步批量写入，默认保留 7 天；日志写入失败或丢弃不影响转发（计数见 `GET /admin/settings` 的 `log_writer` 与 `/metrics` 的 `msr_reqlog_*`）。
+默认返回含 `items`（同 `logs` 字段）与 `next_cursor`（无更多时为 `null`）。详情包含完整 `trace`（`schema=1`）、`attempts` 尝试记录（`request_attempts` 行，含 `upstream_name`、`retry_reason`、`retried`、`error_kind`、`ttfb_ms` 等），以及仅在显式开启 `capture_bodies` 时存在的脱敏请求/响应摘要。DELETE 清空全部请求日志。请求日志异步批量写入，对齐 Upstream 长期保留直至显式清空，不按天自动清理；日志写入失败或丢弃不影响转发（计数见 `GET /admin/settings` 的 `log_writer` 与 `/metrics` 的 `msr_reqlog_*`）。
 
 ### `status_class` 五值判定口径（`reqlog.StatusClass(status, errorCode)`，按以下优先级顺序）
 

@@ -127,7 +127,7 @@ class _ShellHttpClient extends http.BaseClient {
       '/admin/downstreams' => '{"downstreams":[]}',
       '/admin/runtime' => '{"runtime":[]}',
       '/admin/settings' =>
-        '{"settings":{"gateway_key":"gateway-secret","cooldown_threshold":3,"cooldown_duration_seconds":60,"response_header_timeout_seconds":60,"log_retention_days":7,"capture_bodies":false},"env":[],"derived":{}}',
+        '{"settings":{"gateway_key":"gateway-secret","cooldown_threshold":3,"cooldown_duration_seconds":60,"response_header_timeout_seconds":60,"capture_bodies":false},"env":[],"derived":{}}',
       '/admin/chat/sessions' => '{"sessions":[]}',
       '/admin/logs/requests' => '{"items":[],"next_cursor":null}',
       '/admin/logs/service' => '{"entries":[],"next":0,"reset":false}',

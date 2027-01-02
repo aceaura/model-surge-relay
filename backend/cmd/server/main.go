@@ -62,7 +62,7 @@ func runWithRing(log *slog.Logger, ring *svclog.Ring) error {
 	settingsService, err := settings.Load(ctx, settings.NewRepo(st.Pool()), settings.Settings{
 		GatewayKey: cfg.GatewayKey, CooldownThreshold: cfg.CooldownThreshold,
 		CooldownDuration: cfg.CooldownDuration, ResponseHeaderTimeout: cfg.ResponseHeaderTimeout,
-		StreamIdleTimeout: settings.DefaultStreamIdleTimeout, LogRetentionDays: 7, CaptureBodies: false,
+		StreamIdleTimeout: settings.DefaultStreamIdleTimeout, CaptureBodies: false,
 		UpstreamAutoCheck: true, UpstreamCheckTimeout: settings.DefaultUpstreamCheckTimeout,
 	}, cfg.AdminKey)
 	if err != nil {
@@ -78,8 +78,6 @@ func runWithRing(log *slog.Logger, ring *svclog.Ring) error {
 	logRepo := reqlog.NewRepo(st.Pool())
 	logWriter := reqlog.NewWriter(logRepo, log, reqlog.WriterOptions{})
 	go logWriter.Run(context.Background())
-	janitor := reqlog.NewJanitor(logRepo, log, func() int { return settingsService.Current().LogRetentionDays }, reqlog.JanitorOptions{})
-	go janitor.Run(ctx)
 	affinityPins := affinitypin.New(redisBackend)
 	dataPlane := &gateway.Server{
 		Store: st, Runtime: states, Client: proxy.NewClient(func() time.Duration {

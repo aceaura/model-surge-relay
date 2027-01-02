@@ -120,7 +120,6 @@ ApiClient _shellClient({
             'cooldown_threshold': 3,
             'cooldown_duration_seconds': 60,
             'response_header_timeout_seconds': 60,
-            'log_retention_days': 7,
             'capture_bodies': false,
           },
           'env': [],

@@ -27,7 +27,7 @@ func TestMixedCapabilityPoolsThreeProtocolsAndHarnessFallback(t *testing.T) {
 	states := runtimepkg.New(st, 3, time.Minute)
 	settingsService, err := settings.Load(ctx, settings.NewRepo(st.Pool()), settings.Settings{
 		GatewayKey: gatewayKey, CooldownThreshold: 3, CooldownDuration: time.Minute,
-		ResponseHeaderTimeout: 2 * time.Second, LogRetentionDays: 7,
+		ResponseHeaderTimeout: 2 * time.Second,
 	}, adminKey)
 	if err != nil {
 		t.Fatal(err)

@@ -187,7 +187,7 @@ func TestUpstreamAutoCheckSettingOnOffAndDetachedFromRequestContext(t *testing.T
 
 			svc, err := settings.Load(context.Background(), settings.NewRepo(st.Pool()), settings.Settings{
 				GatewayKey: "gw-auto-test", CooldownThreshold: 3, CooldownDuration: time.Minute,
-				ResponseHeaderTimeout: time.Minute, LogRetentionDays: 7,
+				ResponseHeaderTimeout: time.Minute,
 				UpstreamAutoCheck: autoEnabled, UpstreamCheckTimeout: 5 * time.Second,
 			}, "admin-secret")
 			if err != nil {

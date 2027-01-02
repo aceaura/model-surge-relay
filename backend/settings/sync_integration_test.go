@@ -18,7 +18,6 @@ func syncSeed(gatewayKey string) settings.Settings {
 		CooldownDuration:      30 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
 		StreamIdleTimeout:     settings.DefaultStreamIdleTimeout,
-		LogRetentionDays:      7,
 	}
 }
 

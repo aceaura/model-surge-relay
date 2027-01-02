@@ -14,7 +14,6 @@ func validInput() Input {
 		CooldownThreshold:            3,
 		CooldownDurationSeconds:      60,
 		ResponseHeaderTimeoutSeconds: 60,
-		LogRetentionDays:             7,
 	}
 }
 
@@ -39,7 +38,6 @@ func TestValidateNumericBoundaries(t *testing.T) {
 		{"cooldown_threshold", 1, 100, func(in *Input, value int) { in.CooldownThreshold = value }},
 		{"cooldown_duration_seconds", 1, 3600, func(in *Input, value int) { in.CooldownDurationSeconds = value }},
 		{"response_header_timeout_seconds", 1, 600, func(in *Input, value int) { in.ResponseHeaderTimeoutSeconds = value }},
-		{"log_retention_days", 1, 90, func(in *Input, value int) { in.LogRetentionDays = value }},
 	}
 	for _, test := range tests {
 		t.Run(test.field, func(t *testing.T) {

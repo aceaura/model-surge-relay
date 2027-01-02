@@ -137,8 +137,8 @@ func logAppliedSettings(origin string, prev, next Settings) {
 	headerSec := int(next.ResponseHeaderTimeout / time.Second)
 	idleSec := streamIdleSeconds(next.StreamIdleTimeout)
 	msg := fmt.Sprintf(
-		"applied settings capture_bodies=%t cooldown_duration_seconds=%d cooldown_threshold=%d gateway_key=%s log_retention_days=%d origin=%s response_header_timeout_seconds=%d stream_idle_timeout_seconds=%d",
-		next.CaptureBodies, cooldownSec, next.CooldownThreshold, gwKeyState, next.LogRetentionDays, origin, headerSec, idleSec,
+		"applied settings capture_bodies=%t cooldown_duration_seconds=%d cooldown_threshold=%d gateway_key=%s origin=%s response_header_timeout_seconds=%d stream_idle_timeout_seconds=%d",
+		next.CaptureBodies, cooldownSec, next.CooldownThreshold, gwKeyState, origin, headerSec, idleSec,
 	)
 	slog.Info(msg,
 		"component", "proxy",
@@ -146,7 +146,6 @@ func logAppliedSettings(origin string, prev, next Settings) {
 		"cooldown_duration_seconds", cooldownSec,
 		"cooldown_threshold", next.CooldownThreshold,
 		"gateway_key", gwKeyState,
-		"log_retention_days", next.LogRetentionDays,
 		"origin", origin,
 		"response_header_timeout_seconds", headerSec,
 		"stream_idle_timeout_seconds", idleSec,

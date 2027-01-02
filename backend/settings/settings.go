@@ -21,7 +21,6 @@ type Settings struct {
 	CooldownDuration      time.Duration `json:"-"`
 	ResponseHeaderTimeout time.Duration `json:"-"`
 	StreamIdleTimeout     time.Duration `json:"-"`
-	LogRetentionDays      int           `json:"log_retention_days"`
 	CaptureBodies         bool          `json:"capture_bodies"`
 	UpstreamAutoCheck     bool          `json:"upstream_auto_check"`
 	UpstreamCheckTimeout  time.Duration `json:"-"`
@@ -35,7 +34,6 @@ type Input struct {
 	CooldownDurationSeconds      int    `json:"cooldown_duration_seconds"`
 	ResponseHeaderTimeoutSeconds int    `json:"response_header_timeout_seconds"`
 	StreamIdleTimeoutSeconds     int    `json:"stream_idle_timeout_seconds"`
-	LogRetentionDays             int    `json:"log_retention_days"`
 	CaptureBodies                bool   `json:"capture_bodies"`
 	UpstreamAutoCheck            bool   `json:"upstream_auto_check"`
 	UpstreamCheckTimeoutSeconds  int    `json:"upstream_check_timeout_seconds"`
@@ -49,7 +47,6 @@ func (s Settings) Input() Input {
 		CooldownDurationSeconds:      int(s.CooldownDuration / time.Second),
 		ResponseHeaderTimeoutSeconds: int(s.ResponseHeaderTimeout / time.Second),
 		StreamIdleTimeoutSeconds:     streamIdleSeconds(s.StreamIdleTimeout),
-		LogRetentionDays:             s.LogRetentionDays,
 		CaptureBodies:                s.CaptureBodies,
 		UpstreamAutoCheck:            s.UpstreamAutoCheck,
 		UpstreamCheckTimeoutSeconds:  upstreamCheckSeconds(s.UpstreamCheckTimeout),
@@ -104,9 +101,6 @@ func Validate(in Input, managementKey string) error {
 	if in.StreamIdleTimeoutSeconds != 0 && (in.StreamIdleTimeoutSeconds < 5 || in.StreamIdleTimeoutSeconds > 3600) {
 		return apperr.Field(apperr.InvalidRequest, "stream_idle_timeout_seconds", "stream_idle_timeout_seconds must be between 5 and 3600")
 	}
-	if in.LogRetentionDays < 1 || in.LogRetentionDays > 90 {
-		return apperr.Field(apperr.InvalidRequest, "log_retention_days", "log_retention_days must be between 1 and 90")
-	}
 	if in.UpstreamCheckTimeoutSeconds != 0 && (in.UpstreamCheckTimeoutSeconds < 1 || in.UpstreamCheckTimeoutSeconds > 60) {
 		return apperr.Field(apperr.InvalidRequest, "upstream_check_timeout_seconds", "upstream_check_timeout_seconds must be between 1 and 60")
 	}
@@ -128,7 +122,6 @@ func settingsFromInput(in Input, updatedAt time.Time) Settings {
 		CooldownDuration:      time.Duration(in.CooldownDurationSeconds) * time.Second,
 		ResponseHeaderTimeout: time.Duration(in.ResponseHeaderTimeoutSeconds) * time.Second,
 		StreamIdleTimeout:     time.Duration(idleSeconds) * time.Second,
-		LogRetentionDays:      in.LogRetentionDays,
 		CaptureBodies:         in.CaptureBodies,
 		UpstreamAutoCheck:     in.UpstreamAutoCheck,
 		UpstreamCheckTimeout:  time.Duration(probeSeconds) * time.Second,

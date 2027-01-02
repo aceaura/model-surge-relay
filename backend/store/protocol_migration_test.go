@@ -44,8 +44,8 @@ func TestPreFeatureSchemaMigrationKeepsMixedPolicyAndSeedsSettingsDefaults(t *te
 	}
 	if _, err := st.Pool().Exec(ctx, `INSERT INTO system_settings
 		(id, gateway_key, cooldown_threshold, cooldown_duration_seconds,
-		 response_header_timeout_seconds, stream_idle_timeout_seconds, log_retention_days, capture_bodies, updated_at)
-		VALUES (1, 'legacy-gateway-key', 3, 60, 60, 120, 7, false, now())
+		 response_header_timeout_seconds, stream_idle_timeout_seconds, capture_bodies, updated_at)
+		VALUES (1, 'legacy-gateway-key', 3, 60, 60, 120, false, now())
 		ON CONFLICT (id) DO UPDATE SET gateway_key = EXCLUDED.gateway_key`); err != nil {
 		t.Fatalf("insert legacy settings row: %v", err)
 	}
@@ -59,6 +59,7 @@ func TestPreFeatureSchemaMigrationKeepsMixedPolicyAndSeedsSettingsDefaults(t *te
 		`ALTER TABLE upstreams DROP COLUMN IF EXISTS compat_report`,
 		`ALTER TABLE system_settings DROP COLUMN IF EXISTS upstream_auto_check`,
 		`ALTER TABLE system_settings DROP COLUMN IF EXISTS upstream_check_timeout_seconds`,
+		`ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS log_retention_days INT NOT NULL DEFAULT 7`,
 	} {
 		if _, err := admin.Exec(ctx, ddl); err != nil {
 			t.Fatalf("drop new column (%s): %v", ddl, err)
@@ -82,6 +83,14 @@ func TestPreFeatureSchemaMigrationKeepsMixedPolicyAndSeedsSettingsDefaults(t *te
 	}
 	if !s.UpstreamAutoCheck || s.UpstreamCheckTimeout != 15*time.Second {
 		t.Fatalf("migrated settings defaults = auto:%v timeout:%v, want true/15s", s.UpstreamAutoCheck, s.UpstreamCheckTimeout)
+	}
+	var retentionCols int
+	if err := migrated.Pool().QueryRow(ctx, `SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'system_settings' AND column_name = 'log_retention_days'`).Scan(&retentionCols); err != nil {
+		t.Fatal(err)
+	}
+	if retentionCols != 0 {
+		t.Fatal("migration must drop the legacy log_retention_days column")
 	}
 
 	gotPol, err := migrated.GetPolicy(ctx, p.ID)

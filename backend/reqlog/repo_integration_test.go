@@ -295,22 +295,18 @@ func TestRepoIntegrationTrendTimezoneAndNoRows(t *testing.T) {
 	}
 }
 
-func TestRepoAndJanitorIntegrationDeletion(t *testing.T) {
+func TestRepoIntegrationTruncateCascade(t *testing.T) {
 	repo := NewRepo(integrationPool(t))
 	ctx := context.Background()
 	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
-	logs := make([]RequestLog, 6)
+	logs := make([]RequestLog, 2)
 	for index := range logs {
-		logs[index] = integrationLog("old"+string(rune('a'+index)), now.AddDate(0, 0, -10).Add(time.Duration(index)*time.Second), "gateway", "d", "p", 200)
+		logs[index] = integrationLog("r"+string(rune('a'+index)), now.Add(time.Duration(index)*time.Second), "gateway", "d", "p", 200)
 		addAttempt(&logs[index], 1, "u1", 200, 1)
 	}
-	logs[5].RequestID = "new"
-	logs[5].CreatedAt = now
-	logs[5].Attempts[0].StartedAt = now
 	writeIntegrationLogs(t, repo, logs)
 
-	janitor := NewJanitor(repo, nil, func() int { return 7 }, JanitorOptions{BatchSize: 2, Now: func() time.Time { return now }})
-	if err := janitor.Cleanup(ctx); err != nil {
+	if err := repo.Truncate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var requests, attempts int
@@ -320,20 +316,7 @@ func TestRepoAndJanitorIntegrationDeletion(t *testing.T) {
 	if err := repo.pool.QueryRow(ctx, `SELECT COUNT(*) FROM request_attempts`).Scan(&attempts); err != nil {
 		t.Fatal(err)
 	}
-	if requests != 1 || attempts != 1 {
-		t.Fatalf("after Janitor requests=%d attempts=%d", requests, attempts)
-	}
-	items, _, err := repo.List(ctx, Filter{}, Cursor{}, 10)
-	if err != nil || len(items) != 1 || items[0].RequestID != "new" {
-		t.Fatalf("remaining items = %v, %v", summaryIDs(items), err)
-	}
-	if err := repo.Truncate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := repo.pool.QueryRow(ctx, `SELECT COUNT(*) FROM request_attempts`).Scan(&attempts); err != nil {
-		t.Fatal(err)
-	}
-	if attempts != 0 {
-		t.Fatalf("attempts after Truncate = %d", attempts)
+	if requests != 0 || attempts != 0 {
+		t.Fatalf("after Truncate requests=%d attempts=%d", requests, attempts)
 	}
 }

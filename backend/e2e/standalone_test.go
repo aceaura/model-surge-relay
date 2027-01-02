@@ -43,7 +43,7 @@ func assemble(t *testing.T, st *store.Store, states *runtimepkg.Manager, log *sl
 	t.Helper()
 	settingsService, err := settings.Load(context.Background(), settings.NewRepo(st.Pool()), settings.Settings{
 		GatewayKey: gatewayKey, CooldownThreshold: 3, CooldownDuration: time.Minute,
-		ResponseHeaderTimeout: 2 * time.Second, LogRetentionDays: 7,
+		ResponseHeaderTimeout: 2 * time.Second,
 	}, adminKey)
 	if err != nil {
 		t.Fatal(err)

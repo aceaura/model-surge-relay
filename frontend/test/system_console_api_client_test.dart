@@ -56,7 +56,6 @@ void main() {
       'cooldown_duration_seconds': 60,
       'response_header_timeout_seconds': 60,
       'stream_idle_timeout_seconds': 120,
-      'log_retention_days': 7,
       'capture_bodies': false,
       'upstream_auto_check': true,
       'upstream_check_timeout_seconds': 15,
@@ -448,7 +447,6 @@ Map<String, dynamic> _settingsJson({String gatewayKey = 'sk-old'}) => {
   'cooldown_duration_seconds': 60,
   'response_header_timeout_seconds': 60,
   'stream_idle_timeout_seconds': 120,
-  'log_retention_days': 7,
   'capture_bodies': false,
   'updated_at': '2026-12-19T10:00:00Z',
 };

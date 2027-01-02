@@ -10,7 +10,6 @@ void main() {
         'cooldown_duration_seconds': 90,
         'response_header_timeout_seconds': 45,
         'stream_idle_timeout_seconds': 120,
-        'log_retention_days': 14,
         'capture_bodies': true,
         'upstream_auto_check': false,
         'upstream_check_timeout_seconds': 25,

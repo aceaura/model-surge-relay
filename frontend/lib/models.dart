@@ -2300,7 +2300,6 @@ class AppSettings {
     this.cooldownDurationSeconds = 60,
     this.responseHeaderTimeoutSeconds = 60,
     this.streamIdleTimeoutSeconds = 120,
-    this.logRetentionDays = 7,
     this.captureBodies = false,
     this.upstreamAutoCheck = true,
     this.upstreamCheckTimeoutSeconds = 15,
@@ -2312,7 +2311,6 @@ class AppSettings {
   final int cooldownDurationSeconds;
   final int responseHeaderTimeoutSeconds;
   final int streamIdleTimeoutSeconds;
-  final int logRetentionDays;
   final bool captureBodies;
   final bool upstreamAutoCheck;
   final int upstreamCheckTimeoutSeconds;
@@ -2327,7 +2325,6 @@ class AppSettings {
       60,
     ),
     streamIdleTimeoutSeconds: _intOr(json['stream_idle_timeout_seconds'], 120),
-    logRetentionDays: _intOr(json['log_retention_days'], 7),
     captureBodies: _bool(json['capture_bodies']),
     upstreamAutoCheck: json['upstream_auto_check'] is bool
         ? json['upstream_auto_check'] as bool
@@ -2345,7 +2342,6 @@ class AppSettings {
     'cooldown_duration_seconds': cooldownDurationSeconds,
     'response_header_timeout_seconds': responseHeaderTimeoutSeconds,
     'stream_idle_timeout_seconds': streamIdleTimeoutSeconds,
-    'log_retention_days': logRetentionDays,
     'capture_bodies': captureBodies,
     'upstream_auto_check': upstreamAutoCheck,
     'upstream_check_timeout_seconds': upstreamCheckTimeoutSeconds,
@@ -2358,7 +2354,6 @@ class AppSettings {
     'cooldown_duration_seconds': cooldownDurationSeconds,
     'response_header_timeout_seconds': responseHeaderTimeoutSeconds,
     'stream_idle_timeout_seconds': streamIdleTimeoutSeconds,
-    'log_retention_days': logRetentionDays,
     'capture_bodies': captureBodies,
     'upstream_auto_check': upstreamAutoCheck,
     'upstream_check_timeout_seconds': upstreamCheckTimeoutSeconds,
@@ -2370,7 +2365,6 @@ class AppSettings {
     int? cooldownDurationSeconds,
     int? responseHeaderTimeoutSeconds,
     int? streamIdleTimeoutSeconds,
-    int? logRetentionDays,
     bool? captureBodies,
     bool? upstreamAutoCheck,
     int? upstreamCheckTimeoutSeconds,
@@ -2384,7 +2378,6 @@ class AppSettings {
         responseHeaderTimeoutSeconds ?? this.responseHeaderTimeoutSeconds,
     streamIdleTimeoutSeconds:
         streamIdleTimeoutSeconds ?? this.streamIdleTimeoutSeconds,
-    logRetentionDays: logRetentionDays ?? this.logRetentionDays,
     captureBodies: captureBodies ?? this.captureBodies,
     upstreamAutoCheck: upstreamAutoCheck ?? this.upstreamAutoCheck,
     upstreamCheckTimeoutSeconds:

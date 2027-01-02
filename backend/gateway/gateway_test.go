@@ -57,7 +57,7 @@ func testSettings(t *testing.T, st *store.Store, key string) *settings.Service {
 	t.Helper()
 	service, err := settings.Load(context.Background(), settings.NewRepo(st.Pool()), settings.Settings{
 		GatewayKey: key, CooldownThreshold: 3, CooldownDuration: time.Minute,
-		ResponseHeaderTimeout: 2 * time.Second, LogRetentionDays: 7,
+		ResponseHeaderTimeout: 2 * time.Second,
 	}, "admin-secret")
 	if err != nil {
 		t.Fatal(err)

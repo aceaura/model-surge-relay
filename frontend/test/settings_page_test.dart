@@ -442,7 +442,6 @@ http.Response settingsResponse() => http.Response(
       'cooldown_duration_seconds': 60,
       'response_header_timeout_seconds': 60,
       'stream_idle_timeout_seconds': 120,
-      'log_retention_days': 7,
       'capture_bodies': false,
       'updated_at': '2026-12-31T08:00:00Z',
     },

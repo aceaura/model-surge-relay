@@ -48,7 +48,6 @@ class _SettingsPageState extends State<SettingsPage> {
   final _cooldownDuration = TextEditingController();
   final _responseHeaderTimeout = TextEditingController();
   final _streamIdleTimeout = TextEditingController();
-  final _logRetentionDays = TextEditingController();
   final _upstreamCheckTimeout = TextEditingController();
   final _clientUrl = TextEditingController();
 
@@ -78,7 +77,6 @@ class _SettingsPageState extends State<SettingsPage> {
     _streamIdleTimeout.addListener(
       () => _fieldChanged('stream_idle_timeout_seconds'),
     );
-    _logRetentionDays.addListener(() => _fieldChanged('log_retention_days'));
     _upstreamCheckTimeout.addListener(
       () => _fieldChanged('upstream_check_timeout_seconds'),
     );
@@ -120,7 +118,6 @@ class _SettingsPageState extends State<SettingsPage> {
     _cooldownDuration.dispose();
     _responseHeaderTimeout.dispose();
     _streamIdleTimeout.dispose();
-    _logRetentionDays.dispose();
     _upstreamCheckTimeout.dispose();
     _clientUrl.dispose();
     super.dispose();
@@ -161,7 +158,6 @@ class _SettingsPageState extends State<SettingsPage> {
     _cooldownDuration.text = '${settings.cooldownDurationSeconds}';
     _responseHeaderTimeout.text = '${settings.responseHeaderTimeoutSeconds}';
     _streamIdleTimeout.text = '${settings.streamIdleTimeoutSeconds}';
-    _logRetentionDays.text = '${settings.logRetentionDays}';
     _captureBodies = settings.captureBodies;
     _upstreamAutoCheck = settings.upstreamAutoCheck;
     _upstreamCheckTimeout.text = '${settings.upstreamCheckTimeoutSeconds}';
@@ -177,7 +173,6 @@ class _SettingsPageState extends State<SettingsPage> {
         _responseHeaderTimeout.text !=
             '${settings.responseHeaderTimeoutSeconds}' ||
         _streamIdleTimeout.text != '${settings.streamIdleTimeoutSeconds}' ||
-        _logRetentionDays.text != '${settings.logRetentionDays}' ||
         _captureBodies != settings.captureBodies ||
         _upstreamAutoCheck != settings.upstreamAutoCheck ||
         _upstreamCheckTimeout.text != '${settings.upstreamCheckTimeoutSeconds}';
@@ -220,13 +215,6 @@ class _SettingsPageState extends State<SettingsPage> {
       _streamIdleTimeout.text,
       5,
       3600,
-    );
-    _validateInteger(
-      errors,
-      'log_retention_days',
-      _logRetentionDays.text,
-      1,
-      90,
     );
     _validateInteger(
       errors,
@@ -275,7 +263,6 @@ class _SettingsPageState extends State<SettingsPage> {
           cooldownDurationSeconds: int.parse(_cooldownDuration.text),
           responseHeaderTimeoutSeconds: int.parse(_responseHeaderTimeout.text),
           streamIdleTimeoutSeconds: int.parse(_streamIdleTimeout.text),
-          logRetentionDays: int.parse(_logRetentionDays.text),
           captureBodies: _captureBodies,
           upstreamAutoCheck: _upstreamAutoCheck,
           upstreamCheckTimeoutSeconds: int.parse(_upstreamCheckTimeout.text),
@@ -427,7 +414,7 @@ class _SettingsPageState extends State<SettingsPage> {
             key: const Key('settings-section-logs'),
             icon: Icons.article_outlined,
             title: '日志',
-            subtitle: '请求内容采集与保留策略',
+            subtitle: '请求内容采集',
             child: _logsSection(),
           ),
           const SizedBox(height: 14),
@@ -805,14 +792,6 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _logsSection() {
     return Column(
       children: [
-        _numberField(
-          key: const Key('settings-log-retention-field'),
-          controller: _logRetentionDays,
-          label: '日志保留天数',
-          helper: '范围 1–90 天，过期日志由后台任务清理',
-          field: 'log_retention_days',
-        ),
-        const SizedBox(height: 8),
         SwitchListTile(
           key: const Key('settings-capture-bodies-switch'),
           value: _captureBodies,

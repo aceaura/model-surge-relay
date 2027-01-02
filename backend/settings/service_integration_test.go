@@ -19,7 +19,6 @@ func seed(gatewayKey string) settings.Settings {
 		CooldownThreshold:     3,
 		CooldownDuration:      time.Minute,
 		ResponseHeaderTimeout: time.Minute,
-		LogRetentionDays:      7,
 	}
 }
 
@@ -58,7 +57,6 @@ func TestLoadSeedsOnlyAbsentRowAndApplyPersists(t *testing.T) {
 	in.CooldownThreshold = 8
 	in.CooldownDurationSeconds = 120
 	in.ResponseHeaderTimeoutSeconds = 30
-	in.LogRetentionDays = 14
 	in.CaptureBodies = true
 	applied, err := service.Apply(ctx, in)
 	if err != nil {
@@ -121,7 +119,6 @@ func TestConcurrentApplyIsSerializedAndMatchesDatabase(t *testing.T) {
 			in.CooldownThreshold = index + 1
 			in.CooldownDurationSeconds = index + 1
 			in.ResponseHeaderTimeoutSeconds = index + 1
-			in.LogRetentionDays = index + 1
 			in.CaptureBodies = index%2 == 0
 			_, err := service.Apply(ctx, in)
 			errs <- err

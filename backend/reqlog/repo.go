@@ -17,7 +17,6 @@ import (
 const (
 	DefaultPageSize = 50
 	MaxPageSize     = 200
-	MaxDeleteBatch  = 5000
 )
 
 type Repo struct {
@@ -417,23 +416,6 @@ func (r *Repo) Breakdown(ctx context.Context, f Filter, by Dimension) ([]Breakdo
 		result = append(result, row)
 	}
 	return result, rows.Err()
-}
-
-// DeleteBefore removes at most one batch. Attempt rows cascade with requests.
-func (r *Repo) DeleteBefore(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
-	if batch <= 0 {
-		batch = MaxDeleteBatch
-	}
-	if batch > MaxDeleteBatch {
-		batch = MaxDeleteBatch
-	}
-	result, err := r.pool.Exec(ctx, `DELETE FROM request_logs WHERE id IN (
-		SELECT id FROM request_logs WHERE created_at < $1 ORDER BY created_at, id LIMIT $2
-	)`, cutoff, batch)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 func (r *Repo) Truncate(ctx context.Context) error {

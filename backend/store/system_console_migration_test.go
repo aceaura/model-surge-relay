@@ -103,8 +103,6 @@ func TestSystemConsoleCheckConstraints(t *testing.T) {
 		 VALUES ('key', 3, 3601, 60)`,
 		`INSERT INTO system_settings (gateway_key, cooldown_threshold, cooldown_duration_seconds, response_header_timeout_seconds)
 		 VALUES ('key', 3, 60, 601)`,
-		`INSERT INTO system_settings (gateway_key, cooldown_threshold, cooldown_duration_seconds, response_header_timeout_seconds, log_retention_days)
-		 VALUES ('key', 3, 60, 60, 91)`,
 	} {
 		if _, err := st.Pool().Exec(ctx, query); err == nil {
 			t.Fatalf("CHECK accepted invalid settings: %s", query)

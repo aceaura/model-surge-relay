@@ -27,7 +27,7 @@ func withCapturedDefaultSlog(t *testing.T) (*svclog.Ring, *bytes.Buffer) {
 func validServiceInput(gatewayKey string) Input {
 	return Input{
 		GatewayKey: gatewayKey, CooldownThreshold: 3, CooldownDurationSeconds: 60,
-		ResponseHeaderTimeoutSeconds: 30, StreamIdleTimeoutSeconds: 60, LogRetentionDays: 7,
+		ResponseHeaderTimeoutSeconds: 30, StreamIdleTimeoutSeconds: 60,
 	}
 }
 
@@ -98,7 +98,7 @@ func TestSettingsSyncOnceDeferredRecoveredAndAppliedOrdering(t *testing.T) {
 	realRepo := NewRepo(st.Pool())
 	seed := Settings{
 		GatewayKey: "sk-seed-key-123456", CooldownThreshold: 3, CooldownDuration: 60 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second, StreamIdleTimeout: 60 * time.Second, LogRetentionDays: 7,
+		ResponseHeaderTimeout: 30 * time.Second, StreamIdleTimeout: 60 * time.Second,
 	}
 	s, err := Load(ctx, realRepo, seed, "admin-secret")
 	if err != nil {
@@ -128,7 +128,6 @@ func TestSettingsSyncOnceDeferredRecoveredAndAppliedOrdering(t *testing.T) {
 	// External DB write advances UpdatedAt while local snapshot still has old timestamp.
 	nextIn := validServiceInput("sk-next-secret-key-999")
 	nextIn.CooldownThreshold = 5
-	nextIn.LogRetentionDays = 14
 	if _, err := realRepo.Update(ctx, settingsFromInput(nextIn, time.Now())); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +143,7 @@ func TestSettingsSyncOnceDeferredRecoveredAndAppliedOrdering(t *testing.T) {
 	if rec.Level != "info" || rec.Source != "server" || rec.Message != "settings sync recovered" {
 		t.Fatalf("recovered entry = %+v", rec)
 	}
-	wantApplied := "applied settings capture_bodies=false cooldown_duration_seconds=60 cooldown_threshold=5 gateway_key=changed log_retention_days=14 origin=sync response_header_timeout_seconds=30 stream_idle_timeout_seconds=60"
+	wantApplied := "applied settings capture_bodies=false cooldown_duration_seconds=60 cooldown_threshold=5 gateway_key=changed origin=sync response_header_timeout_seconds=30 stream_idle_timeout_seconds=60"
 	if applied.Level != "info" || applied.Source != "proxy" || applied.Message != wantApplied {
 		t.Fatalf("applied sync message =\n%q\nwant\n%q", applied.Message, wantApplied)
 	}

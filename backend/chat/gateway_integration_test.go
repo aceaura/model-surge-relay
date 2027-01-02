@@ -55,7 +55,7 @@ func TestSendUsesRealGatewayAndWritesChatRequestLog(t *testing.T) {
 	}
 	settingsService, err := settings.Load(ctx, settings.NewRepo(st.Pool()), settings.Settings{
 		GatewayKey: "gateway-secret", CooldownThreshold: 3, CooldownDuration: time.Minute,
-		ResponseHeaderTimeout: time.Second, LogRetentionDays: 7,
+		ResponseHeaderTimeout: time.Second,
 	}, "admin-secret")
 	if err != nil {
 		t.Fatal(err)
