@@ -35,7 +35,7 @@ type RuleTraceEntry struct {
 
 // ExplainRuleTrace mirrors selectRuleBased's decision flow read-only. It is only
 // invoked on the Explain path so request serving never pays for trace building.
-func ExplainRuleTrace(config *RuleConfig, candidates []Candidate, request RequestFacts, offset int64) []RuleTraceEntry {
+func ExplainRuleTrace(config *RuleConfig, candidates []Candidate, request RequestFacts, seed int64) []RuleTraceEntry {
 	normalized := RuleConfig{}
 	if config != nil {
 		normalized = *config
@@ -92,7 +92,7 @@ func ExplainRuleTrace(config *RuleConfig, candidates []Candidate, request Reques
 			entry.Outcome = "condition_not_met"
 		default:
 			if rule.Percent > 0 && rule.Percent < 100 {
-				bucket := rulePercentBucket(offset, i, rule.Name, request.SessionKey)
+				bucket := rulePercentBucket(seed, i, rule.Name, request.SessionKey)
 				entry.PercentBucket = &bucket
 				if bucket >= rule.Percent {
 					passed := false

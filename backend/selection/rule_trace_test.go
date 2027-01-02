@@ -500,7 +500,7 @@ func TestExplainRuleTraceDetails(t *testing.T) {
 		t.Fatalf("rule 2 message_count exists trace mismatch: %+v", r2.Conditions[2])
 	}
 
-	// Percent gate branch: conditions met, percent < 100, find an offset whose bucket misses.
+	// Percent gate branch: conditions met, percent < 100, find a seed whose bucket misses.
 	missCfg := &selection.RuleConfig{
 		Unmatched: "all", FallbackOrder: "failover", Timezone: "UTC",
 		Rules: []selection.Rule{
@@ -508,8 +508,8 @@ func TestExplainRuleTraceDetails(t *testing.T) {
 			{Name: "after-gray", When: []selection.Condition{}},
 		},
 	}
-	for off := int64(0); off < 1000; off++ {
-		r, err := selection.Select(selection.OrderRuleBased, cands, selection.RequestFacts{Protocol: "openai_chat"}, selection.Options{Rule: missCfg, Explain: true}, off, 0)
+	for seed := int64(0); seed < 1000; seed++ {
+		r, err := selection.Select(selection.OrderRuleBased, cands, selection.RequestFacts{Protocol: "openai_chat"}, selection.Options{Rule: missCfg, Explain: true}, 0, seed)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -524,7 +524,7 @@ func TestExplainRuleTraceDetails(t *testing.T) {
 			return
 		}
 	}
-	t.Fatal("expected at least one offset to miss 1% gray rule within 1000 offsets")
+	t.Fatal("expected at least one seed to miss 1% gray rule within 1000 seeds")
 }
 
 func TestExplainRuleTraceEmptySkippedNotFinalFallback(t *testing.T) {

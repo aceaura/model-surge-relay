@@ -99,7 +99,7 @@ func explainResult(order string, base []Candidate, request RequestFacts, options
 	case OrderSessionAffinity:
 		explainAffinity(request, options, result)
 	case OrderRuleBased:
-		explainRule(options.Rule, request, offset, result)
+		explainRule(options.Rule, request, seed, result)
 	}
 }
 
@@ -247,7 +247,7 @@ func explainAffinity(request RequestFacts, options Options, result *Result) {
 	}
 }
 
-func explainRule(config *RuleConfig, request RequestFacts, randomSeed int64, result *Result) {
+func explainRule(config *RuleConfig, request RequestFacts, seed int64, result *Result) {
 	normalized := RuleConfig{}
 	if config != nil {
 		normalized = *config
@@ -258,7 +258,7 @@ func explainRule(config *RuleConfig, request RequestFacts, randomSeed int64, res
 	if result.RuleIndex != nil && *result.RuleIndex >= 0 && *result.RuleIndex < len(normalized.Rules) {
 		rule := normalized.Rules[*result.RuleIndex]
 		if rule.Percent > 0 && rule.Percent < 100 {
-			value := rulePercentBucket(randomSeed, *result.RuleIndex, rule.Name, request.SessionKey)
+			value := rulePercentBucket(seed, *result.RuleIndex, rule.Name, request.SessionKey)
 			bucket = &value
 		}
 	}

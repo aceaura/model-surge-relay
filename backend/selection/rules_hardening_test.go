@@ -208,7 +208,7 @@ func TestRulePercentGrayDeterminismAndContinuation(t *testing.T) {
 	for i := 0; i < total; i++ {
 		key := fmt.Sprintf("session-%d", i)
 		request := RequestFacts{Protocol: "openai", SessionKey: key}
-		result, err := selectRuleBased(candidates, request, cfg, Options{}, 7, 0)
+		result, err := selectRuleBased(candidates, request, cfg, Options{}, 0, 7)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -224,7 +224,7 @@ func TestRulePercentGrayDeterminismAndContinuation(t *testing.T) {
 			if result.Fallback == nil || result.Fallback.Used {
 				t.Fatalf("gray hit must not be a fallback: %+v", result.Fallback)
 			}
-			full, err := Select(OrderRuleBased, candidates, request, Options{Rule: cfg, Explain: true}, 7, 0)
+			full, err := Select(OrderRuleBased, candidates, request, Options{Rule: cfg, Explain: true}, 0, 7)
 			if err != nil {
 				t.Fatal(err)
 			}

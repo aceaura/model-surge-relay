@@ -336,15 +336,15 @@ func mergeFallback(baseOrder *string, outerReason string, inner *FallbackInfo) *
 	return &FallbackInfo{Used: true, Order: &effectiveOrder, Reason: &reasonChain}
 }
 
-func rulePercentBucket(randomSeed int64, ruleIndex int, ruleName, sessionKey string) int {
+func rulePercentBucket(seed int64, ruleIndex int, ruleName, sessionKey string) int {
 	hash := fnv.New64a()
-	_, _ = hash.Write([]byte(fmt.Sprintf("%d|%d|%s|%s", randomSeed, ruleIndex, ruleName, sessionKey)))
+	_, _ = hash.Write([]byte(fmt.Sprintf("%d|%d|%s|%s", seed, ruleIndex, ruleName, sessionKey)))
 	return int(hash.Sum64() % 100)
 }
 
 // selectRuleBased evaluates rules in order and applies inline fallback ordering
 // when rules are unmatched or matched rules filter out every candidate.
-func selectRuleBased(candidates []Candidate, request RequestFacts, config *RuleConfig, options Options, randomSeed, sequence int64) (Result, error) {
+func selectRuleBased(candidates []Candidate, request RequestFacts, config *RuleConfig, options Options, offset, seed int64) (Result, error) {
 	normalized := RuleConfig{}
 	if config != nil {
 		normalized = *config
@@ -383,7 +383,7 @@ func selectRuleBased(candidates []Candidate, request RequestFacts, config *RuleC
 			continue
 		}
 		if rule.Percent > 0 && rule.Percent < 100 {
-			if rulePercentBucket(randomSeed, i, rule.Name, request.SessionKey) >= rule.Percent {
+			if rulePercentBucket(seed, i, rule.Name, request.SessionKey) >= rule.Percent {
 				continue
 			}
 		}
@@ -421,7 +421,7 @@ func selectRuleBased(candidates []Candidate, request RequestFacts, config *RuleC
 	}
 
 	if sawEmpty {
-		result, err := Select(normalized.FallbackOrder, candidates, request, options, randomSeed, sequence)
+		result, err := Select(normalized.FallbackOrder, candidates, request, options, offset, seed)
 		if result.Candidates == nil {
 			result.Candidates = make([]Candidate, 0)
 		}
@@ -436,7 +436,7 @@ func selectRuleBased(candidates []Candidate, request RequestFacts, config *RuleC
 	}
 
 	if normalized.Unmatched == "all" {
-		result, err := Select(normalized.FallbackOrder, candidates, request, options, randomSeed, sequence)
+		result, err := Select(normalized.FallbackOrder, candidates, request, options, offset, seed)
 		if result.Candidates == nil {
 			result.Candidates = make([]Candidate, 0)
 		}
