@@ -585,7 +585,7 @@ func (r *Runner) probeCapabilities(ctx context.Context, upstream domain.Upstream
 			visionItem = warnItem(itemVision, 0, 0, "failed to build vision probe body", upstream.APIKey)
 		} else {
 			res := r.send(ctx, upstream, adapter, raw)
-			visionItem = classifyCapabilityItem(itemVision, "vision", res, upstream.APIKey)
+			visionItem = classifyCapabilityItem(itemVision, "vision", res, upstream.APIKey, upstream.Protocol)
 		}
 	}
 
@@ -603,14 +603,14 @@ func (r *Runner) probeCapabilities(ctx context.Context, upstream domain.Upstream
 				reasoningItem = warnItem(itemReasoning, 0, 0, "failed to build reasoning probe body", upstream.APIKey)
 			} else {
 				res := r.send(ctx, upstream, adapter, raw)
-				reasoningItem = classifyCapabilityItem(itemReasoning, "reasoning", res, upstream.APIKey)
+				reasoningItem = classifyCapabilityItem(itemReasoning, "reasoning", res, upstream.APIKey, upstream.Protocol)
 			}
 		}
 	}
 	return visionItem, reasoningItem
 }
 
-func classifyCapabilityItem(name, label string, res probeHTTPResult, apiKey string) domain.CompatibilityItem {
+func classifyCapabilityItem(name, label string, res probeHTTPResult, apiKey string, proto domain.Protocol) domain.CompatibilityItem {
 	switch {
 	case res.err != nil:
 		if res.status > 0 {
@@ -619,6 +619,18 @@ func classifyCapabilityItem(name, label string, res probeHTTPResult, apiKey stri
 		}
 		return warnItem(name, 0, res.latencyMS, "capability probe transport error: "+res.err.Error(), apiKey)
 	case res.status >= 200 && res.status < 300:
+		if isErr, errStatus, _ := protocol.InspectErrorJSON(res.body); isErr {
+			if errStatus == http.StatusTooManyRequests || errStatus == http.StatusRequestTimeout || errStatus >= 500 || errStatus == 0 {
+				return warnItem(name, res.status, res.latencyMS,
+					fmt.Sprintf("inconclusive %s probe embedded HTTP %d error: %s", label, errStatus, bodySnippet(res.body, apiKey)), apiKey)
+			}
+			return failItem(name, res.status, res.latencyMS,
+				fmt.Sprintf("%s capability probe failed with embedded HTTP %d: %s", label, errStatus, bodySnippet(res.body, apiKey)), apiKey)
+		}
+		if reason := nativeSchemaError(proto, res.body, res.contentType); reason != "" {
+			return warnItem(name, res.status, res.latencyMS,
+				fmt.Sprintf("inconclusive %s probe (HTTP %d schema mismatch): %s", label, res.status, reason), apiKey)
+		}
 		return passItem(name, res.status, res.latencyMS, label+" capability probe succeeded")
 	case res.status >= 400 && res.status < 500 && res.status != http.StatusRequestTimeout && res.status != http.StatusTooManyRequests:
 		return failItem(name, res.status, res.latencyMS,
