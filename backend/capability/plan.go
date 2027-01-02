@@ -324,6 +324,13 @@ func planBudget(u domain.Upstream, req selection.RequestRequirements, body map[s
 		}
 	}
 
+	// ModeBudget's numeric Value is only a budget in budget output formats; other
+	// formats would write the number as an effort level (e.g. output_config.effort="1024").
+	switch effort.NormalizeFormat(u.EffortFormat) {
+	case effort.FormatAnthropicBudget, effort.FormatGeminiBudget:
+	default:
+		return failPlan(StatusUnsupported, "effort")
+	}
 	budget, ok := resolveExplicitBudget(u, req, body)
 	if !ok || budget <= 0 {
 		return failPlan(StatusUnsupported, "effort")
