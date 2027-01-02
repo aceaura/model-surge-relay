@@ -432,6 +432,14 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 			if freshStates, stErr := s.Runtime.StatesForRouting(r.Context()); stErr == nil && freshStates != nil {
 				states = freshStates
 			}
+			// Quota-aware routing also depends on window usage: attempts in this request
+			// consume quota (tracked live in pendingWindows). Refresh so second-pass
+			// retries never reselect an upstream whose RPM/token quota is now exhausted.
+			if policy.Mode == domain.OrderQuotaAware {
+				if freshUsage, uErr := s.Runtime.QuotaUsageForRouting(r.Context()); uErr == nil && freshUsage != nil {
+					options.Usage = usageSnapshot(freshUsage)
+				}
+			}
 		}
 		mergedExcluded := make(map[string]bool, len(tried)+len(unavailable))
 		for id := range tried {
