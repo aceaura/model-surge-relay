@@ -45,24 +45,39 @@ func InspectErrorObject(obj map[string]any) (isErr bool, errStatus int, billing 
 	case "error", "response.failed":
 		isErr = true
 	}
-	if v, exists := obj["error"]; exists && v != nil {
-		if em, ok := v.(map[string]any); ok {
-			if len(em) > 0 {
+	collect := func(m map[string]any) {
+		if m == nil {
+			return
+		}
+		if v, exists := m["error"]; exists && v != nil {
+			if em, ok := v.(map[string]any); ok {
+				if len(em) > 0 {
+					isErr = true
+					parts = append(parts, textOf(em, "code"), textOf(em, "type"), textOf(em, "message"))
+				}
+			} else if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
 				isErr = true
-				parts = append(parts, textOf(em, "code"), textOf(em, "type"), textOf(em, "message"))
+				parts = append(parts, strings.ToLower(s))
 			}
-		} else if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+		}
+		if status, ok := m["status"].(string); ok && strings.EqualFold(status, "failed") {
 			isErr = true
-			parts = append(parts, strings.ToLower(s))
 		}
 	}
-	if status, ok := obj["status"].(string); ok && strings.EqualFold(status, "failed") {
-		isErr = true
+	collect(obj)
+	// Responses SSE response.failed envelopes nest status and error under "response".
+	var rm map[string]any
+	if nested, ok := obj["response"].(map[string]any); ok {
+		rm = nested
+		collect(rm)
 	}
 	if !isErr {
 		return false, 0, false
 	}
 	parts = append(parts, textOf(obj, "code"), textOf(obj, "type"), textOf(obj, "message"))
+	if rm != nil {
+		parts = append(parts, textOf(rm, "code"), textOf(rm, "message"))
+	}
 	combined := strings.Join(parts, " ")
 	billing = IsBillingText(combined)
 	switch {
