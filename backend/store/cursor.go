@@ -5,7 +5,9 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/aceaura/model-surge-relay/backend/apperr"
 	"github.com/aceaura/model-surge-relay/backend/domain"
 )
 
@@ -32,6 +34,13 @@ func (s *Store) ReserveOffset(ctx context.Context, policyID string, protocol dom
 			s.localNextOffset[key] = offset + 1
 			s.fallbackMu.Unlock()
 			return offset, nil
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			// policy_cursors references policies(id): the policy was deleted concurrently.
+			// This is deterministic data absence, not a PG outage; never fall back to a
+			// local cursor starting at 0 that would collide with PG-issued offsets.
+			return 0, apperr.New(apperr.NotFound, "policy not found")
 		}
 		s.NotePGFailure(err)
 	}

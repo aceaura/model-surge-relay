@@ -401,6 +401,10 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		// session/rule fallbacks. Retries reuse this value and all request facts.
 		options.Offset, err = s.Store.ReserveOffset(r.Context(), policy.ID, adapter.Protocol())
 		if err != nil {
+			if apperr.From(err).Code == apperr.NotFound {
+				writeError(http.StatusNotFound, string(apperr.NotFound), "policy not found")
+				return
+			}
 			writeError(http.StatusInternalServerError, string(apperr.Internal), "reserve policy offset")
 			return
 		}
