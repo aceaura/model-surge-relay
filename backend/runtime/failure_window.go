@@ -27,6 +27,24 @@ func (m *Manager) sampleFailureRateWindow(upstreamID string, op localOp, thresho
 	if op.kind != opSuccess && op.kind != opFailure && op.kind != opCommittedFailure {
 		return 0, false
 	}
+	// Queued pre-rotation failures marked suppressHealth and in-flight failures from
+	// a rotated-out credential are ignored by health accounting; they must not pollute
+	// the failure-rate window and cause the new credential to cool below threshold.
+	if op.suppressHealth {
+		return 0, false
+	}
+	if op.credentialFP != "" {
+		m.localMu.Lock()
+		m.initLocalLocked()
+		knownFP := m.credFingerprints[upstreamID]
+		if localState, ok := m.localStates[upstreamID]; ok && localState.CredentialFingerprint != "" {
+			knownFP = localState.CredentialFingerprint
+		}
+		m.localMu.Unlock()
+		if knownFP != "" && knownFP != op.credentialFP {
+			return 0, false
+		}
+	}
 	now := op.at.UTC().Truncate(time.Microsecond)
 	m.healthWinMu.Lock()
 	defer m.healthWinMu.Unlock()
