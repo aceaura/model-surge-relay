@@ -355,6 +355,10 @@ func (m *Manager) applyOpInTx(ctx context.Context, tx pgx.Tx, upstreamID string,
 		return domain.Runtime{}, false, err
 	}
 	state, err := stateForUpdate(ctx, tx, upstreamID)
+	if errors.Is(err, errNoRuntimeRow) {
+		// Upstream deleted before/during offline queue replay: skip ops cleanly.
+		return domain.Runtime{UpstreamID: upstreamID}, false, nil
+	}
 	if err != nil {
 		return domain.Runtime{}, false, err
 	}

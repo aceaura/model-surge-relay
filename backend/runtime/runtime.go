@@ -216,9 +216,13 @@ func later(current, candidate *time.Time) *time.Time {
 }
 
 func ensureState(ctx context.Context, tx pgx.Tx, upstreamID string, now time.Time) error {
+	// Only create runtime rows for upstreams that still exist in upstreams:
+	// replaying queued outage ops for an upstream deleted meanwhile must skip,
+	// never fail FK (23503) and poison-flap the global PG circuit breaker.
 	_, err := tx.Exec(ctx, `INSERT INTO upstream_runtime
 		(upstream_id, cooling_until, consecutive_failures, input_tokens, output_tokens, cache_read_tokens, request_count, updated_at)
-		VALUES ($1, NULL, 0, 0, 0, 0, 0, $2) ON CONFLICT(upstream_id) DO NOTHING`, upstreamID, now)
+		SELECT $1, NULL, 0, 0, 0, 0, 0, $2 FROM upstreams WHERE id = $1
+		ON CONFLICT(upstream_id) DO NOTHING`, upstreamID, now)
 	return err
 }
 
