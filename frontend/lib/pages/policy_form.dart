@@ -950,7 +950,19 @@ class _PolicyFormState extends State<PolicyForm> {
         );
       });
     } else if (index >= 0) {
-      _mutate(() => _bindings.removeAt(index));
+      _removeBindingAt(index);
+    }
+  }
+
+  void _removeBindingAt(int index) {
+    if (index < 0 || index >= _bindings.length) return;
+    final id = _bindings[index].upstreamId;
+    _mutate(() => _bindings.removeAt(index));
+    final removed = _weightControllers.remove(id);
+    if (removed != null) {
+      removed.removeListener(_changed);
+      // Dispose after the next frame once the removed row's field has unmounted.
+      WidgetsBinding.instance.addPostFrameCallback((_) => removed.dispose());
     }
   }
 
@@ -3092,7 +3104,7 @@ class _PolicyFormState extends State<PolicyForm> {
             splashRadius: 18,
             onPressed: _busy
                 ? null
-                : () => _mutate(() => _bindings.removeAt(index)),
+                : () => _removeBindingAt(index),
             icon: Icon(Icons.remove_circle_outline, size: 18, color: t.danger),
           ),
         ],
