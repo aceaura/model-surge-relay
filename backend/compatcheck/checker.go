@@ -304,6 +304,16 @@ func (r *Runner) executeSaved(ctx context.Context, upstreamID string, timeout ti
 		// configuration's compatibility state with a report for the old target.
 		return report, nil
 	}
+	if cond, ok := r.store.(interface {
+		SaveUpstreamCompatibilityReportIfTargetMatches(context.Context, string, domain.Upstream, domain.CompatibilityReport) (bool, error)
+	}); ok {
+		// Atomic single-statement guard closes the gap between the GetUpstream check above
+		// and a concurrent UpdateUpstream that cleared compat_report for a new target.
+		if _, err := cond.SaveUpstreamCompatibilityReportIfTargetMatches(saveCtx, upstreamID, upstream, report); err != nil {
+			return report, err
+		}
+		return report, nil
+	}
 	if err := r.store.SaveUpstreamCompatibilityReport(saveCtx, upstreamID, report); err != nil {
 		return report, err
 	}

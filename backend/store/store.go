@@ -551,6 +551,25 @@ func (s *Store) SaveUpstreamCompatibilityReport(ctx context.Context, id string, 
 	return nil
 }
 
+// SaveUpstreamCompatibilityReportIfTargetMatches atomically stores the report only
+// while the probed target columns still equal the probed upstream snapshot. It
+// returns false without error when the probe target changed or the row was deleted,
+// closing the check-then-act window before an unconditional UPDATE.
+func (s *Store) SaveUpstreamCompatibilityReportIfTargetMatches(ctx context.Context, id string, target domain.Upstream, report domain.CompatibilityReport) (bool, error) {
+	raw, err := json.Marshal(report)
+	if err != nil {
+		return false, err
+	}
+	res, err := s.pool.Exec(ctx, `UPDATE upstreams SET compat_report = $2::jsonb
+		WHERE id = $1 AND protocol = $3 AND base_url = $4 AND api_key = $5 AND native_model = $6
+		  AND effort_enabled = $7 AND effort_format = $8`,
+		id, string(raw), target.Protocol, target.BaseURL, target.APIKey, target.NativeModel, target.EffortEnabled, target.EffortFormat)
+	if err != nil {
+		return false, err
+	}
+	return res.RowsAffected() == 1, nil
+}
+
 func validateUpstream(input domain.UpstreamInput) error {
 	if err := requiredName(input.Name); err != nil {
 		return err
