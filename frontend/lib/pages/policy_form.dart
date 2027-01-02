@@ -2578,6 +2578,7 @@ class _PolicyFormState extends State<PolicyForm> {
         client: widget.client,
         policy: editing,
         upstreams: widget.upstreams,
+        hasUnsavedChanges: _dirty,
       ),
     );
     if (result == null || !mounted) return;
@@ -3119,11 +3120,13 @@ class _PolicyRevisionsDialog extends StatefulWidget {
     required this.client,
     required this.policy,
     required this.upstreams,
+    this.hasUnsavedChanges = false,
   });
 
   final ApiClient client;
   final Policy policy;
   final List<Upstream> upstreams;
+  final bool hasUnsavedChanges;
 
   @override
   State<_PolicyRevisionsDialog> createState() => _PolicyRevisionsDialogState();
@@ -3181,7 +3184,9 @@ class _PolicyRevisionsDialogState extends State<_PolicyRevisionsDialog> {
     final ok = await confirm(
       context,
       title: '回滚到历史版本',
-      message: '确定将分组回滚到 v${revision.revision}？回滚本身会生成一个新版本记录。',
+      message:
+          '确定将分组回滚到 v${revision.revision}？回滚本身会生成一个新版本记录。'
+          '${widget.hasUnsavedChanges ? '当前表单存在未保存的本地修改，确认回滚会将其覆盖丢弃。' : ''}',
       confirmLabel: '确认回滚',
     );
     if (!ok || !mounted) return;

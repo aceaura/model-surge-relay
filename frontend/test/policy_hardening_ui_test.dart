@@ -390,6 +390,69 @@ void main() {
     await _drainToast(tester);
   });
 
+  testWidgets('脏表单回滚确认明确提示会丢弃未保存修改且取消不调用接口', (tester) async {
+    var rollbackCalls = 0;
+    final client = fakeClient((request) async {
+      if (request.method == 'GET' &&
+          request.url.path == '/admin/policies/p1/revisions') {
+        return _json({
+          'revisions': [_revisionJson(1, '初始创建分组')],
+        });
+      }
+      if (request.method == 'POST' &&
+          request.url.path.contains('/rollback')) {
+        rollbackCalls++;
+      }
+      return _json({}, 404);
+    });
+
+    final editing = Policy.fromJson(
+      policyJson(
+        id: 'p1',
+        name: '主分组',
+        mode: 'failover',
+        upstreams: const [
+          {'upstream_id': 'u1', 'enabled': true, 'position': 0, 'weight': 1},
+        ],
+      ),
+    );
+
+    await pumpPage(
+      tester,
+      PolicyForm(
+        client: client,
+        upstreams: [Upstream.fromJson(upstreamJson(id: 'u1', name: '上游A'))],
+        editing: editing,
+        onDone: (_) {},
+      ),
+    );
+
+    await tester.enterText(
+      find.byKey(const Key('policy-name-field')),
+      '本地未保存的新名字',
+    );
+    await tester.pump();
+
+    await _tapVisible(tester, find.byKey(const Key('policy-revisions-button')));
+    await _tapVisible(tester, find.byKey(const Key('policy-rollback-1')));
+    expect(find.text('回滚到历史版本'), findsOneWidget);
+    expect(
+      find.text(
+        '确定将分组回滚到 v1？回滚本身会生成一个新版本记录。当前表单存在未保存的本地修改，确认回滚会将其覆盖丢弃。',
+      ),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('取消').last);
+    await tester.pumpAndSettle();
+    expect(rollbackCalls, 0);
+    expect(
+      tester.widget<TextFormField>(find.byKey(const Key('policy-name-field'))).controller?.text,
+      '本地未保存的新名字',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('策略启停 409 弹窗列出引用下游且开关保持启用', (tester) async {
     var putAttempts = 0;
     final listJson = policyJson(
