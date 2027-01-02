@@ -427,8 +427,6 @@ func (a Attempt) streamBody(
 		}
 		return true
 	}
-	sawTerminator := false
-	var tail []byte
 	streamHadError := false
 	streamErrStatus := 0
 	streamErrBill := false
@@ -436,7 +434,7 @@ func (a Attempt) streamBody(
 	// finishCommitted builds the terminal result once upstream EOF is reached.
 	finishCommitted := func(isEOF bool, cErr error) Result {
 		if streaming && response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
-			complete = isEOF && sawTerminator && !streamHadError
+			complete = isEOF && observer.Completed() && !streamHadError
 		} else {
 			complete = isEOF
 		}
@@ -521,15 +519,6 @@ func (a Attempt) streamBody(
 				}
 				if streaming {
 					observer.Observe(chunk)
-					if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
-						tail = append(tail, chunk...)
-						if len(tail) > 4096 {
-							tail = append([]byte(nil), tail[len(tail)-4096:]...)
-						}
-						if hasStreamTerminator(a.Adapter.Protocol(), tail) {
-							sawTerminator = true
-						}
-					}
 					if !headersCommitted {
 						_, _ = pending.Write(chunk)
 						if failed, st, bill := observer.StreamError(); failed {
@@ -622,21 +611,6 @@ func (a Attempt) streamBody(
 				return finishCommitted(isEOF, c.err)
 			}
 		}
-	}
-}
-
-func hasStreamTerminator(p domain.Protocol, tail []byte) bool {
-	switch p {
-	case domain.OpenAIResponses:
-		return bytes.Contains(tail, []byte("event: response.completed")) ||
-			bytes.Contains(tail, []byte(`"type":"response.completed"`)) ||
-			bytes.Contains(tail, []byte(`"type": "response.completed"`))
-	case domain.Anthropic:
-		return bytes.Contains(tail, []byte("event: message_stop")) ||
-			bytes.Contains(tail, []byte(`"type":"message_stop"`)) ||
-			bytes.Contains(tail, []byte(`"type": "message_stop"`))
-	default:
-		return bytes.Contains(tail, []byte("[DONE]"))
 	}
 }
 

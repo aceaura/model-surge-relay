@@ -34,6 +34,9 @@ type StreamObserver interface {
 	// StreamError reports whether an in-band SSE error/failed event was seen, its
 	// inferred semantic HTTP status (402/401/403/408/429/529/503) and billing flag.
 	StreamError() (failed bool, status int, billing bool)
+	// Completed reports whether a protocol stream completion event was observed
+	// as an actual SSE frame ([DONE], response.completed or message_stop).
+	Completed() bool
 }
 
 type adapter struct {

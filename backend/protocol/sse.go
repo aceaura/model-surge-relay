@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"sync"
 
@@ -22,6 +23,8 @@ type sseObserver struct {
 	failed    bool
 	errStatus int
 	errBill   bool
+	completed bool
+	eventType string
 }
 
 func newSSEObserver(onEvent func([]byte, domain.Usage) domain.Usage) StreamObserver {
@@ -58,17 +61,26 @@ func (o *sseObserver) consumeLine(line string) {
 		value := strings.TrimPrefix(line, "data:")
 		value = strings.TrimPrefix(value, " ")
 		o.data = append(o.data, value)
+	} else if strings.HasPrefix(line, "event:") {
+		value := strings.TrimPrefix(line, "event:")
+		o.eventType = strings.TrimPrefix(value, " ")
 	}
 }
 
 func (o *sseObserver) dispatch() {
+	evType := o.eventType
+	o.eventType = ""
 	if len(o.data) == 0 {
 		return
 	}
 	data := strings.Join(o.data, "\n")
 	o.data = nil
-	if data == "[DONE]" {
+	if strings.TrimSpace(data) == "[DONE]" {
+		o.completed = true
 		return
+	}
+	if evType == "response.completed" || evType == "message_stop" {
+		o.completed = true
 	}
 	trimmed := bytes.TrimSpace([]byte(data))
 	if len(trimmed) > 0 && trimmed[0] == '{' {
@@ -79,8 +91,20 @@ func (o *sseObserver) dispatch() {
 				o.errBill = bill
 			}
 		}
+		var hdr struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(trimmed, &hdr) == nil && (hdr.Type == "response.completed" || hdr.Type == "message_stop") {
+			o.completed = true
+		}
 	}
 	o.usage = o.onEvent([]byte(data), o.usage)
+}
+
+func (o *sseObserver) Completed() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.completed
 }
 
 func (o *sseObserver) StreamError() (bool, int, bool) {
