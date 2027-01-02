@@ -172,6 +172,11 @@ func parseAssistantResponse(proto domain.Protocol, raw []byte) (string, domain.U
 		return "", domain.Usage{}, errors.New("unsupported chat protocol")
 	}
 	usage := protocol.For(proto).UsageFromJSON(raw)
+	if strings.TrimSpace(text) == "" {
+		// Thinking-only, tool-only or truncated responses carry no displayable text;
+		// persisting "" as an assistant turn would poison subsequent buildRequest history.
+		return "", usage, errUnparseableResponse
+	}
 	return text, usage, nil
 }
 
