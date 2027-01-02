@@ -9,6 +9,7 @@ String compatOverallLabel(String? status) => switch (status) {
   'partial' => '部分兼容',
   'incompatible' => '协议不兼容',
   'failed' => '网络不可达',
+  'busy' => '排队超时',
   _ => '未检查',
 };
 
@@ -16,7 +17,7 @@ Widget compatStatusPill(BuildContext context, String? status, {Key? key}) {
   final t = context.tokens;
   final (Color color, Color background) = switch (status) {
     'compatible' => (t.success, t.successSoft),
-    'partial' => (t.warnInk, t.warnSoft),
+    'partial' || 'busy' => (t.warnInk, t.warnSoft),
     'incompatible' => (t.dangerInk, t.dangerSoft),
     'failed' => (t.danger, t.dangerSoft),
     _ => (t.dim, t.bg),

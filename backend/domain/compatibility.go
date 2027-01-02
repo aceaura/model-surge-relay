@@ -7,6 +7,7 @@ const (
 	CompatOverallPartial      = "partial"
 	CompatOverallIncompatible = "incompatible"
 	CompatOverallFailed       = "failed"
+	CompatOverallBusy         = "busy"
 
 	CompatItemPass    = "pass"
 	CompatItemFail    = "fail"

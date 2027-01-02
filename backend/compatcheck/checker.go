@@ -289,6 +289,10 @@ func (r *Runner) executeSaved(ctx context.Context, upstreamID string, timeout ti
 		return domain.CompatibilityReport{}, err
 	}
 	report := r.runProbe(ctx, upstream, timeout, probeCapabilities, source)
+	if report.OverallStatus == domain.CompatOverallBusy {
+		// No probe reached the upstream; never overwrite a stored report with local queue congestion.
+		return report, nil
+	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	latest, err := r.store.GetUpstream(saveCtx, upstreamID)
@@ -410,11 +414,11 @@ func (r *Runner) runProbe(baseCtx context.Context, upstream domain.Upstream, tim
 	}
 
 	if err := r.acquireSem(ctx); err != nil {
-		report.OverallStatus = domain.CompatOverallFailed
+		report.OverallStatus = domain.CompatOverallBusy
 		report.Summary = "probe timed out waiting for execution slot"
 		report.Items = append(report.Items,
-			failItem(itemProtocolEndpt, 0, 0, report.Summary, upstream.APIKey),
-			skippedItem(itemAuth, "no HTTP response"),
+			skippedItem(itemProtocolEndpt, report.Summary),
+			skippedItem(itemAuth, "local execution slot timeout before any HTTP request"),
 			skippedItem(itemModel, "no HTTP response"),
 			skippedItem(itemResponseSchema, "no HTTP response"),
 			skippedItem(itemVision, "base check did not pass"),
