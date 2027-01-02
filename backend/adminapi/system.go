@@ -83,6 +83,10 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
+	if s.Settings == nil {
+		writeError(w, apperr.New(apperr.Internal, "settings unavailable"))
+		return
+	}
 	var input settings.Input
 	if !decode(w, r, &input) {
 		return

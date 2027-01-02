@@ -57,8 +57,15 @@ func TestSystemSettingsHotReloadAndLogWriterShutdown(t *testing.T) {
 	}
 	writer := reqlog.NewWriter(logRepo, slog.New(slog.NewTextHandler(io.Discard, nil)), reqlog.WriterOptions{FlushInterval: time.Hour})
 	go writer.Run(context.Background())
-	states := runtimepkg.New(st, 3, time.Minute)
-	dataPlane := &gateway.Server{Store: st, Runtime: states, Client: proxy.NewClient(2 * time.Second), Settings: settingsService, Logs: writer}
+	// Wire runtime cooldown and HTTP client timeout through live settings closures
+	// exactly like cmd/server/main.go so this E2E verifies hot-reload end to end.
+	states := runtimepkg.New(st, runtimepkg.CooldownFunc(func() (int, time.Duration) {
+		c := settingsService.Current()
+		return c.CooldownThreshold, c.CooldownDuration
+	}))
+	dataPlane := &gateway.Server{Store: st, Runtime: states, Client: proxy.NewClient(func() time.Duration {
+		return settingsService.Current().ResponseHeaderTimeout
+	}), Settings: settingsService, Logs: writer}
 	admin := &adminapi.Server{Store: st, Runtime: states, AdminKey: adminKey, Settings: settingsService, Logs: logRepo}
 	server := httptest.NewServer((&httpapi.Server{Gateway: dataPlane.Handler(), Admin: admin.Handler(), Store: st, ConfigurationReady: true}).Handler())
 
@@ -101,6 +108,22 @@ func TestSystemSettingsHotReloadAndLogWriterShutdown(t *testing.T) {
 	}
 	if status := gatewayCall("rotated-e2e-gateway-key"); status != http.StatusOK {
 		t.Fatalf("new gateway key status = %d", status)
+	}
+
+	// Threshold was hot-updated to 8: 4 failures on the member must NOT cool it
+	// (would cool at legacy threshold 3). Proves runtime cooldown config is live.
+	for i := 0; i < 4; i++ {
+		if _, err := states.RecordFailureWithContext(ctx, member.ID, domain.Usage{}, domain.AttemptMetrics{}, nil, true,
+			runtimepkg.FailureContext{Reason: runtimepkg.CooldownReasonUpstream5xx}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runtimeStates, err := states.States(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stAfter := runtimeStates[member.ID]; stAfter.CoolingUntil != nil || stAfter.ConsecutiveFailures != 4 {
+		t.Fatalf("hot cooldown_threshold=8 not honored by runtime: %+v", stAfter)
 	}
 
 	server.Close()

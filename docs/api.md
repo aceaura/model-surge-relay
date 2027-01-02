@@ -786,6 +786,8 @@ GET 返回 `settings`、只读 `env`、`derived` 和 `log_writer`：
     "stream_idle_timeout_seconds": 120,
     "log_retention_days": 7,
     "capture_bodies": false,
+    "upstream_auto_check": true,
+    "upstream_check_timeout_seconds": 15,
     "updated_at": "2026-12-25T08:00:00Z"
   },
   "env": [{"name": "MSR_PG_MAX_CONNS", "value": "32", "secret": false, "set": true}],
@@ -794,7 +796,8 @@ GET 返回 `settings`、只读 `env`、`derived` 和 `log_writer`：
 }
 ```
 
-- 7 个可修改字段（PUT 全量提交，**拒绝 `updated_at`、`log_writer` 等额外字段**）：`gateway_key`、`cooldown_threshold`、`cooldown_duration_seconds`、`response_header_timeout_seconds`、`stream_idle_timeout_seconds`、`log_retention_days`、`capture_bodies`。PUT 成功返回 200 `settings.Settings` JSON（即上述 `settings` 对象的同构结构，含 7 个输入字段与 `updated_at`）。
+- 9 个可修改字段（PUT 全量提交，**拒绝 `updated_at`、`log_writer` 等额外字段**）：`gateway_key`、`cooldown_threshold`、`cooldown_duration_seconds`、`response_header_timeout_seconds`、`stream_idle_timeout_seconds`、`log_retention_days`、`capture_bodies`、`upstream_auto_check`、`upstream_check_timeout_seconds`。PUT 成功返回 200 `settings.Settings` JSON（即上述 `settings` 对象的同构结构，含 9 个输入字段与 `updated_at`）。因是全量替换，省略字段会按 Go 零值写入（例如省略 `upstream_auto_check` 会将其改为 `false`），调用方应先 GET 再改后 PUT。
+- `upstream_auto_check`：是否启用上游自动检查；`upstream_check_timeout_seconds`：上游自动检查超时秒数，合法值为 `0`（归一为默认 `15`）或 `1..60`。
 - `stream_idle_timeout_seconds`：上游响应/流每次读取的最大空闲秒数；合法值为 `0`（归一为默认 `120`）或 `5..3600`，其他值（如 `3`）返回 400 且 `field == "stream_idle_timeout_seconds"`。旧库默认迁移为 120。
 - `log_writer`：异步日志写入器实时计数器 `queued`（当前队列深度，int）、`written`（累计成功写入条数）、`dropped`（因队列满丢弃条数，>0 时 UI 显示显著告警）、`failed_batches`（PG 写入失败批次数）；未接入写入器时返回全 0 对象。
 - `env` 每项含 `name`、`secret`、`set` 与可省略的 `value`：敏感项（`MSR_PG_DSN`、`MSR_ADMIN_KEY`、`MSR_REDIS_PASSWORD`）`secret=true` 且永不回显 `value`；非敏感项（含 `MSR_REDIS_ADDR`、`MSR_REDIS_DB`、`MSR_CACHE_TTL`、`MSR_ADMIN_LISTEN`、`MSR_GATEWAY_LISTEN`、`MSR_PG_MAX_CONNS`、`MSR_PG_MIN_CONNS`）在环境变量已设置（`set=true`）时给出字符串 `value`。
