@@ -627,7 +627,10 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 					// already committed, so persistence failures are logged only.
 					_ = s.Store.PinActiveUpstream(recordCtx, policy.ID, adapter.Protocol(), upstream.ID)
 				}
-				if affinityPinKey != "" {
+				// Only persist session-affinity pins when this candidate order was actually
+				// produced by session_affinity (main mode or session_affinity fallback branch).
+				// A rule-hit or non-affinity fallback order must not write session pins.
+				if affinityPinKey != "" && selected.SessionKeyFound {
 					s.affinityPinStore().EstablishOrTouch(recordCtx, affinityPinKey, upstream.ID, affinityPinTTL)
 				}
 				outcome.RetryDecision = trace.DecisionStop
