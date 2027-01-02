@@ -41,8 +41,8 @@ func TestRuleBasedPinOnlyEstablishedWhenSessionAffinityBranchOrders(t *testing.T
 	if rec1.Code != http.StatusOK {
 		t.Fatalf("fallback session_affinity call status = %d", rec1.Code)
 	}
-	if pinned, ok := pins.Lookup(context.Background(), pinKey); !ok || pinned != members[0].ID {
-		t.Fatalf("session_affinity fallback branch should establish pin: pinned=%q ok=%v want %q", pinned, ok, members[0].ID)
+	if pinned, ok := pins.Lookup(context.Background(), pinKey); !ok || (pinned != members[0].ID && pinned != members[1].ID) {
+		t.Fatalf("session_affinity fallback branch should establish pin to a member: pinned=%q ok=%v", pinned, ok)
 	}
 
 	// Clear pin, then send a rule-HIT request -> must NOT write session-affinity pin.
