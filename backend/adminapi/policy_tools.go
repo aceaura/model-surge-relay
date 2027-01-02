@@ -109,11 +109,12 @@ func (s *Server) dryRunPolicy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	active := ""
 	result, err := s.executeDryRun(r.Context(), route, dryRunParams{
 		Protocol: req.Protocol, TriedIDs: req.TriedIDs, Headers: req.Headers, Body: req.Body, Seed: req.Seed,
 	}, dryRunCursorOptions{
-		CursorPolicyID: policyIDForCursor, FixedOffset: &offset, FixedActiveID: &active, AllowNoCandidates: true,
+		// FixedActiveID nil lets sticky_failover resolve the saved pin via CursorPolicyID
+		// (read-only SELECT, consistent with downstream dry-run and compare dry-run).
+		CursorPolicyID: policyIDForCursor, FixedOffset: &offset, FixedActiveID: nil, AllowNoCandidates: true,
 	})
 	if err != nil {
 		writeError(w, err)
