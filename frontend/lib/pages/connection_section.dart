@@ -189,6 +189,7 @@ class ConnectionSectionState extends State<ConnectionSection> {
         TextField(
           key: const Key('settings-base-url-field'),
           controller: _baseUrl,
+          enabled: !_busy,
           decoration: const InputDecoration(
             labelText: '服务地址',
             hintText: 'http://127.0.0.1:12346',
@@ -199,6 +200,7 @@ class ConnectionSectionState extends State<ConnectionSection> {
         TextField(
           key: const Key('settings-admin-key-field'),
           controller: _adminKey,
+          enabled: !_busy,
           obscureText: !_revealKey,
           decoration: InputDecoration(
             labelText: '管理密钥',
