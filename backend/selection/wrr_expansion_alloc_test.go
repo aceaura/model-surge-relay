@@ -113,33 +113,8 @@ func TestWeightedRoundRobinDuplicateIDsKeepDistinctSlots(t *testing.T) {
 	}
 }
 
-func TestWeightedRoundRobinAllocationsDoNotScaleWithTotalWeight(t *testing.T) {
-	// Same member count, wildly different Σweight: allocation count must stay
-	// flat, otherwise every request pays for the expanded weight sequence.
-	measure := func(weight int, explain bool) float64 {
-		candidates := wrrCanonicalCandidates(make([]int, 40))
-		for index := range candidates {
-			candidates[index].Weight = weight
-		}
-		options := Options{Explain: explain}
-		// Offset 7 normalizes to slot 7 for both totals, so the explanation
-		// strings keep identical length and cannot skew the allocation count.
-		return testing.AllocsPerRun(5, func() {
-			if _, err := Select(OrderWeightedRoundRobin, candidates, RequestFacts{}, options, 7, 7); err != nil {
-				t.Fatalf("weight %d: %v", weight, err)
-			}
-		})
-	}
-
-	for _, explain := range []bool{false, true} {
-		small := measure(1, explain)     // Σweight = 40
-		large := measure(10000, explain) // Σweight = 400000
-		if large > small+2 {
-			t.Fatalf("explain=%t: allocations grew from %.1f to %.1f when Σweight went 40 → 400000; "+
-				"the weight sequence must not be materialized per request", explain, small, large)
-		}
-	}
-}
+// 分配计数断言（AllocsPerRun）在 wrr_alloc_per_run_test.go，带 //go:build !race：
+// race 插桩自身的分配会污染计数，详见该文件注释。
 
 func TestWeightedRoundRobinExplanationSlotsUnchanged(t *testing.T) {
 	candidates := basicTestCandidates(2, 1, 3)
