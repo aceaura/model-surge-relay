@@ -158,10 +158,14 @@ func (s *Service) Send(ctx context.Context, id string, in SendInput) ([]Message,
 	if user.Attachments == nil {
 		user.Attachments = []Attachment{}
 	}
+	// User message is committed; persist assistant/error rows even if the client
+	// disconnects during the upstream call so sessions never keep orphan user turns.
+	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelPersist()
 
 	if s.gateway == nil {
 		s.logChatTurnFailed(route.Downstream.Name, "", id, string(proto), 0, 0, "", "gateway_not_configured")
-		return s.persistError(ctx, user, "", Metadata{}, errors.New("chat gateway is not configured"))
+		return s.persistError(persistCtx, user, "", Metadata{}, errors.New("chat gateway is not configured"))
 	}
 	started := time.Now()
 	status, response, requestID, gatewayErr := s.gateway.ServeChat(ctx, proto, body)
@@ -174,22 +178,22 @@ func (s *Service) Send(ctx context.Context, id string, in SendInput) ([]Message,
 	}
 	if gatewayErr != nil {
 		s.logChatTurnFailed(route.Downstream.Name, upstreamName, id, string(proto), status, durationMS, requestID, "upstream_gateway_error")
-		return s.persistError(ctx, user, requestID, meta, gatewayErr)
+		return s.persistError(persistCtx, user, requestID, meta, gatewayErr)
 	}
 	if status < 200 || status >= 300 {
 		s.logChatTurnFailed(route.Downstream.Name, upstreamName, id, string(proto), status, durationMS, requestID, "upstream_status_"+strconv.Itoa(status))
-		return s.persistError(ctx, user, requestID, meta, fmt.Errorf("%s", gatewayErrorMessage(status, response)))
+		return s.persistError(persistCtx, user, requestID, meta, fmt.Errorf("%s", gatewayErrorMessage(status, response)))
 	}
 
 	text, usage, err := parseAssistantResponse(proto, response)
 	if err != nil {
 		s.logChatTurnFailed(route.Downstream.Name, upstreamName, id, string(proto), status, durationMS, requestID, "unparseable_response")
-		return s.persistError(ctx, user, requestID, meta, errUnparseableResponse)
+		return s.persistError(persistCtx, user, requestID, meta, errUnparseableResponse)
 	}
 	meta.InputTokens = usage.InputTokens
 	meta.OutputTokens = usage.OutputTokens
 	meta.CacheReadTokens = usage.CacheReadTokens
-	assistant, err := s.repo.appendMessage(ctx, Message{
+	assistant, err := s.repo.appendMessage(persistCtx, Message{
 		SessionID: id, Role: RoleAssistant, Content: text, Attachments: []Attachment{}, RequestID: requestID,
 		Meta: &meta, CreatedAt: s.now(),
 	}, "")
