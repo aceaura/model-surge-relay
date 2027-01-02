@@ -589,6 +589,7 @@ class _ChatPageState extends State<ChatPage> {
   bool get _canSend =>
       !_sending &&
       !_sessionBusy &&
+      _messages != null &&
       _selected != null &&
       _newDownstreamId != null &&
       _newDownstreamId!.isNotEmpty &&
@@ -624,6 +625,7 @@ class _ChatPageState extends State<ChatPage> {
         protocol.isEmpty ||
         _sending ||
         _sessionBusy ||
+        _messages == null ||
         _effortConflict) {
       return;
     }
@@ -631,7 +633,10 @@ class _ChatPageState extends State<ChatPage> {
       for (final image in pendingSnapshot)
         ChatAttachment(mime: image.mime, data: base64Encode(image.bytes)),
     ];
-    final previous = List<ChatMessage>.from(_messages ?? const []);
+    // History is known non-null; invalidate any in-flight _loadMessages response
+    // so it cannot overwrite the optimistic + server-returned message list.
+    final previous = List<ChatMessage>.from(_messages!);
+    ++_messageRevision;
     final optimistic = ChatMessage(
       id: -DateTime.now().microsecondsSinceEpoch,
       sessionId: session.id,
