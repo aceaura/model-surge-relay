@@ -447,6 +447,25 @@ func classifyBaseItems(report *domain.CompatibilityReport, res probeHTTPResult, 
 				skippedItem(itemResponseSchema, "redirect rejected"),
 			}
 		}
+		if httpStatus > 0 {
+			items := []domain.CompatibilityItem{
+				passItem(itemProtocolEndpt, httpStatus, res.latencyMS, "native endpoint responded before response body read failed"),
+			}
+			if httpStatus == http.StatusUnauthorized || httpStatus == http.StatusForbidden {
+				report.OverallStatus = domain.CompatOverallIncompatible
+				report.Summary = fmt.Sprintf("authentication failed (HTTP %d) and response body could not be read completely", httpStatus)
+				items = append(items, failItem(itemAuth, httpStatus, res.latencyMS, "credentials rejected by upstream", apiKey))
+			} else {
+				report.OverallStatus = domain.CompatOverallPartial
+				report.Summary = fmt.Sprintf("upstream responded with HTTP %d but response body read failed before completion", httpStatus)
+				items = append(items, passItem(itemAuth, httpStatus, res.latencyMS, "endpoint responded without an auth rejection"))
+			}
+			items = append(items,
+				warnItem(itemModel, httpStatus, res.latencyMS, "response body read failed before model acceptance could be verified", apiKey),
+				warnItem(itemResponseSchema, httpStatus, res.latencyMS, "response body read failed: "+res.err.Error(), apiKey),
+			)
+			return items
+		}
 		report.OverallStatus = domain.CompatOverallFailed
 		report.Summary = "network or timeout failure without an HTTP response"
 		return []domain.CompatibilityItem{
@@ -569,6 +588,10 @@ func (r *Runner) probeCapabilities(ctx context.Context, upstream domain.Upstream
 func classifyCapabilityItem(name, label string, res probeHTTPResult, apiKey string) domain.CompatibilityItem {
 	switch {
 	case res.err != nil:
+		if res.status > 0 {
+			return warnItem(name, res.status, res.latencyMS,
+				fmt.Sprintf("capability probe received HTTP %d but response body read failed: %s", res.status, res.err.Error()), apiKey)
+		}
 		return warnItem(name, 0, res.latencyMS, "capability probe transport error: "+res.err.Error(), apiKey)
 	case res.status >= 200 && res.status < 300:
 		return passItem(name, res.status, res.latencyMS, label+" capability probe succeeded")
