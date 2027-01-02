@@ -1017,7 +1017,6 @@ func (m *Manager) RecordFailureWithContext(ctx context.Context, upstreamID strin
 // ops so replay only accounts their observed usage without re-cooling the new key.
 func (m *Manager) NoteCredentialChanged(upstreamID string, fingerprint string) {
 	m.localMu.Lock()
-	defer m.localMu.Unlock()
 	m.initLocalLocked()
 	delete(m.probeLeases, upstreamID)
 	delete(m.activeProbes, upstreamID)
@@ -1044,6 +1043,8 @@ func (m *Manager) NoteCredentialChanged(upstreamID string, fingerprint string) {
 	if len(ops) > 0 {
 		m.unflushed[upstreamID] = ops
 	}
+	m.localMu.Unlock()
+	m.clearFailureRateWindow(upstreamID)
 }
 
 func (m *Manager) RecordUsageOnly(ctx context.Context, upstreamID string, usage domain.Usage, metrics domain.AttemptMetrics) error {

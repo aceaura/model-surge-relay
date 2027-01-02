@@ -11,6 +11,15 @@ type healthSample struct {
 	ok bool
 }
 
+// clearFailureRateWindow drops accumulated failure-rate samples for an upstream
+// when health is manually reset or its credential is rotated. Callers must not
+// hold localMu while calling this (never nest localMu inside healthWinMu).
+func (m *Manager) clearFailureRateWindow(upstreamID string) {
+	m.healthWinMu.Lock()
+	defer m.healthWinMu.Unlock()
+	delete(m.healthWin, upstreamID)
+}
+
 // sampleFailureRateWindow records a real attempt outcome (success or failure) in
 // an in-memory 60s sliding window and returns the base cooldown duration as a
 // floor when intermittent failures exceed both the configured failure-count

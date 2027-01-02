@@ -358,6 +358,7 @@ func (m *Manager) ResetHealth(ctx context.Context, upstreamID string) error {
 	delete(m.probeLeases, upstreamID)
 	delete(m.activeProbes, upstreamID)
 	m.localMu.Unlock()
+	m.clearFailureRateWindow(upstreamID)
 
 	if m.Store != nil {
 		// Flush any pending usage writes first so reset never discards recorded tokens.
