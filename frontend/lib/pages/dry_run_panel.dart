@@ -35,6 +35,7 @@ class _DryRunPanelState extends State<DryRunPanel> {
   Selection? _selection;
   Object? _error;
   bool _busy = false;
+  int _generation = 0;
   final _headers = TextEditingController();
   final _body = TextEditingController();
   final _seed = TextEditingController();
@@ -53,6 +54,8 @@ class _DryRunPanelState extends State<DryRunPanel> {
   void didUpdateWidget(DryRunPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.downstreamId != widget.downstreamId) {
+      _generation++;
+      _busy = false;
       _selection = null;
       _error = null;
     }
@@ -86,24 +89,28 @@ class _DryRunPanelState extends State<DryRunPanel> {
       setState(() => _error = inputError);
       return;
     }
+    final generation = ++_generation;
+    final downstreamId = widget.downstreamId;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
       final selection = await widget.client.dryRun(
-        widget.downstreamId,
+        downstreamId,
         _protocol,
         headers: headers!,
         body: body!,
         seed: seed,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _generation || downstreamId != widget.downstreamId) return;
       setState(() => _selection = selection);
     } catch (error) {
-      if (mounted) setState(() => _error = error);
+      if (mounted && generation == _generation && downstreamId == widget.downstreamId) {
+        setState(() => _error = error);
+      }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && generation == _generation) setState(() => _busy = false);
     }
   }
 
