@@ -62,6 +62,12 @@ func nativeProbeBody(p domain.Protocol, model string, vision bool, reasoningName
 		return nil, errors.New("unsupported protocol for compatibility probe")
 	}
 	if reasoningName != "" {
+		if p == domain.Anthropic {
+			// Anthropic requires max_tokens > budget_tokens (budget >= 1024). Raise
+			// reasoning-probe max_tokens above the budget floor so ClampBudget clamps
+			// larger budgets below max_tokens instead of sending 64 vs 1024+.
+			body["max_tokens"] = 4096
+		}
 		body["reasoning_name"] = reasoningName
 	}
 	return json.Marshal(body)
