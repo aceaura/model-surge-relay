@@ -550,6 +550,7 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 			cancelRecord()
 			entry.Status = result.Status
 			entry.Error = proxy.FailureClientWrite
+			recorder.Terminate(trace.TerminalClientCanceled, nil)
 			return
 
 		case result.FailureKind == proxy.FailureResponseInterrupted || result.FailureKind == proxy.FailureStreamIdleTimeout:

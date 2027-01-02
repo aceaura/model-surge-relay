@@ -34,6 +34,8 @@ func StatusClass(status int, errorCode ...string) string {
 		return StatusRejected // 下游自身触发 RPM/并发限速，归 rejected 而非 upstream_error
 	case "response_interrupted", "stream_idle_timeout":
 		return StatusUpstreamError // 上游断流/流空闲超时即使 HTTP 200 已提交也归 upstream_error
+	case "client_write": // 与 proxy.FailureClientWrite 常量值一致（gateway 端到端测试锁定）
+		return StatusCanceled // 客户端连接中断导致写回失败：非成功也非上游故障
 	}
 	if status == 0 {
 		return StatusCanceled
