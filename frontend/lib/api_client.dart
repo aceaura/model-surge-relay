@@ -1,6 +1,7 @@
 /// Relay 管理面的唯一 HTTP 出口；不记录请求头、密钥或请求体。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -80,9 +81,19 @@ class ApiClient {
     if (body != null) request.body = jsonEncode(body);
 
     http.Response response;
+    final effectiveTimeout = timeout ?? _timeout;
     try {
-      final streamed = await _http.send(request).timeout(timeout ?? _timeout);
-      response = await http.Response.fromStream(streamed);
+      // Cover response body streaming as well as response headers: a server that
+      // sends headers then stalls body bytes must not hang callers forever.
+      response = await () async {
+        final streamed = await _http.send(request);
+        return http.Response.fromStream(streamed);
+      }().timeout(effectiveTimeout);
+    } on TimeoutException {
+      throw UnreachableException(
+        baseUrl,
+        '请求超过 ${effectiveTimeout.inSeconds} 秒未返回：服务端可能仍在处理，请勿立即重复提交',
+      );
     } catch (_) {
       throw UnreachableException(baseUrl, '无法连接服务：$baseUrl');
     }
@@ -512,10 +523,14 @@ class ApiClient {
     required String protocol,
     String effort = '',
     List<ChatAttachment> attachments = const [],
+    Duration? timeout,
   }) async {
     final body = await _send(
       'POST',
       '/admin/chat/sessions/${_segment(sessionId)}/messages',
+      // Backend response_header_timeout_seconds allows up to 600s; give chat turns
+      // 630s so slow model generation never fails client-side at 15s and double-bills.
+      timeout: timeout ?? const Duration(seconds: 630),
       body: {
         'content': content,
         'downstream_id': downstreamId,
