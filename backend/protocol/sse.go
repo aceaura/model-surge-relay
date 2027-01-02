@@ -110,18 +110,18 @@ func (o *sseObserver) dispatch() {
 	}
 	trimmed := bytes.TrimSpace([]byte(data))
 	if len(trimmed) > 0 && trimmed[0] == '{' {
-		if isErr, st, bill := InspectErrorJSON(trimmed); isErr {
-			if !o.failed {
+		// Parse once per JSON frame for both error inspection and terminal type;
+		// previously InspectErrorJSON plus hdr unmarshal parsed the same frame twice.
+		var obj map[string]any
+		if json.Unmarshal(trimmed, &obj) == nil && obj != nil {
+			if isErr, st, bill := InspectErrorObject(obj); isErr && !o.failed {
 				o.failed = true
 				o.errStatus = st
 				o.errBill = bill
 			}
-		}
-		var hdr struct {
-			Type string `json:"type"`
-		}
-		if json.Unmarshal(trimmed, &hdr) == nil && isStreamCompleteType(hdr.Type) {
-			o.completed = true
+			if t, ok := obj["type"].(string); ok && isStreamCompleteType(t) {
+				o.completed = true
+			}
 		}
 	}
 	o.usage = o.onEvent([]byte(data), o.usage)
