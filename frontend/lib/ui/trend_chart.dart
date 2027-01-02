@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../models.dart';
@@ -147,18 +149,40 @@ class TrendChartPainter extends CustomPainter {
         .clamp(0, points.length - 1);
   }
 
-  double get _maximum {
-    var maximum = 1.0;
+  double get _axisMaximum {
+    var maxData = 0.0;
     for (final point in points) {
       for (final value in [
         point.inputTokens,
         point.outputTokens,
         point.cacheReadTokens,
       ]) {
-        if (value > maximum) maximum = value.toDouble();
+        if (value > maxData) maxData = value.toDouble();
       }
     }
-    return maximum;
+    // 空桶或极小数据固定 0..4 整数刻度，避免 0/1 四舍五入成重复的 1/1/1/0。
+    if (maxData <= 4) return 4;
+    final rawStep = maxData / 4;
+    final exp = (math.log(rawStep) / math.ln10).floor();
+    final base = math.pow(10, exp).toDouble();
+    final f = rawStep / base;
+    final mult = f <= 1
+        ? 1.0
+        : f <= 2
+        ? 2.0
+        : f <= 5
+        ? 5.0
+        : 10.0;
+    return mult * base * 4;
+  }
+
+  String _axisTickText(double value) {
+    if (value >= 10000) return '${(value / 1000).round()}k';
+    if (value >= 1000) {
+      final k = value / 1000;
+      return '${k == k.roundToDouble() ? k.toStringAsFixed(0) : k.toStringAsFixed(1)}k';
+    }
+    return value.round().toString();
   }
 
   Offset _point(Rect plot, int index, int value, double maximum) => Offset(
@@ -167,43 +191,32 @@ class TrendChartPainter extends CustomPainter {
     plot.bottom - plot.height * value / maximum,
   );
 
-  void _label(
-    Canvas canvas,
-    String value,
-    Offset offset, {
-    TextAlign align = TextAlign.right,
-    double? maxWidth,
-  }) {
-    final painter = TextPainter(
-      text: TextSpan(
-        text: value,
-        style: TextStyle(fontSize: 10, color: textColor),
-      ),
-      textDirection: TextDirection.ltr,
-      textAlign: align,
-      maxLines: 1,
-      ellipsis: '…',
-    )..layout(maxWidth: maxWidth ?? double.infinity);
-    painter.paint(canvas, offset);
-    painter.dispose();
-  }
-
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty || points.isEmpty) return;
     final plot = plotRect(size);
     if (plot.width <= 0 || plot.height <= 0) return;
-    final maximum = _maximum;
+    final maximum = _axisMaximum;
     final grid = Paint()
       ..color = gridColor
       ..strokeWidth = 1;
     for (var line = 0; line <= 4; line++) {
       final y = plot.bottom - plot.height * line / 4;
       canvas.drawLine(Offset(plot.left, y), Offset(plot.right, y), grid);
-      final value = (maximum * line / 4).round();
-      final label = '$value';
-      final width = label.length * 6.0 + 4;
-      _label(canvas, label, Offset(plot.left - 8 - width, y - 6), maxWidth: 38);
+      final label = _axisTickText(maximum * line / 4);
+      final painter = TextPainter(
+        text: TextSpan(
+          text: label,
+          style: TextStyle(fontSize: 10, color: textColor),
+        ),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+      )..layout();
+      painter.paint(
+        canvas,
+        Offset(plot.left - 8 - painter.width, y - painter.height / 2),
+      );
+      painter.dispose();
     }
 
     final series = [
@@ -266,6 +279,7 @@ class TrendChartPainter extends CustomPainter {
     }
 
     final labelEvery = (points.length / 8).ceil().clamp(1, points.length);
+    double lastLabelRight = double.negativeInfinity;
     for (var index = 0; index < points.length; index += labelEvery) {
       final time = points[index].time?.toLocal();
       final label = time == null
@@ -273,17 +287,23 @@ class TrendChartPainter extends CustomPainter {
           : bucket == 'day'
           ? '${_two(time.month)}/${_two(time.day)}'
           : '${_two(time.month)}/${_two(time.day)} ${_two(time.hour)}:00';
-      final x = _point(plot, index, 0, maximum).dx;
-      _label(
-        canvas,
-        label,
-        Offset(
-          (x - 40).clamp(plot.left - 20, plot.right - 80),
-          plot.bottom + 8,
+      final painter = TextPainter(
+        text: TextSpan(
+          text: label,
+          style: TextStyle(fontSize: 10, color: textColor),
         ),
-        align: TextAlign.center,
-        maxWidth: 80,
-      );
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+      )..layout();
+      final x = _point(plot, index, 0, maximum).dx;
+      final maxLeft = math.max(plot.left - 16, plot.right - painter.width);
+      final left = (x - painter.width / 2).clamp(plot.left - 16, maxLeft);
+      // 与前一个标签保持最小间距，重叠则跳过当前标签，避免挤成一团花字。
+      if (left >= lastLabelRight + 10 || index == 0) {
+        painter.paint(canvas, Offset(left, plot.bottom + 8));
+        lastLabelRight = left + painter.width;
+      }
+      painter.dispose();
     }
   }
 

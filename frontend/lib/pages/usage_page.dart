@@ -8,9 +8,7 @@ import '../theme.dart';
 import '../ui/auto_refresh.dart';
 import '../ui/feedback.dart';
 import '../ui/log_filter_bar.dart';
-import '../ui/page_header.dart';
 import '../ui/policy_reason_labels.dart';
-import '../ui/segmented_tabs.dart';
 import '../ui/trend_chart.dart';
 import 'policy_tuning_card.dart';
 import 'upstream_health_tab.dart';
@@ -226,52 +224,7 @@ class _UsagePageState extends State<UsagePage>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        PageHeader(
-          title: '用量',
-          expandedTrailing: true,
-          trailing: [
-            if (_error != null && summary != null)
-              Text(
-                '刷新失败',
-                key: const Key('usage-refresh-error'),
-                style: TextStyle(fontSize: 12, color: context.tokens.danger),
-              ),
-            if (_refreshing)
-              const SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-            for (final field in const [
-              'source',
-              'downstream',
-              'policy',
-              'upstream',
-              'status',
-              'retried',
-            ])
-              LogFilterField(
-                field: field,
-                filter: _filter,
-                onChanged: _changeFilter,
-                downstreams: _downstreams,
-                policies: _policies,
-                upstreams: _upstreams,
-              ),
-            AutoRefresh(
-              seconds: _autoRefreshSeconds,
-              active: widget.active,
-              onChanged: (seconds) =>
-                  setState(() => _autoRefreshSeconds = seconds),
-              onRefresh: _load,
-            ),
-            LogFilterField(
-              field: 'range',
-              filter: _filter,
-              onChanged: _changeFilter,
-            ),
-          ],
-        ),
+        _usageHeader(context),
         if (summary == null)
           Expanded(
             child: _error == null
@@ -297,22 +250,15 @@ class _UsagePageState extends State<UsagePage>
                   const SizedBox(height: 14),
                   _buildTabs(),
                   const SizedBox(height: 14),
-                  SizedBox(
-                    height: 420,
-                    child: IndexedStack(
-                      index: _tabIndex,
-                      children: [
-                        for (final dimension in _dimensions)
-                          _breakdownTab(dimension),
-                        UpstreamHealthTab(
-                          client: widget.client,
-                          onOpenSettings: widget.onOpenSettings,
-                          active: widget.active && _tabIndex == 3,
-                          seed: widget.seed,
-                        ),
-                      ],
+                  if (_tabIndex < _dimensions.length)
+                    _breakdownTab(_dimensions[_tabIndex])
+                  else
+                    UpstreamHealthTab(
+                      client: widget.client,
+                      onOpenSettings: widget.onOpenSettings,
+                      active: widget.active,
+                      seed: widget.seed,
                     ),
-                  ),
                   const SizedBox(height: 14),
                   _policyComparisonCard(),
                   const SizedBox(height: 14),
@@ -542,8 +488,126 @@ class _UsagePageState extends State<UsagePage>
     );
   }
 
+  /// Upstream 用量页头形态：单行紧凑描边下拉；窄窗口时标题独占一行居顶，
+  /// 筛选器在下紧贴换行，避免标题被多行 Wrap 挤到中间。
+  Widget _usageHeader(BuildContext context) {
+    final t = context.tokens;
+    final filters = [
+      if (_error != null && _summary != null)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Text(
+            '刷新失败',
+            key: const Key('usage-refresh-error'),
+            style: TextStyle(fontSize: 12, color: t.danger),
+          ),
+        ),
+      if (_refreshing)
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 6),
+          child: SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+        ),
+      for (final field in const [
+        'source',
+        'downstream',
+        'policy',
+        'upstream',
+        'status',
+        'retried',
+      ])
+        LogFilterField(
+          field: field,
+          filter: _filter,
+          onChanged: _changeFilter,
+          downstreams: _downstreams,
+          policies: _policies,
+          upstreams: _upstreams,
+        ),
+      AutoRefresh(
+        seconds: _autoRefreshSeconds,
+        active: widget.active,
+        onChanged: (seconds) => setState(() => _autoRefreshSeconds = seconds),
+        onRefresh: _load,
+      ),
+      LogFilterField(field: 'range', filter: _filter, onChanged: _changeFilter),
+    ];
+    final title = Text(
+      '用量',
+      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: t.ink),
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 18, 24, 12),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // 估算筛选器单行宽度：窄窗口拆成「标题行 + 筛选行」两段，宽窗口同行右对齐。
+          final twoRows = constraints.maxWidth < 860;
+          final wrap = Wrap(
+            alignment: twoRows ? WrapAlignment.start : WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 6,
+            runSpacing: 6,
+            children: filters,
+          );
+          if (twoRows) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  height: 34,
+                  child: Align(alignment: Alignment.centerLeft, child: title),
+                ),
+                const SizedBox(height: 8),
+                wrap,
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              title,
+              const SizedBox(width: 12),
+              Expanded(child: wrap),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  /// Upstream 用量页同款独立 chip 按钮：圆角 8、选中浅主色底+主色描边。
+  Widget _chip(String label, bool on, VoidCallback onTap, {Key? key}) {
+    final t = context.tokens;
+    return InkWell(
+      key: key,
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: on ? t.primarySoft : Colors.transparent,
+          border: Border.all(color: on ? t.primary : t.border),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: on ? FontWeight.w600 : FontWeight.w500,
+            color: on ? t.primaryInk : t.dim,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _trendCard(UsageTrend trend) {
     final t = context.tokens;
+    final items = const [('auto', '自动'), ('hour', '按小时'), ('day', '按天')];
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
@@ -566,28 +630,15 @@ class _UsagePageState extends State<UsagePage>
                 ),
               ),
               const Spacer(),
-              SegmentedTabs(
-                items: const [
-                  SegmentedTabItem(label: '自动'),
-                  SegmentedTabItem(label: '按小时'),
-                  SegmentedTabItem(label: '按天'),
-                ],
-                selectedIndex: switch (_granularity) {
-                  'hour' => 1,
-                  'day' => 2,
-                  _ => 0,
-                },
-                onSelected: (index) {
-                  final value = switch (index) {
-                    1 => 'hour',
-                    2 => 'day',
-                    _ => 'auto',
-                  };
-                  if (value == _granularity) return;
-                  setState(() => _granularity = value);
-                  _load();
-                },
-              ),
+              for (final item in items)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: _chip(item.$2, _granularity == item.$1, () {
+                    if (item.$1 == _granularity) return;
+                    setState(() => _granularity = item.$1);
+                    _load();
+                  }),
+                ),
             ],
           ),
           const SizedBox(height: 18),
@@ -631,121 +682,191 @@ class _UsagePageState extends State<UsagePage>
       _UsageMetricCards(summary: summary);
 
   Widget _buildTabs() {
-    return SegmentedTabs(
-      items: const [
-        SegmentedTabItem(label: '下游统计', key: Key('usage-tab-downstream')),
-        SegmentedTabItem(label: '上游统计', key: Key('usage-tab-upstream')),
-        SegmentedTabItem(label: '分组统计', key: Key('usage-tab-policy')),
-        SegmentedTabItem(label: '上游健康', key: Key('usage-tab-health')),
+    const labels = ['下游统计', '上游统计', '分组统计', '上游健康'];
+    const keys = [
+      Key('usage-tab-downstream'),
+      Key('usage-tab-upstream'),
+      Key('usage-tab-policy'),
+      Key('usage-tab-health'),
+    ];
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (var i = 0; i < labels.length; i++)
+          _chip(labels[i], _tabIndex == i, () {
+            _tabs.animateTo(i);
+            _selectTab(i);
+          }, key: keys[i]),
       ],
-      selectedIndex: _tabIndex,
-      onSelected: (index) {
-        _tabs.animateTo(index);
-        _selectTab(index);
-      },
     );
   }
 
+  /// Upstream 自然高度表格卡：无固定 420 空盒，空态只占一小行。
   Widget _breakdownTab(String dimension) {
-    final rows = _breakdowns[dimension];
-    return Padding(
-      padding: EdgeInsets.zero,
-      child: Container(
-        decoration: BoxDecoration(
-          color: context.tokens.surface,
-          border: Border.all(color: context.tokens.border),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: rows == null
-            ? _tabIndex < _dimensions.length &&
-                      _dimensions[_tabIndex] == dimension
-                  ? const Center(child: CircularProgressIndicator())
-                  : const SizedBox.shrink()
-            : rows.isEmpty
-            ? Center(
-                child: Text(
-                  '该区间暂无统计数据',
-                  style: TextStyle(color: context.tokens.faint),
-                ),
-              )
-            : SingleChildScrollView(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: _breakdownTable(dimension, rows),
-                ),
-              ),
-      ),
-    );
-  }
-
-  Widget _breakdownTable(String dimension, List<BreakdownRow> rows) {
     final t = context.tokens;
-    return DataTable(
-      headingRowColor: WidgetStatePropertyAll(t.bg),
-      headingTextStyle: TextStyle(
-        fontSize: 12,
-        fontWeight: FontWeight.w600,
-        color: t.faint,
+    final rows = _breakdowns[dimension];
+    return Container(
+      decoration: BoxDecoration(
+        color: t.surface,
+        border: Border.all(color: t.border),
+        borderRadius: BorderRadius.circular(12),
       ),
-      dataTextStyle: TextStyle(fontSize: 12, color: t.ink),
-      headingRowHeight: 40,
-      dataRowMinHeight: 42,
-      dataRowMaxHeight: 48,
-      dividerThickness: 1,
-      border: TableBorder(horizontalInside: BorderSide(color: t.border)),
-      columnSpacing: 24,
-      horizontalMargin: 16,
-      columns: const [
-        DataColumn(label: Text('名称')),
-        DataColumn(label: Text('请求数'), numeric: true),
-        DataColumn(label: Text('成功率'), numeric: true),
-        DataColumn(label: Text('输入 tokens'), numeric: true),
-        DataColumn(label: Text('输出 tokens'), numeric: true),
-        DataColumn(label: Text('缓存读取 tokens'), numeric: true),
-        DataColumn(label: Text('平均耗时 (ms)'), numeric: true),
-        DataColumn(label: Text('操作')),
-      ],
-      rows: [
-        for (final row in rows)
-          DataRow(
-            key: ValueKey('usage-row-$dimension-${row.id}'),
-            cells: [
-              DataCell(
-                SizedBox(
-                  width: 180,
-                  child: Text(
-                    row.name.isEmpty
-                        ? (row.id.isEmpty ? '—' : row.id)
-                        : row.name,
-                    overflow: TextOverflow.ellipsis,
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _tableHeader(t, const [
+            ('名称', 2.2),
+            ('请求', 0.8),
+            ('成功率', 1.0),
+            ('输入', 1.0),
+            ('输出', 1.0),
+            ('缓存读取', 1.1),
+            ('耗时ms', 0.9),
+            ('操作', 1.0),
+          ]),
+          if (rows == null)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 28),
+              child: Center(
+                child: SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: t.primary,
                   ),
                 ),
               ),
-              DataCell(Text('${row.requests}')),
-              DataCell(Text(_percent(row.successRate))),
-              DataCell(Text('${row.inputTokens}')),
-              DataCell(
-                Text(
-                  '${row.outputTokens}',
-                  key: ValueKey('usage-output-$dimension-${row.id}'),
-                ),
-              ),
-              DataCell(Text('${row.cacheReadTokens}')),
-              DataCell(Text(_number(row.avgDurationMs))),
-              DataCell(
-                TextButton(
-                  key: ValueKey('usage-view-logs-$dimension-${row.id}'),
-                  onPressed: row.id.isEmpty
-                      ? null
-                      : () => _openLogs(dimension, row),
-                  child: const Text('查看日志'),
-                ),
-              ),
-            ],
-          ),
-      ],
+            )
+          else if (rows.isEmpty)
+            _emptyRow(t, '该区间暂无统计数据')
+          else
+            for (final row in rows) _breakdownRow(t, dimension, row),
+        ],
+      ),
     );
+  }
+
+  Widget _tableHeader(AppTokens t, List<(String, double)> cols) {
+    return Container(
+      color: t.bg,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Row(
+        children: [
+          for (final c in cols)
+            Expanded(
+              flex: (c.$2 * 10).round(),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Text(
+                  c.$1,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: t.faint,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _tableRow(AppTokens t, Key key, List<Widget> cells) {
+    return Container(
+      key: key,
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: t.border)),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Row(children: cells),
+    );
+  }
+
+  Widget _emptyRow(AppTokens t, String msg) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 28),
+      child: Center(
+        child: Text(msg, style: TextStyle(fontSize: 12.5, color: t.faint)),
+      ),
+    );
+  }
+
+  Widget _cell(
+    AppTokens t,
+    String text, {
+    required double flex,
+    Key? key,
+    bool mono = false,
+  }) {
+    return Expanded(
+      flex: (flex * 10).round(),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: Text(
+          text,
+          key: key,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 12,
+            color: t.ink,
+            fontFamily: mono ? 'monospace' : null,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _breakdownRow(AppTokens t, String dimension, BreakdownRow row) {
+    return _tableRow(t, ValueKey('usage-row-$dimension-${row.id}'), [
+      _cell(
+        t,
+        row.name.isEmpty ? (row.id.isEmpty ? '—' : row.id) : row.name,
+        flex: 2.2,
+        mono: true,
+      ),
+      _cell(t, '${row.requests}', flex: 0.8),
+      _cell(t, _percent(row.successRate), flex: 1.0),
+      _cell(t, '${row.inputTokens}', flex: 1.0),
+      _cell(
+        t,
+        '${row.outputTokens}',
+        flex: 1.0,
+        key: ValueKey('usage-output-$dimension-${row.id}'),
+      ),
+      _cell(t, '${row.cacheReadTokens}', flex: 1.1),
+      _cell(t, _number(row.avgDurationMs), flex: 0.9),
+      Expanded(
+        flex: 10,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              key: ValueKey('usage-view-logs-$dimension-${row.id}'),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                minimumSize: const Size(0, 28),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                visualDensity: VisualDensity.compact,
+                textStyle: const TextStyle(fontSize: 12),
+              ),
+              onPressed: row.id.isEmpty
+                  ? null
+                  : () => _openLogs(dimension, row),
+              child: const Text('查看日志'),
+            ),
+          ),
+        ),
+      ),
+    ]);
   }
 }
 
