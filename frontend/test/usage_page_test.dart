@@ -90,7 +90,7 @@ Map<String, dynamic> _runtime({bool cooling = true}) => {
 Future<String> _testTimezone() async => 'Asia/Shanghai';
 
 void main() {
-  testWidgets('摘要完整展示九项指标，自动小时趋势保留空桶', (tester) async {
+  testWidgets('摘要完整展示八项指标，自动小时趋势保留空桶', (tester) async {
     final requests = <http.Request>[];
     final client = fakeClient((request) async {
       requests.add(request);
@@ -137,7 +137,6 @@ void main() {
       'cache-read-tokens': '100',
       'cache-hit-rate': '25.0%',
       'avg-ttfb': '123.5 ms',
-      'retry-rate': '10.0%',
     };
     for (final entry in expected.entries) {
       expect(
@@ -168,7 +167,6 @@ void main() {
           successRate: null,
           cacheHitRate: null,
           avgTtfbMs: null,
-          retryRate: null,
         ),
         '/admin/usage/trend' => {'bucket': 'day', 'points': <dynamic>[]},
         '/admin/usage/breakdown' => {'by': 'downstream', 'rows': <dynamic>[]},
@@ -190,7 +188,6 @@ void main() {
       'success-rate',
       'cache-hit-rate',
       'avg-ttfb',
-      'retry-rate',
     ]) {
       expect(
         tester.widget<Text>(find.byKey(Key('usage-summary-$metric'))).data,

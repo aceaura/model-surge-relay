@@ -930,13 +930,6 @@ class _UsageSummaryBand extends StatelessWidget {
             value: _percent(summary.successRate),
             valueKey: const Key('usage-summary-success-rate'),
           ),
-          const SizedBox(width: 28),
-          _HeroMetric(
-            label: '重试率',
-            value: _percent(summary.retryRate),
-            valueKey: const Key('usage-summary-retry-rate'),
-            color: t.warnInk,
-          ),
         ],
       ),
     );
@@ -948,13 +941,11 @@ class _HeroMetric extends StatelessWidget {
     required this.label,
     required this.value,
     required this.valueKey,
-    this.color,
   });
 
   final String label;
   final String value;
   final Key valueKey;
-  final Color? color;
 
   @override
   Widget build(BuildContext context) {
@@ -970,7 +961,7 @@ class _HeroMetric extends StatelessWidget {
           style: TextStyle(
             fontSize: 16,
             fontWeight: FontWeight.w600,
-            color: color ?? t.ink,
+            color: t.ink,
           ),
         ),
       ],
