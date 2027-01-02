@@ -84,6 +84,11 @@ func NewRunner(st UpstreamStore, logs *svclog.Ring) *Runner {
 				if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
 					return &redirectRejectedError{reason: "cross-host redirect rejected", host: req.URL.Host}
 				}
+				// Never downgrade from HTTPS to cleartext HTTP on redirect: Go copies
+				// Authorization for same-domain redirects and would leak the API key.
+				if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+					return &redirectRejectedError{reason: "scheme downgrade redirect rejected", host: req.URL.Host}
+				}
 				return nil
 			},
 		},
