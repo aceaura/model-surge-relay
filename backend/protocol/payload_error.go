@@ -3,6 +3,7 @@ package protocol
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
 	"strings"
 )
 
@@ -45,6 +46,15 @@ func InspectErrorObject(obj map[string]any) (isErr bool, errStatus int, billing 
 	case "error", "response.failed":
 		isErr = true
 	}
+	codeStatus := 0
+	noteCode := func(v any) {
+		if codeStatus != 0 {
+			return
+		}
+		if st := numericHTTPStatus(v); st != 0 {
+			codeStatus = st
+		}
+	}
 	collect := func(m map[string]any) {
 		if m == nil {
 			return
@@ -53,6 +63,7 @@ func InspectErrorObject(obj map[string]any) (isErr bool, errStatus int, billing 
 			if em, ok := v.(map[string]any); ok {
 				if len(em) > 0 {
 					isErr = true
+					noteCode(em["code"])
 					parts = append(parts, textOf(em, "code"), textOf(em, "type"), textOf(em, "message"))
 				}
 			} else if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
@@ -60,6 +71,7 @@ func InspectErrorObject(obj map[string]any) (isErr bool, errStatus int, billing 
 				parts = append(parts, strings.ToLower(s))
 			}
 		}
+		noteCode(m["code"])
 		if status, ok := m["status"].(string); ok && strings.EqualFold(status, "failed") {
 			isErr = true
 		}
@@ -81,7 +93,7 @@ func InspectErrorObject(obj map[string]any) (isErr bool, errStatus int, billing 
 	combined := strings.Join(parts, " ")
 	billing = IsBillingText(combined)
 	switch {
-	case billing:
+	case billing || codeStatus == 402:
 		return true, 402, true
 	case strings.Contains(combined, "rate_limit") || strings.Contains(combined, "rate limit") || strings.Contains(combined, "too many requests"):
 		return true, 429, false
@@ -93,6 +105,10 @@ func InspectErrorObject(obj map[string]any) (isErr bool, errStatus int, billing 
 		return true, 403, false
 	case strings.Contains(combined, "timeout"):
 		return true, 408, false
+	case codeStatus == 429:
+		return true, 429, false
+	case codeStatus >= 400 && codeStatus <= 599:
+		return true, codeStatus, false
 	case containsAny(combined,
 		"context_length_exceeded", "maximum context length", "context window", "context length",
 		"prompt is too long", "request_too_large", "request entity too large", "too many tokens",
@@ -103,6 +119,22 @@ func InspectErrorObject(obj map[string]any) (isErr bool, errStatus int, billing 
 	default:
 		return true, 503, false
 	}
+}
+
+// numericHTTPStatus extracts an explicit HTTP status code (400-599) from a numeric
+// or numeric-string error code field; vendor business codes outside that range return 0.
+func numericHTTPStatus(v any) int {
+	switch x := v.(type) {
+	case float64:
+		if x == float64(int64(x)) && x >= 400 && x <= 599 {
+			return int(x)
+		}
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(x)); err == nil && n >= 400 && n <= 599 {
+			return n
+		}
+	}
+	return 0
 }
 
 func containsAny(s string, subs ...string) bool {
