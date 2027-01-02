@@ -15,6 +15,11 @@ const (
 	DefaultDropWarnInterval = time.Minute
 )
 
+// flushTimeout 是运行态单次写库的上限，与取消退出路径同一口径。PG 黑洞（连接已
+// 建立、查询发出去却永不回应，部署 DSN 未设 statement_timeout）时循环最多被占住
+// 这么久，之后放弃该批并计入 FailedBatches，继续消费队列。
+const flushTimeout = 5 * time.Second
+
 // Sink is the non-blocking logging dependency used by the gateway.
 type Sink interface {
 	Enqueue(RequestLog) bool
@@ -154,26 +159,39 @@ func (w *Writer) loop(ctx context.Context) {
 		w.flush(flushCtx, batch)
 		batch = batch[:0]
 	}
-	databaseContext := func() context.Context {
+	// closingContext 报告是否已进入关闭流程并给出 Close 提供的上下文。
+	closingContext := func() (context.Context, bool) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if w.closed && w.closeCtx != nil {
-			return w.closeCtx
+			return w.closeCtx, true
 		}
-		return runCtx
+		return nil, false
+	}
+	// flushNow 落库当前 batch。运行态每次写库都带 flushTimeout 上限：无期限的
+	// runCtx 会让 PG 黑洞时的 CopyFrom 永久占住单线程循环，队列填满后所有后续日志
+	// 被丢弃，Drain 与清空日志也一起挂死。关闭路径仍完全尊重调用方 ctx。
+	flushNow := func() {
+		if closeCtx, closing := closingContext(); closing {
+			flush(closeCtx)
+			return
+		}
+		fctx, cancel := context.WithTimeout(runCtx, flushTimeout)
+		defer cancel()
+		flush(fctx)
 	}
 	// drainQueued 把队列里已有的条目全部收进 batch 并落库。只在循环内调用：batch
 	// 是循环私有的，外部 goroutine 直接读 w.ch 会漏掉已经收进 batch 的那部分。
-	drainQueued := func(flushCtx context.Context) {
+	drainQueued := func(flushFn func()) {
 		for {
 			select {
 			case log := <-w.ch:
 				batch = append(batch, log)
 				if len(batch) >= w.opts.BatchSize {
-					flush(flushCtx)
+					flushFn()
 				}
 			default:
-				flush(flushCtx)
+				flushFn()
 				return
 			}
 		}
@@ -183,13 +201,13 @@ func (w *Writer) loop(ctx context.Context) {
 		case log := <-w.ch:
 			batch = append(batch, log)
 			if len(batch) >= w.opts.BatchSize {
-				flush(databaseContext())
+				flushNow()
 			}
 		case <-ticker.C:
-			flush(databaseContext())
+			flushNow()
 		case ack := <-w.drain:
-			flush(databaseContext())
-			drainQueued(databaseContext())
+			flushNow()
+			drainQueued(flushNow)
 			close(ack)
 		case <-w.stop:
 			w.mu.Lock()
@@ -198,14 +216,14 @@ func (w *Writer) loop(ctx context.Context) {
 			if closeCtx == nil {
 				closeCtx = context.Background()
 			}
-			drainQueued(closeCtx)
+			drainQueued(func() { flush(closeCtx) })
 			return
 		case <-runCtx.Done():
 			// Flush local batch and currently queued entries with a fresh bounded
 			// context (never the canceled runCtx) so cancellation never silently
 			// discards items already pulled out of w.ch.
-			fctx, fcancel := context.WithTimeout(context.Background(), 5*time.Second)
-			drainQueued(fctx)
+			fctx, fcancel := context.WithTimeout(context.Background(), flushTimeout)
+			drainQueued(func() { flush(fctx) })
 			fcancel()
 			return
 		}
@@ -215,7 +233,8 @@ func (w *Writer) loop(ctx context.Context) {
 // Drain 让运行中的循环立刻写出本地 batch 与队列里的条目，返回时它们已落库（写库
 // 失败则计入 Stats().FailedBatches，与周期 flush 同一口径）。清空请求日志前必须
 // 调用：否则 TRUNCATE 之后这些尚未落库的日志还会被写回，用户看到「清空后又冒出来」。
-// 循环未运行或已退出时退化为直接排空队列。ctx 只约束等待，不中断已开始的写库。
+// 循环未运行或已退出时退化为直接排空队列。ctx 只约束等待，不中断已开始的写库；
+// 写库自身另有 flushTimeout 上限，PG 黑洞时不会把调用方一起挂死。
 func (w *Writer) Drain(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
