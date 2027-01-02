@@ -155,7 +155,8 @@ class _UsagePageState extends State<UsagePage>
 
   Future<void> _load() async {
     _loadComparison();
-    if (_refreshing) return;
+    // Never drop a newer filter/tab trigger when a previous load is still in flight:
+    // _loadGeneration ensures only the newest snapshot commits and clears _refreshing.
     final generation = ++_loadGeneration;
     final filter = _filter;
     final dimension = _tabIndex < _dimensions.length
