@@ -142,6 +142,33 @@ func (m *Manager) addPendingWindows(upstreamID string, at time.Time, u domain.Us
 	}
 }
 
+// NoteUpstreamDeleted drops in-memory unflushed ops, pending window deltas and
+// failure-rate samples for a deleted upstream so they never become permanent
+// poison rows failing FK constraints and repeatedly tripping the PG breaker.
+// localMu and winMu are acquired sequentially and never nested.
+func (m *Manager) NoteUpstreamDeleted(upstreamID string) {
+	if upstreamID == "" {
+		return
+	}
+	m.localMu.Lock()
+	if ops, ok := m.unflushed[upstreamID]; ok {
+		m.unflushedCount.Add(-int64(len(ops)))
+		delete(m.unflushed, upstreamID)
+	}
+	m.localMu.Unlock()
+
+	m.winMu.Lock()
+	for k := range m.pendingWindows {
+		if k.upstreamID == upstreamID {
+			delete(m.pendingWindows, k)
+		}
+	}
+	m.routingWinSnap = nil
+	m.winMu.Unlock()
+
+	m.clearFailureRateWindow(upstreamID)
+}
+
 func (m *Manager) runWindowFlushTicker() {
 	ticker := time.NewTicker(windowFlushInterval)
 	defer ticker.Stop()
@@ -265,7 +292,10 @@ func (m *Manager) upsertWindowBatch(ctx context.Context, batch map[windowBucketK
 
 	if _, err := tx.Exec(qctx, `INSERT INTO upstream_usage_windows
 		(upstream_id, window_kind, window_start, input_tokens, output_tokens, cache_read_tokens, request_count)
-		SELECT * FROM UNNEST($1::text[], $2::text[], $3::timestamptz[], $4::bigint[], $5::bigint[], $6::bigint[], $7::bigint[])
+		SELECT v.upstream_id, v.window_kind, v.window_start, v.input_tokens, v.output_tokens, v.cache_read_tokens, v.request_count
+		FROM UNNEST($1::text[], $2::text[], $3::timestamptz[], $4::bigint[], $5::bigint[], $6::bigint[], $7::bigint[])
+			AS v(upstream_id, window_kind, window_start, input_tokens, output_tokens, cache_read_tokens, request_count)
+		INNER JOIN upstreams u ON u.id = v.upstream_id
 		ON CONFLICT(upstream_id, window_kind, window_start) DO UPDATE SET
 		input_tokens = upstream_usage_windows.input_tokens + excluded.input_tokens,
 		output_tokens = upstream_usage_windows.output_tokens + excluded.output_tokens,

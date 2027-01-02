@@ -192,9 +192,15 @@ func (s *Server) setUpstreamEnabled(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteUpstream(w http.ResponseWriter, r *http.Request) {
-	if err := s.Store.DeleteUpstream(r.Context(), r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	if err := s.Store.DeleteUpstream(r.Context(), id); err != nil {
 		writeError(w, err)
 		return
+	}
+	// Immediately drop unflushed/pending window queues so a just-deleted upstream
+	// cannot turn into permanent FK-failing poison rows tripping the PG breaker.
+	if s.Runtime != nil {
+		s.Runtime.NoteUpstreamDeleted(id)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
