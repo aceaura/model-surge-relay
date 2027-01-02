@@ -78,9 +78,25 @@ func InspectErrorObject(obj map[string]any) (isErr bool, errStatus int, billing 
 		return true, 403, false
 	case strings.Contains(combined, "timeout"):
 		return true, 408, false
+	case containsAny(combined,
+		"context_length_exceeded", "maximum context length", "context window", "context length",
+		"prompt is too long", "request_too_large", "request entity too large", "too many tokens",
+		"invalid_request_error"):
+		// Client prompt/parameter errors are semantic 400: callers must not cool
+		// healthy upstream capacity for errors caused by the client's own input.
+		return true, 400, false
 	default:
 		return true, 503, false
 	}
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
 }
 
 // InspectErrorJSON inspects raw JSON bytes; non-JSON input returns isErr=false.
@@ -99,25 +115,25 @@ func InspectErrorJSON(raw []byte) (isErr bool, errStatus int, billing bool) {
 // ValidateNonStreamBody validates a 2xx non-stream response. Empty bodies and
 // malformed/embedded-error JSON payloads are rejected as bad bodies; non-empty
 // non-JSON text (e.g. text/plain) passes through unchanged.
-func ValidateNonStreamBody(body []byte, contentType string) (valid bool, billing bool) {
+func ValidateNonStreamBody(body []byte, contentType string) (valid bool, billing bool, errStatus int) {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
-		return false, false
+		return false, false, 0
 	}
 	lowerCT := strings.ToLower(contentType)
 	if !strings.Contains(lowerCT, "json") && trimmed[0] != '{' {
-		return true, false
+		return true, false, 0
 	}
 	if len(trimmed) < 2 || trimmed[0] != '{' {
-		return false, false
+		return false, false, 0
 	}
 	var obj map[string]any
 	if err := json.Unmarshal(trimmed, &obj); err != nil || len(obj) == 0 {
-		return false, false
+		return false, false, 0
 	}
-	isErr, _, bill := InspectErrorObject(obj)
+	isErr, st, bill := InspectErrorObject(obj)
 	if isErr {
-		return false, bill
+		return false, bill, st
 	}
-	return true, false
+	return true, false, 0
 }

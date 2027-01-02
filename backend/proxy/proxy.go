@@ -34,6 +34,10 @@ type Result struct {
 	// BadBody marks a 2xx non-stream body that failed validation (non-JSON,
 	// empty, oversized or embedded error). Committed is false so gateway can retry.
 	BadBody bool
+	// BadBodyStatus is the semantic HTTP status inferred from an embedded error
+	// envelope inside a 2xx non-stream body (400 for client input errors, 402 for
+	// billing, 429/503/etc. otherwise; 0 for truncated/empty/malformed bodies).
+	BadBodyStatus int
 	// Billing marks account balance/quota exhaustion (HTTP 402 or error keywords).
 	Billing bool
 	// ForceRetry carries the upstream x-should-retry header override when set.
@@ -604,9 +608,9 @@ func (a Attempt) streamBody(
 							RetryAfter: retryAfter, Usage: domain.Usage{}, Metrics: metrics,
 							Err: errors.New("non-stream upstream body interrupted before validation")}
 					}
-					valid, bill := protocol.ValidateNonStreamBody(nonStream.Bytes(), response.Header.Get("Content-Type"))
+					valid, bill, errStatus := protocol.ValidateNonStreamBody(nonStream.Bytes(), response.Header.Get("Content-Type"))
 					if !valid {
-						return Result{Status: response.StatusCode, Committed: false, Complete: false, BadBody: true, Billing: bill,
+						return Result{Status: response.StatusCode, Committed: false, Complete: false, BadBody: true, Billing: bill, BadBodyStatus: errStatus,
 							RetryAfter: retryAfter, Usage: domain.Usage{}, Metrics: metrics,
 							Err: errors.New("invalid or error upstream JSON body")}
 					}

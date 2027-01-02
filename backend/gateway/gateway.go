@@ -553,7 +553,9 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 			return
 
 		case result.FailureKind == proxy.FailureResponseInterrupted || result.FailureKind == proxy.FailureStreamIdleTimeout:
-			// 已提交的断流/空闲超时：绝不切换上游，按上游失败记账并进入 upstream_error。
+			// 已提交的断流/空闲超时：绝不切换上游，进入 upstream_error。
+			// 但流内语义为客户端自身请求错误（400/413/422，如上下文超长）时保持上游健康中立：
+			// 只记已知用量，不增失败次数、不触发冷却（与 4xx 透传健康中立契约一致）。
 			failureReason := runtime.CooldownReasonTransport
 			if result.FailureKind == proxy.FailureStreamIdleTimeout {
 				failureReason = runtime.CooldownReasonStreamIdle
@@ -565,9 +567,14 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 			if result.Billing && failureReason == "" {
 				failureReason = runtime.CooldownReasonRateLimit
 			}
-			coolingUntil, _ := s.Runtime.RecordCommittedFailureWithContext(recordCtx, upstream.ID, result.Usage, result.Metrics, result.RetryAfter,
-				runtime.FailureContext{Reason: failureReason, StartedAt: attemptStarted, CredentialFP: credentialFP,
-					CooldownFloor: failureCooldownFloor(result, retryPolicyCfg)})
+			var coolingUntil *time.Time
+			if result.FailureKind == proxy.FailureResponseInterrupted && isClientErrorSemanticStatus(result.StreamErrorStatus) {
+				_ = s.Runtime.RecordUsageOnly(recordCtx, upstream.ID, result.Usage, result.Metrics)
+			} else {
+				coolingUntil, _ = s.Runtime.RecordCommittedFailureWithContext(recordCtx, upstream.ID, result.Usage, result.Metrics, result.RetryAfter,
+					runtime.FailureContext{Reason: failureReason, StartedAt: attemptStarted, CredentialFP: credentialFP,
+						CooldownFloor: failureCooldownFloor(result, retryPolicyCfg)})
+			}
 			cancelRecord()
 			totalUsage = result.Usage
 			kind := proxy.FailureResponseInterrupted
@@ -674,14 +681,22 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 			retryAfter = result.RetryAfter
 		}
 		cooldownReason := runtime.CooldownReasonForStatus(result.Status, result.Transport || !responded)
+		clientBadBody := result.BadBody && isClientErrorSemanticStatus(result.BadBodyStatus)
 		if result.Billing {
 			cooldownReason = runtime.CooldownReasonRateLimit
-		} else if result.BadBody && cooldownReason == "" {
+		} else if result.BadBody && !clientBadBody && cooldownReason == "" {
 			cooldownReason = runtime.CooldownReasonUpstream5xx
 		}
-		coolingUntil, _ := s.Runtime.RecordFailureWithContext(recordCtx, upstream.ID, result.Usage, result.Metrics, retryAfter, responded,
-			runtime.FailureContext{Reason: cooldownReason, StartedAt: attemptStarted, CredentialFP: credentialFP,
-				CooldownFloor: failureCooldownFloor(result, retryPolicyCfg)})
+		var coolingUntil *time.Time
+		if clientBadBody {
+			// 200 内嵌客户端请求错误（如上下文超长）：仍允许切换到其它上游（不同供应商上下文上限可能不同），
+			// 但对当前上游健康中立——不计失败、不冷却。
+			_ = s.Runtime.RecordUsageOnly(recordCtx, upstream.ID, result.Usage, result.Metrics)
+		} else {
+			coolingUntil, _ = s.Runtime.RecordFailureWithContext(recordCtx, upstream.ID, result.Usage, result.Metrics, retryAfter, responded,
+				runtime.FailureContext{Reason: cooldownReason, StartedAt: attemptStarted, CredentialFP: credentialFP,
+					CooldownFloor: failureCooldownFloor(result, retryPolicyCfg)})
+		}
 		cancelRecord()
 		outcome.Cooled = coolingUntil != nil
 		outcome.ErrorKind = "response"
@@ -923,6 +938,13 @@ func windowTokens(usage domain.Usage) int64 {
 // failureCooldownFloor computes the immediate minimum cooldown override for
 // billing/quota exhaustion (HTTP 402 or billing keywords) and explicit minimum
 // 429 cooldown windows. A zero duration means no floor override.
+// isClientErrorSemanticStatus reports semantic error codes caused by the client's
+// own request input (e.g. context_length_exceeded, oversized request) rather than
+// upstream health. Auth (401/403) and rate/billing (429/402) statuses are excluded.
+func isClientErrorSemanticStatus(status int) bool {
+	return status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge || status == http.StatusUnprocessableEntity
+}
+
 func failureCooldownFloor(result proxy.Result, rp *domain.RetryPolicyConfig) time.Duration {
 	var floor time.Duration
 	if result.Billing || result.Status == http.StatusPaymentRequired {
