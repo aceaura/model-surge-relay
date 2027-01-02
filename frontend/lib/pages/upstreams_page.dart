@@ -533,7 +533,22 @@ class UpstreamsPageState extends State<UpstreamsPage> {
       await widget.client.checkUpstreamCompatibility(upstream.id);
       final fresh = await widget.client.listUpstreams();
       if (!mounted) return;
-      setState(() => _upstreams = fresh);
+      setState(() {
+        final current = _upstreams;
+        if (current == null) return;
+        final matches = fresh.where((item) => item.id == upstream.id);
+        final target = matches.isEmpty ? null : matches.first;
+        // Only the compatibility report was refreshed by this recheck; merge that
+        // field into the live list so concurrent toggles/edits/deletions of any row
+        // (or a newer edit on this row) are never overwritten by a stale snapshot.
+        _upstreams = [
+          for (final item in current)
+            if (item.id == upstream.id && target?.compatibilityReport != null)
+              item.copyWith(compatibilityReport: target!.compatibilityReport)
+            else
+              item,
+        ];
+      });
     } catch (error) {
       if (mounted) showError(context, error);
     } finally {
