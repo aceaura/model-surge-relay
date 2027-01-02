@@ -253,6 +253,10 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 	if err := ApplyUpstreamRequestHeaders(request.Header, inbound.Header, upstream, a.Adapter); err != nil {
 		return Result{Err: errors.New("apply upstream authentication")}
 	}
+	// Let net/http negotiate and transparently decode gzip: passing through a client's
+	// manual Accept-Encoding prevents Go's Transport from auto-decompressing, which
+	// otherwise feeds compressed bytes into JSON validation and SSE frame parsing.
+	request.Header.Del("Accept-Encoding")
 	request.Host = ""
 
 	metrics := domain.AttemptMetrics{RawBytes: int64(len(body))}
