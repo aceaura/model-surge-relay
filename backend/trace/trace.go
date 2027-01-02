@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/aceaura/model-surge-relay/backend/domain"
@@ -65,9 +66,10 @@ type PolicyEntity struct {
 }
 
 type RetrySummary struct {
-	Transport bool  `json:"transport"`
-	Statuses  []int `json:"statuses"`
-	Status5xx bool  `json:"status_5xx"`
+	Transport    bool   `json:"transport"`
+	Statuses     []int  `json:"statuses"`
+	Status5xx    bool   `json:"status_5xx"`
+	StatusRanges string `json:"status_ranges,omitempty"`
 }
 
 // RetrySummaryFromStrategy converts the effective retry policy without
@@ -86,8 +88,19 @@ func RetrySummaryFromStrategy(config domain.StrategyConfig) RetrySummary {
 			summary.Statuses = append(summary.Statuses, 408)
 		case domain.RetryStatus429:
 			summary.Statuses = append(summary.Statuses, 429)
+		case domain.RetryStatus402:
+			summary.Statuses = append(summary.Statuses, 402)
+		case domain.RetryStatus409:
+			summary.Statuses = append(summary.Statuses, 409)
+		case domain.RetryStatus404:
+			summary.Statuses = append(summary.Statuses, 404)
 		case domain.RetryStatus5xx:
 			summary.Status5xx = true
+		}
+	}
+	if strings.TrimSpace(config.RetryStatusRanges) != "" {
+		if normalized, err := domain.NormalizeStatusCodeRanges(config.RetryStatusRanges); err == nil {
+			summary.StatusRanges = normalized
 		}
 	}
 	return summary
