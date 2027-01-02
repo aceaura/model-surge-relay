@@ -158,34 +158,80 @@ func selectWeightedRoundRobin(candidates []Candidate, offset int64) Result {
 		return emptyResult(nil)
 	}
 
+	weights := make([]int, len(candidates))
 	maxWeight := 0
-	for _, candidate := range candidates {
-		if weight := effectiveWeight(candidate.Weight); weight > maxWeight {
+	total := int64(0)
+	for index, candidate := range candidates {
+		weight := effectiveWeight(candidate.Weight)
+		weights[index] = weight
+		total += int64(weight)
+		if weight > maxWeight {
 			maxWeight = weight
 		}
 	}
 
-	// Entries refer to input positions rather than upstream IDs, so even a
-	// malformed input containing duplicate IDs cannot lose distinct candidates.
-	sequence := make([]int, 0, len(candidates))
-	for round := 0; round < maxWeight; round++ {
-		for index, candidate := range candidates {
-			if effectiveWeight(candidate.Weight) > round {
-				sequence = append(sequence, index)
+	// The expanded sequence holds Σweight slots, which reaches hundreds of
+	// thousands for legal weights. Locate the slot the offset lands on
+	// analytically instead: rounds before r hold Σ min(weight, r) slots, and
+	// that prefix count is non-decreasing in r, so binary search finds the
+	// round in O(log maxWeight) without allocating the sequence.
+	slotsBefore := func(round int) int64 {
+		sum := int64(0)
+		for _, weight := range weights {
+			if weight < round {
+				sum += int64(weight)
+			} else {
+				sum += int64(round)
 			}
 		}
+		return sum
 	}
-
-	start := int(normalizeOffset(offset, int64(len(sequence))))
-	ordered := make([]Candidate, 0, len(candidates))
-	seen := make([]bool, len(candidates))
-	for step := 0; step < len(sequence); step++ {
-		index := sequence[(start+step)%len(sequence)]
-		if seen[index] {
+	start := normalizeOffset(offset, total)
+	low, high := 0, maxWeight-1
+	for low < high {
+		mid := (low + high + 1) / 2
+		if slotsBefore(mid) <= start {
+			low = mid
+		} else {
+			high = mid - 1
+		}
+	}
+	round := low
+	rank := start - slotsBefore(round)
+	anchor := 0
+	for index, weight := range weights {
+		if weight <= round {
 			continue
 		}
-		seen[index] = true
-		ordered = append(ordered, candidates[index])
+		if rank == 0 {
+			anchor = index
+			break
+		}
+		rank--
+	}
+
+	// First occurrences from the anchor onwards are: the rest of the landed
+	// round, then the members before the anchor that still have weight in the
+	// next round, then everything left in input order after the wrap. Later
+	// rounds only repeat members already emitted, so they add nothing.
+	ordered := make([]Candidate, 0, len(candidates))
+	seen := make([]bool, len(candidates))
+	for index := anchor; index < len(candidates); index++ {
+		if weights[index] > round {
+			seen[index] = true
+			ordered = append(ordered, candidates[index])
+		}
+	}
+	for index := 0; index < anchor; index++ {
+		if weights[index] > round+1 {
+			seen[index] = true
+			ordered = append(ordered, candidates[index])
+		}
+	}
+	for index := range candidates {
+		if !seen[index] {
+			ordered = append(ordered, candidates[index])
+		}
 	}
 	return emptyResult(ordered)
 }

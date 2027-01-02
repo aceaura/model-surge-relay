@@ -63,10 +63,10 @@ func explainResult(order string, base []Candidate, request RequestFacts, options
 		}
 	case OrderWeightedRoundRobin:
 		shares := weightShares(base)
-		sequence, firstSlots := weightedRoundRobinSequence(base)
+		total, firstSlots := weightedRoundRobinSlots(base)
 		start := int64(0)
-		if len(sequence) > 0 {
-			start = normalizeOffset(offset, int64(len(sequence)))
+		if total > 0 {
+			start = normalizeOffset(offset, int64(total))
 		}
 		for rank, candidate := range result.Candidates {
 			result.Scores[candidate.UpstreamID] = Explanation{
@@ -129,27 +129,20 @@ func weightShares(candidates []Candidate) map[string]float64 {
 	return shares
 }
 
-func weightedRoundRobinSequence(candidates []Candidate) ([]string, map[string]int) {
-	maxWeight := 0
-	for _, candidate := range candidates {
-		if weight := effectiveWeight(candidate.Weight); weight > maxWeight {
-			maxWeight = weight
-		}
-	}
-	sequence := make([]string, 0, len(candidates))
+// weightedRoundRobinSlots reports the expanded sequence length and each
+// upstream's first slot without materializing the Σweight sequence: round zero
+// emits every member in input order, so a member's first slot is its earliest
+// input position.
+func weightedRoundRobinSlots(candidates []Candidate) (int, map[string]int) {
+	total := 0
 	first := make(map[string]int, len(candidates))
-	for round := 0; round < maxWeight; round++ {
-		for _, candidate := range candidates {
-			if effectiveWeight(candidate.Weight) <= round {
-				continue
-			}
-			if _, exists := first[candidate.UpstreamID]; !exists {
-				first[candidate.UpstreamID] = len(sequence)
-			}
-			sequence = append(sequence, candidate.UpstreamID)
+	for index, candidate := range candidates {
+		total += effectiveWeight(candidate.Weight)
+		if _, exists := first[candidate.UpstreamID]; !exists {
+			first[candidate.UpstreamID] = index
 		}
 	}
-	return sequence, first
+	return total, first
 }
 
 func explainCosts(request RequestFacts, config *CostConfig, base []Candidate, result *Result) {
