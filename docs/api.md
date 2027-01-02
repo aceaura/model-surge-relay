@@ -727,12 +727,13 @@ GET /metrics
 
 **PG 短时故障降级行为**：PG 网络黑洞（如 `docker pause` 冻结进程但 TCP 不 RST）或宕机时，控制面 `/healthz` 按预期 503，但数据面 `/v1/*` **不返回 500**，而是基于进程内最近一次路由快照、本地互斥游标分配、本地 pin 与本地健康冷却/探针 overlay 继续同协议转发（游标/pin/路由回源单次查询有界超时 1.2s，运行态读写与清理操作均带独立超时）。PG 失败触发共享 **2s PG 熔断**（CAS 固定窗口、不被并发失败顺延），熔断期内游标/pin/路由/本地写直接走内存降级，避免多环节串行叠加超时；任一 PG 操作成功或 `/healthz` 探测 `Ping` 成功即立即闭合熔断，轮询游标与 pin 重新以 PG 持久值为准（本地游标不覆盖 PG，未在 PG 提交成功的位次跳变不影响单请求内不重复尝试同一上游的语义）。请求日志写入异步队列，PG 恢复后批量补写，队列满才丢弃并累计 `dropped`。Redis 故障时 RPM 降级单实例本地窗口。
 
-`/metrics` 暴露的指标族（PG 聚合结果带 5s 进程内缓存 + 互斥单飞刷新，PG 不可达时快照缓存 1s 防雪崩，已满足高频 Prometheus 抓取削峰、不降为 1–2s 以免增加查询频率；纯窗口表 `upstream_usage_windows` 的 250ms 批量落库会使 `/metrics` 的分钟/日配额利用率较请求完成额外滞后最多约 250ms；无数据或分母为 0 的比率不输出该行）：
+`/metrics` 暴露的指标族（PG 聚合结果带 5s 进程内缓存 + 互斥单飞刷新，PG 不可达时快照缓存 1s 防雪崩，任一聚合查询失败或中途中断则置 `msr_pg_snapshot_complete 0`（残缺快照仍按 5s 缓存，不缩短 TTL，以免在 PG 过载时把重聚合放大成近乎连续查询），已满足高频 Prometheus 抓取削峰、不降为 1–2s 以免增加查询频率；纯窗口表 `upstream_usage_windows` 的 250ms 批量落库会使 `/metrics` 的分钟/日配额利用率较请求完成额外滞后最多约 250ms；无数据或分母为 0 的比率不输出该行）：
 
 | 指标 | 类型 | 标签 | 口径 |
 | --- | --- | --- | --- |
 | `msr_up` / `msr_process_uptime_seconds` / `msr_go_goroutines` | gauge | 无 | 进程存活（恒 1）、运行秒数、goroutine 数 |
 | `msr_postgres_up` | gauge | 无 | 1.5s 有界探测 PG 可达性：1 可达，0 不可达 |
+| `msr_pg_snapshot_complete` | gauge | 无 | 快照聚合是否全部成功：1 完整，0 表示有查询失败或中途中断，此时下方 PG 聚合指标可能缺失或不全（`msr_postgres_up` 仍可能为 1，不可把指标缺失误读为「没有流量」） |
 | `msr_reqlog_queue_depth` / `msr_reqlog_written_total` / `msr_reqlog_dropped_total` / `msr_reqlog_failed_batches_total` | gauge / counter | 无 | 异步日志队列当前积压、累计写入条数、因队列满丢弃条数、写库失败批次数 |
 | `msr_upstream_inflight` / `msr_upstream_cooldown_active` / `msr_upstream_cooldown_remaining_seconds` / `msr_upstream_half_open` / `msr_upstream_consecutive_failures` / `msr_upstream_success_ewma` / `msr_upstream_minute_requests` | gauge | `upstream_id` | 本实例实时运行态：在途数、是否冷却、剩余冷却秒、是否可半开探针、连续失败、成功率 EWMA、当前分钟请求数（来自内存 `Runtime` 管理器，PG 故障时仍可用） |
 | `msr_policy_requests` | gauge | `policy_id, policy_name, mode, window="15m"` | 近 15 分钟该策略请求数（非空 `policy_id`） |

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/aceaura/model-surge-relay/backend/reqlog"
@@ -72,6 +73,7 @@ type policyUpstreamTokens struct {
 
 type pgSnapshot struct {
 	postgresUp       bool
+	complete         bool
 	upstreams        map[string]upstreamMeta
 	policies         []policyStat
 	upstreamAttempts []upstreamAttemptStat
@@ -195,6 +197,13 @@ func (c *collector) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	writeMetric("msr_postgres_up", "gauge", "1 when PostgreSQL responds to a bounded ping, 0 otherwise.", []string{
 		gauge("msr_postgres_up", nil, postgresUp),
+	})
+	snapshotComplete := 0.0
+	if snap.complete {
+		snapshotComplete = 1
+	}
+	writeMetric("msr_pg_snapshot_complete", "gauge", "1 when every metrics snapshot query finished without error, 0 when any failed or was cut short; the gauges below may then be missing or partial even though msr_postgres_up is 1.", []string{
+		gauge("msr_pg_snapshot_complete", nil, snapshotComplete),
 	})
 
 	c.renderPolicyMetrics(writeMetric, gauge, snap)
@@ -367,6 +376,25 @@ func estimateCacheSavingsMicros(p pricingInfo, inputTokens, cacheReadTokens floa
 	return cacheReadTokens * diff / 1e6
 }
 
+// scanAll 遍历一个快照查询的结果。查询失败、扫描失败或迭代中途出错都把快照标记为
+// 不完整：残缺结果不能被当成「这段时间没有流量」静默缓存下去。
+func (s *pgSnapshot) scanAll(rows pgx.Rows, err error, scan func() error) {
+	if err != nil {
+		s.complete = false
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(); err != nil {
+			s.complete = false
+			return
+		}
+	}
+	if rows.Err() != nil {
+		s.complete = false
+	}
+}
+
 func (c *collector) pgSnapshot(ctx context.Context) pgSnapshot {
 	if c.pool == nil {
 		return pgSnapshot{}
@@ -387,42 +415,41 @@ func (c *collector) pgSnapshot(ctx context.Context) pgSnapshot {
 		return snap
 	}
 	snap.postgresUp = true
+	snap.complete = true
 
 	snap.upstreams = make(map[string]upstreamMeta)
-	if rows, err := c.pool.Query(queryCtx, `SELECT id, COALESCE(routing, '{}'::jsonb)::text FROM upstreams`); err == nil {
-		for rows.Next() {
-			var id, raw string
-			if err := rows.Scan(&id, &raw); err != nil {
-				break
-			}
-			snap.upstreams[id] = parseUpstreamMeta(raw)
+	rows, err := c.pool.Query(queryCtx, `SELECT id, COALESCE(routing, '{}'::jsonb)::text FROM upstreams`)
+	snap.scanAll(rows, err, func() error {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return err
 		}
-		rows.Close()
-	}
+		snap.upstreams[id] = parseUpstreamMeta(raw)
+		return nil
+	})
 
 	nowUTC := time.Now().UTC()
 	minuteStart := nowUTC.Truncate(time.Minute)
 	dayStart := nowUTC.Truncate(24 * time.Hour)
 	snap.quotaUsage = make(map[string]map[string]usageWindow)
-	if rows, err := c.pool.Query(queryCtx, `SELECT upstream_id, window_kind, request_count, input_tokens, output_tokens
+	rows, err = c.pool.Query(queryCtx, `SELECT upstream_id, window_kind, request_count, input_tokens, output_tokens
 		FROM upstream_usage_windows
-		WHERE (window_kind = 'minute' AND window_start = $1) OR (window_kind = 'day' AND window_start = $2)`, minuteStart, dayStart); err == nil {
-		for rows.Next() {
-			var upstreamID, kind string
-			var requests, inputTokens, outputTokens int64
-			if err := rows.Scan(&upstreamID, &kind, &requests, &inputTokens, &outputTokens); err != nil {
-				break
-			}
-			if snap.quotaUsage[upstreamID] == nil {
-				snap.quotaUsage[upstreamID] = make(map[string]usageWindow)
-			}
-			snap.quotaUsage[upstreamID][kind] = usageWindow{requests: float64(requests), tokens: float64(inputTokens + outputTokens)}
+		WHERE (window_kind = 'minute' AND window_start = $1) OR (window_kind = 'day' AND window_start = $2)`, minuteStart, dayStart)
+	snap.scanAll(rows, err, func() error {
+		var upstreamID, kind string
+		var requests, inputTokens, outputTokens int64
+		if err := rows.Scan(&upstreamID, &kind, &requests, &inputTokens, &outputTokens); err != nil {
+			return err
 		}
-		rows.Close()
-	}
+		if snap.quotaUsage[upstreamID] == nil {
+			snap.quotaUsage[upstreamID] = make(map[string]usageWindow)
+		}
+		snap.quotaUsage[upstreamID][kind] = usageWindow{requests: float64(requests), tokens: float64(inputTokens + outputTokens)}
+		return nil
+	})
 
 	since := nowUTC.Add(-15 * time.Minute)
-	if rows, err := c.pool.Query(queryCtx, `SELECT COALESCE(l.policy_id, ''),
+	rows, err = c.pool.Query(queryCtx, `SELECT COALESCE(l.policy_id, ''),
 		COALESCE((array_agg(COALESCE(l.policy_name, '') ORDER BY l.created_at DESC))[1], ''),
 		COALESCE((array_agg(COALESCE(l.mode, '') ORDER BY l.created_at DESC))[1], ''),
 		COUNT(*),
@@ -433,19 +460,18 @@ func (c *collector) pgSnapshot(ctx context.Context) pgSnapshot {
 		percentile_cont(0.95) WITHIN GROUP (ORDER BY l.ttfb_ms) FILTER (WHERE l.ttfb_ms IS NOT NULL)
 		FROM request_logs l
 		WHERE l.created_at >= $1 AND l.policy_id IS NOT NULL AND l.policy_id <> ''
-		GROUP BY l.policy_id`, since); err == nil {
-		for rows.Next() {
-			var p policyStat
-			if err := rows.Scan(&p.id, &p.name, &p.mode, &p.requests, &p.success, &p.retried, &p.switches, &p.p50, &p.p95); err != nil {
-				break
-			}
-			snap.policies = append(snap.policies, p)
+		GROUP BY l.policy_id`, since)
+	snap.scanAll(rows, err, func() error {
+		var p policyStat
+		if err := rows.Scan(&p.id, &p.name, &p.mode, &p.requests, &p.success, &p.retried, &p.switches, &p.p50, &p.p95); err != nil {
+			return err
 		}
-		rows.Close()
-	}
+		snap.policies = append(snap.policies, p)
+		return nil
+	})
 	sort.Slice(snap.policies, func(i, j int) bool { return snap.policies[i].id < snap.policies[j].id })
 
-	if rows, err := c.pool.Query(queryCtx, `SELECT a.upstream_id, COUNT(*),
+	rows, err = c.pool.Query(queryCtx, `SELECT a.upstream_id, COUNT(*),
 		COUNT(*) FILTER (WHERE COALESCE(a.error_kind, '') = ''),
 		COUNT(*) FILTER (WHERE a.cooled),
 		COUNT(*) FILTER (WHERE a.seq > 1),
@@ -456,35 +482,36 @@ func (c *collector) pgSnapshot(ctx context.Context) pgSnapshot {
 		COALESCE(SUM(a.cache_read_tokens), 0)::bigint
 		FROM request_attempts a
 		WHERE a.started_at >= $1
-		GROUP BY a.upstream_id`, since); err == nil {
-		for rows.Next() {
-			var u upstreamAttemptStat
-			if err := rows.Scan(&u.id, &u.attempts, &u.ok, &u.cooled, &u.switchIn, &u.p50, &u.p95, &u.inputTokens, &u.outputTokens, &u.cacheReadTokens); err != nil {
-				break
-			}
-			snap.upstreamAttempts = append(snap.upstreamAttempts, u)
+		GROUP BY a.upstream_id`, since)
+	snap.scanAll(rows, err, func() error {
+		var u upstreamAttemptStat
+		if err := rows.Scan(&u.id, &u.attempts, &u.ok, &u.cooled, &u.switchIn, &u.p50, &u.p95, &u.inputTokens, &u.outputTokens, &u.cacheReadTokens); err != nil {
+			return err
 		}
-		rows.Close()
-	}
+		snap.upstreamAttempts = append(snap.upstreamAttempts, u)
+		return nil
+	})
 
-	if rows, err := c.pool.Query(queryCtx, `SELECT l.policy_id, a.upstream_id, COUNT(*),
+	rows, err = c.pool.Query(queryCtx, `SELECT l.policy_id, a.upstream_id, COUNT(*),
 		COALESCE(SUM(a.input_tokens), 0)::float8,
 		COALESCE(SUM(a.output_tokens), 0)::float8,
 		COALESCE(SUM(a.cache_read_tokens), 0)::float8
 		FROM request_attempts a
 		JOIN request_logs l ON l.id = a.request_id
 		WHERE l.created_at >= $1 AND l.policy_id IS NOT NULL AND l.policy_id <> ''
-		GROUP BY l.policy_id, a.upstream_id`, since); err == nil {
-		for rows.Next() {
-			var part policyUpstreamTokens
-			if err := rows.Scan(&part.policyID, &part.upstreamID, &part.requests, &part.input, &part.output, &part.cacheRead); err != nil {
-				break
-			}
-			snap.policyCostParts = append(snap.policyCostParts, part)
+		GROUP BY l.policy_id, a.upstream_id`, since)
+	snap.scanAll(rows, err, func() error {
+		var part policyUpstreamTokens
+		if err := rows.Scan(&part.policyID, &part.upstreamID, &part.requests, &part.input, &part.output, &part.cacheRead); err != nil {
+			return err
 		}
-		rows.Close()
-	}
+		snap.policyCostParts = append(snap.policyCostParts, part)
+		return nil
+	})
 
+	// 残缺快照仍按完整 TTL 缓存：聚合查询失败通常意味着 PG 已经在过载，缩短 TTL
+	// 会把「每 5s 一次重聚合」放大成近乎连续重查（预算 1.5s），反而加重负担。
+	// 可见性由 msr_pg_snapshot_complete 负责；PG 不可达那条廉价 ping 失败才用降级 TTL。
 	c.pgValue, c.pgTTL, c.pgAt = snap, snapshotTTL, time.Now()
 	return snap
 }
