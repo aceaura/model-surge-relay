@@ -194,7 +194,7 @@ func (s *Server) dryRunPolicyCompare(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	draftRoute := domain.Route{Downstream: ds, Policy: domain.RoutePolicy{Policy: domain.Policy{
-		ID: "", Name: draft.Name, Note: draft.Note, Enabled: true, Mode: draft.Mode, Config: domain.CloneStrategyConfig(draft.Config),
+		ID: policyID, Name: draft.Name, Note: draft.Note, Enabled: draft.Enabled, Mode: draft.Mode, Config: domain.CloneStrategyConfig(draft.Config),
 	}, Upstreams: draftEdges}}
 
 	params := dryRunParams{
@@ -288,7 +288,7 @@ func (s *Server) buildDraftRoute(ctx context.Context, draft domain.PolicyInput, 
 		})
 	}
 	return domain.Route{Downstream: ds, Policy: domain.RoutePolicy{Policy: domain.Policy{
-		ID: policyIDForCursor, Name: draft.Name, Note: draft.Note, Enabled: true,
+		ID: policyIDForCursor, Name: draft.Name, Note: draft.Note, Enabled: draft.Enabled,
 		Mode: draft.Mode, Config: domain.CloneStrategyConfig(draft.Config),
 	}, Upstreams: edges}}, nil
 }
@@ -404,7 +404,11 @@ func (s *Server) executeDryRun(ctx context.Context, route domain.Route, params d
 	if affinity != nil && (policy.Mode == domain.OrderSessionAffinity || policy.Mode == domain.OrderRuleBased) {
 		normalizedAffinity := affinity.Normalize()
 		if normalizedAffinity.PinEnabledEffective() && facts.SessionKey != "" {
-			affinityPinKey = affinitypin.Key(policy.ID, route.Downstream.ID, normalizedAffinity.ScopeByDownstreamEnabled(), facts.SessionKey)
+			pinPolicyID := cursor.CursorPolicyID
+			if pinPolicyID == "" {
+				pinPolicyID = policy.ID
+			}
+			affinityPinKey = affinitypin.Key(pinPolicyID, route.Downstream.ID, normalizedAffinity.ScopeByDownstreamEnabled(), facts.SessionKey)
 			if pinnedID, ok := s.affinityPinStore().Lookup(ctx, affinityPinKey); ok {
 				options.PinnedUpstreamID = pinnedID
 			}
