@@ -112,6 +112,10 @@ func (a adapter) Endpoint(baseURL string) (string, error) {
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return "", errors.New("invalid upstream base URL")
 	}
+	// Users often paste the full endpoint URL; do not append it twice.
+	if strings.HasSuffix(u.Path, "/v1/"+a.resource) {
+		return baseURL, nil
+	}
 	if strings.HasSuffix(u.Path, "/v1") {
 		return baseURL + "/" + a.resource, nil
 	}
