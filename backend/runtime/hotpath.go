@@ -214,29 +214,38 @@ func (m *Manager) NoteUpstreamDeleted(upstreamID string) {
 func (m *Manager) runWindowFlushTicker(stop <-chan struct{}, done chan struct{}) {
 	ticker := time.NewTicker(windowFlushInterval)
 	defer ticker.Stop()
-	defer func() {
-		m.winMu.Lock()
-		m.winTickerRunning = false
-		m.winMu.Unlock()
-		close(done)
-	}()
 	for {
 		select {
 		case <-stop:
+			m.winMu.Lock()
+			m.winTickerRunning = false
+			m.winMu.Unlock()
+			close(done)
 			return
 		case <-ticker.C:
 			ctx, cancel := context.WithTimeout(context.Background(), pgQueryTimeout)
 			m.flushPendingWindows(ctx)
 			cancel()
 
-			m.winMu.Lock()
-			empty := len(m.pendingWindows) == 0
-			m.winMu.Unlock()
-			if empty {
+			if m.finishWindowTickerIfIdle() {
+				close(done)
 				return
 			}
 		}
 	}
+}
+
+// finishWindowTickerIfIdle atomically checks that no pending buckets remain and
+// clears winTickerRunning in the same critical section so addPendingWindows never
+// observes running=true on a ticker that is already exiting.
+func (m *Manager) finishWindowTickerIfIdle() bool {
+	m.winMu.Lock()
+	defer m.winMu.Unlock()
+	if len(m.pendingWindows) == 0 {
+		m.winTickerRunning = false
+		return true
+	}
+	return false
 }
 
 func (m *Manager) flushPendingWindows(ctx context.Context) bool {
