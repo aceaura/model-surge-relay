@@ -66,7 +66,7 @@ func (s *Store) PGCircuitOpen() bool {
 // NotePGFailure opens the shared data-plane circuit for a fixed cooldown after
 // a non-benign PG error (timeouts, network failures; ignores ErrNoRows and caller cancel).
 func (s *Store) NotePGFailure(err error) {
-	if err == nil || errors.Is(err, pgx.ErrNoRows) || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, pgx.ErrNoRows) || errors.Is(err, context.Canceled) || isUpstreamFKConflict(err) {
 		return
 	}
 	now := time.Now().UnixNano()
@@ -81,6 +81,17 @@ func (s *Store) NotePGFailure(err error) {
 			return
 		}
 	}
+}
+
+// isUpstreamFKConflict reports SQLSTATE 23503 on a foreign key referencing upstreams(id).
+// Concurrent upstream deletion between a snapshot read and the FK trigger is a benign
+// race, not evidence of a PostgreSQL outage.
+func isUpstreamFKConflict(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23503" {
+		return false
+	}
+	return strings.HasSuffix(pgErr.ConstraintName, "_upstream_id_fkey")
 }
 
 // NotePGSuccess closes the circuit as soon as any authoritative PG operation succeeds.

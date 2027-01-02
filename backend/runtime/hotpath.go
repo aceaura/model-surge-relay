@@ -340,6 +340,25 @@ func (m *Manager) upsertWindowBatch(ctx context.Context, batch map[windowBucketK
 		_ = tx.Rollback(rctx)
 	}()
 
+	// Lock referenced parent rows FOR KEY SHARE inside this transaction so a concurrent
+	// DELETE upstream blocks until commit instead of racing us into FK 23503 after the join.
+	lockRows, err := tx.Query(qctx, `SELECT id FROM upstreams WHERE id = ANY($1::text[]) FOR KEY SHARE`, ids)
+	if err != nil {
+		return err
+	}
+	for lockRows.Next() {
+		var id string
+		if err := lockRows.Scan(&id); err != nil {
+			lockRows.Close()
+			return err
+		}
+	}
+	if err := lockRows.Err(); err != nil {
+		lockRows.Close()
+		return err
+	}
+	lockRows.Close()
+
 	if _, err := tx.Exec(qctx, `INSERT INTO upstream_usage_windows
 		(upstream_id, window_kind, window_start, input_tokens, output_tokens, cache_read_tokens, request_count)
 		SELECT v.upstream_id, v.window_kind, v.window_start, v.input_tokens, v.output_tokens, v.cache_read_tokens, v.request_count
