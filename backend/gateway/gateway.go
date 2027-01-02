@@ -689,7 +689,11 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		if responded {
 			retryAfter = result.RetryAfter
 		}
-		cooldownReason := runtime.CooldownReasonForStatus(result.Status, result.Transport || !responded)
+		effStatus := result.Status
+		if result.BadBody && result.BadBodyStatus != 0 {
+			effStatus = result.BadBodyStatus
+		}
+		cooldownReason := runtime.CooldownReasonForStatus(effStatus, result.Transport || !responded)
 		clientBadBody := result.BadBody && isClientErrorSemanticStatus(result.BadBodyStatus)
 		if result.Billing {
 			cooldownReason = runtime.CooldownReasonRateLimit
@@ -714,8 +718,8 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		} else if result.BadBody {
 			outcome.ErrorKind = "bad_body"
 		}
-		permanentFailure := result.Status == http.StatusUnauthorized || result.Status == http.StatusForbidden ||
-			result.Status == http.StatusPaymentRequired || result.Billing
+		permanentFailure := effStatus == http.StatusUnauthorized || effStatus == http.StatusForbidden ||
+			effStatus == http.StatusPaymentRequired || result.Billing
 		if permanentFailure {
 			permanentExcluded[upstream.ID] = true
 		}
@@ -736,11 +740,11 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 			failureReason = "status_" + strconv.Itoa(result.Status)
 		}
 
-		failureCategory := domain.RetryConditionCategory(result.Transport || !responded, result.Status)
-		if result.BadBody && result.Status >= 500 {
-			failureCategory = domain.RetryCategoryServerError
-		} else if result.Billing {
+		failureCategory := domain.RetryConditionCategory(result.Transport || !responded, effStatus)
+		if result.Billing {
 			failureCategory = domain.RetryCategoryRateLimit
+		} else if result.BadBody && !clientBadBody && failureCategory == "" {
+			failureCategory = domain.RetryCategoryServerError
 		}
 		conditionAllowed := retryPolicyCfg == nil ||
 			retryPolicyCfg.ConditionRetryAllowed(failureCategory, conditionRetries[failureCategory])
@@ -956,10 +960,14 @@ func isClientErrorSemanticStatus(status int) bool {
 
 func failureCooldownFloor(result proxy.Result, rp *domain.RetryPolicyConfig) time.Duration {
 	var floor time.Duration
-	if result.Billing || result.Status == http.StatusPaymentRequired {
+	effStatus := result.Status
+	if result.BadBody && result.BadBodyStatus != 0 {
+		effStatus = result.BadBodyStatus
+	}
+	if result.Billing || effStatus == http.StatusPaymentRequired {
 		floor = rp.BillingCooldownDuration()
 	}
-	if result.Status == http.StatusTooManyRequests {
+	if effStatus == http.StatusTooManyRequests {
 		if rl := rp.RateLimitMinCooldown(); rl > floor {
 			floor = rl
 		}
