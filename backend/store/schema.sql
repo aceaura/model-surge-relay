@@ -436,7 +436,7 @@ CREATE TABLE IF NOT EXISTS system_settings (
     cooldown_threshold            INT NOT NULL CHECK (cooldown_threshold BETWEEN 1 AND 100),
     cooldown_duration_seconds     INT NOT NULL CHECK (cooldown_duration_seconds BETWEEN 1 AND 3600),
     response_header_timeout_seconds INT NOT NULL CHECK (response_header_timeout_seconds BETWEEN 1 AND 600),
-    capture_bodies                BOOLEAN NOT NULL DEFAULT false,
+    capture_bodies                BOOLEAN NOT NULL DEFAULT true,
     upstream_auto_check           BOOLEAN NOT NULL DEFAULT TRUE,
     upstream_check_timeout_seconds INT NOT NULL DEFAULT 15 CHECK (upstream_check_timeout_seconds BETWEEN 1 AND 60),
     updated_at                    TIMESTAMPTZ NOT NULL DEFAULT now()

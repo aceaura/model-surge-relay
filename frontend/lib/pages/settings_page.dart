@@ -55,7 +55,7 @@ class _SettingsPageState extends State<SettingsPage> {
   LogWriterStats _logWriterStats = const LogWriterStats();
   List<EnvEntry> _env = const [];
   SettingsDerived? _derived;
-  bool _captureBodies = false;
+  bool _captureBodies = true;
   bool _upstreamAutoCheck = true;
   bool _revealGatewayKey = false;
   bool _loading = false;
@@ -800,7 +800,7 @@ class _SettingsPageState extends State<SettingsPage> {
               : (value) => setState(() => _captureBodies = value),
           contentPadding: EdgeInsets.zero,
           title: const Text('记录请求与响应内容'),
-          subtitle: const Text('默认关闭；开启前会脱敏并限制采集大小'),
+          subtitle: const Text('默认开启；采集时会脱敏并限制采集大小'),
         ),
       ],
     );

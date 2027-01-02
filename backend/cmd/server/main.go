@@ -62,7 +62,7 @@ func runWithRing(log *slog.Logger, ring *svclog.Ring) error {
 	settingsService, err := settings.Load(ctx, settings.NewRepo(st.Pool()), settings.Settings{
 		GatewayKey: cfg.GatewayKey, CooldownThreshold: cfg.CooldownThreshold,
 		CooldownDuration: cfg.CooldownDuration, ResponseHeaderTimeout: cfg.ResponseHeaderTimeout,
-		StreamIdleTimeout: settings.DefaultStreamIdleTimeout, CaptureBodies: false,
+		StreamIdleTimeout: settings.DefaultStreamIdleTimeout, CaptureBodies: true,
 		UpstreamAutoCheck: true, UpstreamCheckTimeout: settings.DefaultUpstreamCheckTimeout,
 	}, cfg.AdminKey)
 	if err != nil {

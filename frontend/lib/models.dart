@@ -2300,7 +2300,7 @@ class AppSettings {
     this.cooldownDurationSeconds = 60,
     this.responseHeaderTimeoutSeconds = 60,
     this.streamIdleTimeoutSeconds = 120,
-    this.captureBodies = false,
+    this.captureBodies = true,
     this.upstreamAutoCheck = true,
     this.upstreamCheckTimeoutSeconds = 15,
     this.updatedAt,
