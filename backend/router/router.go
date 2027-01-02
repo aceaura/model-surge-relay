@@ -103,7 +103,10 @@ func NeedsOffset(policy domain.Policy, request selection.RequestFacts) bool {
 			return false
 		}
 		rule := policy.Config.Rule.Normalize()
-		if rule.Unmatched != "all" {
+		// Even with Unmatched=reject, a rule whose When matches but Where filters all
+		// candidates out falls back via sawEmpty into FallbackOrder (needs offset).
+		// Only truly non-falling-back unmatched requests skip cursor reservation.
+		if rule.Unmatched != "all" && len(rule.Rules) == 0 {
 			return false
 		}
 		fallback := rule.FallbackOrder
