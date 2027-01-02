@@ -269,7 +269,7 @@ func (r *Repo) Trend(ctx context.Context, f Filter, bucket Bucket) ([]TrendPoint
 		bucket = BucketAuto
 	}
 	if bucket != BucketAuto && bucket != BucketHour && bucket != BucketDay {
-		return nil, errors.New("invalid bucket")
+		return nil, apperr.New(apperr.InvalidRequest, "invalid bucket")
 	}
 	location := time.UTC
 	if f.Timezone != "" {
@@ -396,7 +396,7 @@ func (r *Repo) Breakdown(ctx context.Context, f Filter, by Dimension) ([]Breakdo
 			FROM request_attempts a JOIN request_logs l ON l.id = a.request_id` + where +
 			` GROUP BY a.upstream_id, a.upstream_name ORDER BY SUM(a.output_tokens) DESC, a.upstream_id`
 	default:
-		return nil, errors.New("invalid breakdown dimension")
+		return nil, apperr.New(apperr.InvalidRequest, "invalid breakdown dimension")
 	}
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
