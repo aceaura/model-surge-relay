@@ -206,6 +206,9 @@ class _PolicyFormState extends State<PolicyForm> {
   );
   String _dryRunProtocol = protocols.first;
   bool _dryRunBusy = false;
+  // 试算请求快照的代次：草稿字段或试算输入任一改动即自增，
+  // 在途响应返回时代次不符就丢弃，避免旧草稿的结论冒充当前草稿。
+  int _dryRunRevision = 0;
   String? _dryRunError;
   Selection? _draftSelection;
   PolicyDryRunCompare? _draftCompare;
@@ -348,6 +351,8 @@ class _PolicyFormState extends State<PolicyForm> {
         text: '${binding.weight}',
       )..addListener(_changed);
     }
+    _dryRunBody.addListener(_dryRunInputChanged);
+    _dryRunHeaders.addListener(_dryRunInputChanged);
     if (widget.initialUpstreams != null) {
       _dirty = _computeDirty();
       widget.onDirtyChanged?.call(_dirty);
@@ -561,11 +566,16 @@ class _PolicyFormState extends State<PolicyForm> {
           _retryPolicySnapshot(_source?.config?.retryPolicy);
 
   void _changed() {
+    _dryRunRevision++;
     final dirty = _computeDirty();
     if (dirty == _dirty) return;
     _dirty = dirty;
     widget.onDirtyChanged?.call(dirty);
     if (mounted) setState(() {});
+  }
+
+  void _dryRunInputChanged() {
+    _dryRunRevision++;
   }
 
   void _mutate(VoidCallback change) {
@@ -2266,6 +2276,7 @@ class _PolicyFormState extends State<PolicyForm> {
     if (body == null || !mounted) return;
     final policyId = widget.editing?.id;
     if (policyId != null && policyId.isNotEmpty) body['policy_id'] = policyId;
+    final revision = _dryRunRevision;
     setState(() {
       _dryRunBusy = true;
       _dryRunError = null;
@@ -2273,6 +2284,14 @@ class _PolicyFormState extends State<PolicyForm> {
     try {
       final selection = await widget.client.dryRunPolicyDraft(body);
       if (!mounted) return;
+      if (revision != _dryRunRevision) {
+        setState(() {
+          _draftSelection = null;
+          _draftCompare = null;
+          _dryRunError = '草稿在试算期间已修改，结果已丢弃，请重新试算';
+        });
+        return;
+      }
       setState(() {
         _draftSelection = selection;
         _draftCompare = null;
@@ -2295,6 +2314,7 @@ class _PolicyFormState extends State<PolicyForm> {
     final body = await _dryRunRequestBody();
     if (body == null || !mounted) return;
     body['policy_id'] = policyId;
+    final revision = _dryRunRevision;
     setState(() {
       _dryRunBusy = true;
       _dryRunError = null;
@@ -2302,6 +2322,14 @@ class _PolicyFormState extends State<PolicyForm> {
     try {
       final compare = await widget.client.dryRunPolicyCompare(body);
       if (!mounted) return;
+      if (revision != _dryRunRevision) {
+        setState(() {
+          _draftSelection = null;
+          _draftCompare = null;
+          _dryRunError = '草稿在对比期间已修改，结果已丢弃，请重新对比';
+        });
+        return;
+      }
       setState(() {
         _draftCompare = compare;
         _draftSelection = null;
@@ -2497,7 +2525,10 @@ class _PolicyFormState extends State<PolicyForm> {
               decoration: const InputDecoration(border: OutlineInputBorder()),
               onChanged: (value) {
                 if (value == null) return;
-                setState(() => _dryRunProtocol = value);
+                setState(() {
+                  _dryRunProtocol = value;
+                  _dryRunRevision++;
+                });
               },
             ),
           ),
