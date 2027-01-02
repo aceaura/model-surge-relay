@@ -29,6 +29,7 @@ const (
 	opCommittedFailure
 	opAddUsage
 	opResetHealth
+	opReleaseProbe
 )
 
 // localOp is one deterministic state mutation. All timestamps and probe flags
@@ -299,6 +300,12 @@ func (m *Manager) applyOpToState(state *domain.Runtime, op localOp, threshold in
 		}
 		return domain.Usage{}, 0, false
 
+	case opReleaseProbe:
+		// Neutral release of a half-open probe lease: clear probe deadline only,
+		// never touch failure counters, cooldown level, success EWMA or usage.
+		state.ProbeUntil = nil
+		return domain.Usage{}, 0, false
+
 	case opResetHealth:
 		state.CoolingUntil = nil
 		state.ProbeUntil = nil
@@ -459,13 +466,13 @@ func (m *Manager) runWriteOp(ctx context.Context, upstreamID string, op localOp)
 	m.localMu.Lock()
 	m.initLocalLocked()
 	if pgErr == nil {
-		if (op.isProbe || committedPrb || op.kind == opSuccess) && !isStaleCredentialOp(&committed, op) {
+		if (op.isProbe || committedPrb || op.kind == opSuccess || op.kind == opReleaseProbe) && !isStaleCredentialOp(&committed, op) {
 			delete(m.activeProbes, upstreamID)
 			delete(m.probeLeases, upstreamID)
 		}
 	} else {
 		localSt := m.localStates[upstreamID]
-		if !isStaleCredentialOp(&localSt, op) && (op.isProbe || op.kind == opSuccess) {
+		if !isStaleCredentialOp(&localSt, op) && (op.isProbe || op.kind == opSuccess || op.kind == opReleaseProbe) {
 			delete(m.activeProbes, upstreamID)
 			delete(m.probeLeases, upstreamID)
 		}
@@ -1058,6 +1065,19 @@ func (m *Manager) NoteCredentialChanged(upstreamID string, fingerprint string) {
 	}
 	m.localMu.Unlock()
 	m.clearFailureRateWindow(upstreamID)
+}
+
+// ReleaseHalfOpenProbe releases a held half-open probe lease after a non-fault
+// termination (client cancel, local parameter failure, or health-neutral client
+// error) without altering failure counters, cooldown level, or success EWMA.
+func (m *Manager) ReleaseHalfOpenProbe(ctx context.Context, upstreamID string) error {
+	if upstreamID == "" {
+		return nil
+	}
+	_, err := m.runWriteOp(ctx, upstreamID, localOp{
+		kind: opReleaseProbe, at: m.now(),
+	})
+	return err
 }
 
 func (m *Manager) RecordUsageOnly(ctx context.Context, upstreamID string, usage domain.Usage, metrics domain.AttemptMetrics) error {

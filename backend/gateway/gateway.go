@@ -467,6 +467,7 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		}
 		chosen := selected.Candidates[0]
 		upstream := chosen.Upstream
+		probeClaimed := false
 		if states[upstream.ID].HalfOpen {
 			claimed, claimErr := s.Runtime.ClaimHalfOpenProbe(r.Context(), upstream.ID)
 			if claimErr != nil || !claimed {
@@ -474,6 +475,7 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 				unavailable[upstream.ID] = true
 				continue
 			}
+			probeClaimed = true
 		}
 		if target, ok := r.Context().Value(chatUpstreamNameKey{}).(*string); ok {
 			*target = upstream.Name
@@ -525,6 +527,9 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		switch {
 		case errors.As(result.Err, &localErr):
 			// 本地参数构造失败不是上游故障：不记失败/冷却，直接 500。
+			if probeClaimed {
+				_ = s.Runtime.ReleaseHalfOpenProbe(recordCtx, upstream.ID)
+			}
 			outcome.RetryDecision = trace.DecisionStop
 			outcome.RetryReason = trace.RetryReasonNotRetryable
 			recorder.AttemptEnd(attemptSeq, outcome)
@@ -538,6 +543,9 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 				_ = s.Runtime.RecordFinalWithMetrics(recordCtx, upstream.ID, result.Usage, domain.AttemptMetrics{})
 				totalUsage = result.Usage
 			}
+			if probeClaimed {
+				_ = s.Runtime.ReleaseHalfOpenProbe(recordCtx, upstream.ID)
+			}
 			outcome.ErrorKind = proxy.FailureClientCanceled
 			outcome.RetryDecision = trace.DecisionStop
 			outcome.RetryReason = trace.RetryReasonClientCanceled
@@ -550,6 +558,9 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 
 		case result.FailureKind == proxy.FailureClientWrite:
 			_ = s.Runtime.RecordUsageOnly(recordCtx, upstream.ID, result.Usage, result.Metrics)
+			if probeClaimed {
+				_ = s.Runtime.ReleaseHalfOpenProbe(recordCtx, upstream.ID)
+			}
 			totalUsage = result.Usage
 			outcome.ErrorKind = proxy.FailureClientWrite
 			outcome.RetryDecision = trace.DecisionStop
@@ -579,6 +590,9 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 			var coolingUntil *time.Time
 			if result.FailureKind == proxy.FailureResponseInterrupted && isClientErrorSemanticStatus(result.StreamErrorStatus) {
 				_ = s.Runtime.RecordUsageOnly(recordCtx, upstream.ID, result.Usage, result.Metrics)
+				if probeClaimed {
+					_ = s.Runtime.ReleaseHalfOpenProbe(recordCtx, upstream.ID)
+				}
 			} else {
 				coolingUntil, _ = s.Runtime.RecordCommittedFailureWithContext(recordCtx, upstream.ID, result.Usage, result.Metrics, result.RetryAfter,
 					runtime.FailureContext{Reason: failureReason, StartedAt: attemptStarted, CredentialFP: credentialFP,
@@ -665,6 +679,9 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 			default:
 				// 普通 4xx 透传：只计消耗，不触发冷却。
 				_ = s.Runtime.RecordUsageOnly(recordCtx, upstream.ID, result.Usage, result.Metrics)
+				if probeClaimed {
+					_ = s.Runtime.ReleaseHalfOpenProbe(recordCtx, upstream.ID)
+				}
 				outcome.RetryDecision = trace.DecisionStop
 				outcome.RetryReason = trace.RetryReasonNotRetryable
 				recorder.AttemptEnd(attemptSeq, outcome)
@@ -705,6 +722,9 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 			// 200 内嵌客户端请求错误（如上下文超长）：仍允许切换到其它上游（不同供应商上下文上限可能不同），
 			// 但对当前上游健康中立——不计失败、不冷却。
 			_ = s.Runtime.RecordUsageOnly(recordCtx, upstream.ID, result.Usage, result.Metrics)
+			if probeClaimed {
+				_ = s.Runtime.ReleaseHalfOpenProbe(recordCtx, upstream.ID)
+			}
 		} else {
 			coolingUntil, _ = s.Runtime.RecordFailureWithContext(recordCtx, upstream.ID, result.Usage, result.Metrics, retryAfter, responded,
 				runtime.FailureContext{Reason: cooldownReason, StartedAt: attemptStarted, CredentialFP: credentialFP,
