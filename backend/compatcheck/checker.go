@@ -249,11 +249,14 @@ func (r *Runner) StartAutoCheck(upstreamID string, timeout time.Duration) {
 }
 
 func (r *Runner) checkSaved(ctx context.Context, upstreamID string, timeout time.Duration, probeCapabilities bool, source string) (domain.CompatibilityReport, error) {
+	// Include capability-probing mode in the flight key: a capability-disabled base check
+	// must never absorb a capability-enabled flight and overwrite full results with skips.
+	flightKey := fmt.Sprintf("%s\x00%t", upstreamID, probeCapabilities)
 	r.mu.Lock()
 	if r.inflight == nil {
 		r.inflight = make(map[string]*inflightCall)
 	}
-	if call, ok := r.inflight[upstreamID]; ok {
+	if call, ok := r.inflight[flightKey]; ok {
 		r.mu.Unlock()
 		select {
 		case <-call.done:
@@ -263,12 +266,12 @@ func (r *Runner) checkSaved(ctx context.Context, upstreamID string, timeout time
 		}
 	}
 	call := &inflightCall{done: make(chan struct{})}
-	r.inflight[upstreamID] = call
+	r.inflight[flightKey] = call
 	r.mu.Unlock()
 
 	defer func() {
 		r.mu.Lock()
-		delete(r.inflight, upstreamID)
+		delete(r.inflight, flightKey)
 		r.mu.Unlock()
 		close(call.done)
 	}()
@@ -288,10 +291,28 @@ func (r *Runner) executeSaved(ctx context.Context, upstreamID string, timeout ti
 	report := r.runProbe(ctx, upstream, timeout, probeCapabilities, source)
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	latest, err := r.store.GetUpstream(saveCtx, upstreamID)
+	if err != nil {
+		return report, err
+	}
+	if !sameProbeTarget(upstream, latest) {
+		// The upstream's probed target changed while probing; never overwrite the new
+		// configuration's compatibility state with a report for the old target.
+		return report, nil
+	}
 	if err := r.store.SaveUpstreamCompatibilityReport(saveCtx, upstreamID, report); err != nil {
 		return report, err
 	}
 	return report, nil
+}
+
+func sameProbeTarget(a, b domain.Upstream) bool {
+	return a.Protocol == b.Protocol &&
+		a.BaseURL == b.BaseURL &&
+		a.NativeModel == b.NativeModel &&
+		a.APIKey == b.APIKey &&
+		a.EffortEnabled == b.EffortEnabled &&
+		a.EffortFormat == b.EffortFormat
 }
 
 func (r *Runner) acquireSem(ctx context.Context) error {

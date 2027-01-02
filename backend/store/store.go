@@ -324,9 +324,9 @@ func (s *Store) UpdateUpstream(ctx context.Context, id string, input domain.Upst
 	if _, err := lockReferencingPoliciesTx(ctx, tx, id); err != nil {
 		return domain.Upstream{}, err
 	}
-	var oldAPIKey string
+	var oldAPIKey, oldBaseURL, oldNativeModel string
 	var oldProtocol domain.Protocol
-	if err := tx.QueryRow(ctx, `SELECT api_key, protocol FROM upstreams WHERE id = $1 FOR UPDATE`, id).Scan(&oldAPIKey, &oldProtocol); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT api_key, protocol, base_url, native_model FROM upstreams WHERE id = $1 FOR UPDATE`, id).Scan(&oldAPIKey, &oldProtocol, &oldBaseURL, &oldNativeModel); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Upstream{}, apperr.New(apperr.NotFound, "upstream not found")
 		}
@@ -363,14 +363,19 @@ func (s *Store) UpdateUpstream(ctx context.Context, id string, input domain.Upst
 		}
 	}
 
+	cleanURL := cleanBaseURL(input.BaseURL)
+	cleanModel := strings.TrimSpace(input.NativeModel)
+	invalidateReport := oldProtocol != input.Protocol || oldBaseURL != cleanURL || oldAPIKey != newAPIKey || oldNativeModel != cleanModel
 	upstream, err := scanUpstream(tx.QueryRow(ctx, `UPDATE upstreams SET name = $1, protocol = $2, base_url = $3,
 		api_key = $4, native_model = $5, logo = $6::jsonb, routing = $7::jsonb, headers_json = $8::jsonb, defaults = $9::jsonb,
 		overrides = $10::jsonb, efforts = $11::jsonb, effort_format = $12, effort_in = $13, effort_off = $14,
-		effort_budgets = $15::jsonb, effort_enabled = $16, capabilities = $17::jsonb, strip = $18::jsonb, enabled = $19, updated_at = $20 WHERE id = $21
-		RETURNING `+upstreamColumns, strings.TrimSpace(input.Name), input.Protocol, cleanBaseURL(input.BaseURL), newAPIKey,
-		strings.TrimSpace(input.NativeModel), string(logo), string(routing), string(headers), string(defaults), string(overrides),
+		effort_budgets = $15::jsonb, effort_enabled = $16, capabilities = $17::jsonb, strip = $18::jsonb, enabled = $19, updated_at = $20,
+		compat_report = CASE WHEN $22 THEN '{}'::jsonb ELSE compat_report END
+		WHERE id = $21
+		RETURNING `+upstreamColumns, strings.TrimSpace(input.Name), input.Protocol, cleanURL, newAPIKey,
+		cleanModel, string(logo), string(routing), string(headers), string(defaults), string(overrides),
 		string(efforts), input.EffortFormat, input.EffortIn, input.EffortOff, string(effortBudgets), input.EffortEnabled,
-		string(capabilities), string(strip), input.Enabled, now, id))
+		string(capabilities), string(strip), input.Enabled, now, id, invalidateReport))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Upstream{}, apperr.New(apperr.NotFound, "upstream not found")
 	}
