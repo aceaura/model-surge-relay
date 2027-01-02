@@ -2,6 +2,7 @@
 package adminapi
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,12 @@ import (
 
 type WriterStatsProvider interface {
 	Stats() reqlog.WriterStats
+}
+
+// LogDrainer 是清空请求日志前的同步排空能力，*reqlog.Writer 满足它。只实现
+// WriterStatsProvider 的替身（测试 stub、未接入写入器）不满足，按原样直接清空。
+type LogDrainer interface {
+	Drain(context.Context) error
 }
 
 type Server struct {

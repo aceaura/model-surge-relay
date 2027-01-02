@@ -142,6 +142,14 @@ func (s *Server) getLog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) clearLogs(w http.ResponseWriter, r *http.Request) {
+	// 先同步排空异步写入再 TRUNCATE：已入队但尚未落库的日志否则会在清空之后被
+	// 写回。排空失败（ctx 取消/超时）时不清空，宁可保留日志也不制造「清了又回来」。
+	if drainer, ok := s.LogWriter.(LogDrainer); ok {
+		if err := drainer.Drain(r.Context()); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
 	if err := s.Logs.Truncate(r.Context()); err != nil {
 		writeError(w, err)
 		return

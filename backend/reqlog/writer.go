@@ -51,9 +51,11 @@ type Writer struct {
 	cancel   context.CancelFunc
 	stop     chan struct{}
 	done     chan struct{}
+	drain    chan chan struct{}
 	start    sync.Once
 	close    sync.Once
 
+	running       atomic.Bool
 	written       atomic.Uint64
 	dropped       atomic.Uint64
 	failedBatches atomic.Uint64
@@ -86,7 +88,7 @@ func newWriter(repo batchRepository, logger *slog.Logger, opts WriterOptions) *W
 	}
 	return &Writer{
 		repo: repo, logger: logger, opts: opts, ch: make(chan RequestLog, opts.QueueCapacity),
-		stop: make(chan struct{}), done: make(chan struct{}),
+		stop: make(chan struct{}), done: make(chan struct{}), drain: make(chan chan struct{}),
 	}
 }
 
@@ -137,6 +139,8 @@ func (w *Writer) Run(ctx context.Context) {
 func (w *Writer) loop(ctx context.Context) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	w.running.Store(true)
+	defer w.running.Store(false)
 	w.mu.Lock()
 	w.cancel = cancel
 	w.mu.Unlock()
@@ -158,6 +162,22 @@ func (w *Writer) loop(ctx context.Context) {
 		}
 		return runCtx
 	}
+	// drainQueued 把队列里已有的条目全部收进 batch 并落库。只在循环内调用：batch
+	// 是循环私有的，外部 goroutine 直接读 w.ch 会漏掉已经收进 batch 的那部分。
+	drainQueued := func(flushCtx context.Context) {
+		for {
+			select {
+			case log := <-w.ch:
+				batch = append(batch, log)
+				if len(batch) >= w.opts.BatchSize {
+					flush(flushCtx)
+				}
+			default:
+				flush(flushCtx)
+				return
+			}
+		}
+	}
 	for {
 		select {
 		case log := <-w.ch:
@@ -167,6 +187,10 @@ func (w *Writer) loop(ctx context.Context) {
 			}
 		case <-ticker.C:
 			flush(databaseContext())
+		case ack := <-w.drain:
+			flush(databaseContext())
+			drainQueued(databaseContext())
+			close(ack)
 		case <-w.stop:
 			w.mu.Lock()
 			closeCtx := w.closeCtx
@@ -174,37 +198,49 @@ func (w *Writer) loop(ctx context.Context) {
 			if closeCtx == nil {
 				closeCtx = context.Background()
 			}
-			for {
-				select {
-				case log := <-w.ch:
-					batch = append(batch, log)
-					if len(batch) >= w.opts.BatchSize {
-						flush(closeCtx)
-					}
-				default:
-					flush(closeCtx)
-					return
-				}
-			}
+			drainQueued(closeCtx)
+			return
 		case <-runCtx.Done():
 			// Flush local batch and currently queued entries with a fresh bounded
 			// context (never the canceled runCtx) so cancellation never silently
 			// discards items already pulled out of w.ch.
 			fctx, fcancel := context.WithTimeout(context.Background(), 5*time.Second)
-			for {
-				select {
-				case log := <-w.ch:
-					batch = append(batch, log)
-					if len(batch) >= w.opts.BatchSize {
-						flush(fctx)
-					}
-				default:
-					flush(fctx)
-					fcancel()
-					return
-				}
-			}
+			drainQueued(fctx)
+			fcancel()
+			return
 		}
+	}
+}
+
+// Drain 让运行中的循环立刻写出本地 batch 与队列里的条目，返回时它们已落库（写库
+// 失败则计入 Stats().FailedBatches，与周期 flush 同一口径）。清空请求日志前必须
+// 调用：否则 TRUNCATE 之后这些尚未落库的日志还会被写回，用户看到「清空后又冒出来」。
+// 循环未运行或已退出时退化为直接排空队列。ctx 只约束等待，不中断已开始的写库。
+func (w *Writer) Drain(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !w.running.Load() {
+		w.flushRemaining(ctx)
+		return ctx.Err()
+	}
+	ack := make(chan struct{})
+	select {
+	case w.drain <- ack:
+	case <-w.done:
+		// 循环刚好退出：它自身已排空，这里只兜底捡残留。
+		w.flushRemaining(ctx)
+		return ctx.Err()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-ack:
+		return nil
+	case <-w.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

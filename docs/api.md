@@ -823,7 +823,7 @@ DELETE /admin/logs/requests
 | `retried` | `true` 或 `false` | 是否发生真实重试/切换（按 `l.attempts > 1` 过滤） |
 | `cursor`、`limit` | string / int | 分页游标与每页条数（默认每页 50 条） |
 
-默认返回含 `items`（同 `logs` 字段）与 `next_cursor`（无更多时为 `null`）。详情包含完整 `trace`（`schema=1`）、`attempts` 尝试记录（`request_attempts` 行，含 `upstream_name`、`retry_reason`、`retried`、`error_kind`、`ttfb_ms` 等），以及常开的脱敏请求/响应摘要（对齐 Upstream，采集不作为配置项）。DELETE 清空全部请求日志。请求日志异步批量写入，对齐 Upstream 长期保留直至显式清空，不按天自动清理；日志写入失败或丢弃不影响转发（计数见 `GET /admin/settings` 的 `log_writer` 与 `/metrics` 的 `msr_reqlog_*`）。
+默认返回含 `items`（同 `logs` 字段）与 `next_cursor`（无更多时为 `null`）。详情包含完整 `trace`（`schema=1`）、`attempts` 尝试记录（`request_attempts` 行，含 `upstream_name`、`retry_reason`、`retried`、`error_kind`、`ttfb_ms` 等），以及常开的脱敏请求/响应摘要（对齐 Upstream，采集不作为配置项）。DELETE 清空全部请求日志：先同步排空异步写入器（`reqlog.Writer.Drain` 让写入循环立刻落库本地 batch 与队列条目，已入队的日志先写入再一并清掉，不会在清空后「复活」），排空失败（请求 ctx 取消/超时）则不清空并返回错误；随后 `TRUNCATE request_logs CASCADE` 连同 `request_attempts` 一并清除。多实例部署时只排空本实例队列，其他实例已入队未落库的日志仍可能在清空后写入。请求日志异步批量写入，对齐 Upstream 长期保留直至显式清空，不按天自动清理；日志写入失败或丢弃不影响转发（计数见 `GET /admin/settings` 的 `log_writer` 与 `/metrics` 的 `msr_reqlog_*`）。
 
 ### `status_class` 五值判定口径（`reqlog.StatusClass(status, errorCode)`，按以下优先级顺序）
 
