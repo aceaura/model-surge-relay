@@ -459,6 +459,9 @@ func (w failingWriter) Write([]byte) (int, error) { return 0, errors.New("closed
 func TestClientWriteFailureIsCommittedAndKeepsObservedUsage(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
+		// 必须有一个会真正写给客户端的内容帧：usage-only 帧在客户端未请求
+		// include_usage 时会被隐藏，只有它的话写失败无从触发。
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
 		_, _ = io.WriteString(w, "data: {\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":3}}\n\n")
 	}))
 	defer upstream.Close()

@@ -210,7 +210,11 @@ func TestAttemptDebugSSEMultilineSingleEntryAndPassthrough(t *testing.T) {
 	if res.Err != nil || !res.Complete || !res.Metrics.FirstByte {
 		t.Fatalf("SSE result = %+v", res)
 	}
-	if w.Body.String() != sseBody {
+	// 客户端没要求 include_usage：上游自愿补的 usage-only 帧同样对客户端隐藏，
+	// 调试日志仍记录上游原始字节（含该帧）。
+	clientVisible := "data: {\"id\":\"c\",\"choices\":[{\"delta\":{\"content\":\"hi upstream-secret\"}}]}\n\n" +
+		"data: [DONE]\n\n"
+	if w.Body.String() != clientVisible {
 		t.Fatalf("SSE client passthrough changed: %q", w.Body.String())
 	}
 	entries, _, _ := ring.Since(0, 100)

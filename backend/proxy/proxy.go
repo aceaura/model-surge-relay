@@ -239,6 +239,15 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 	if err != nil {
 		return Result{Err: &LocalParameterError{message: "apply upstream parameters"}}
 	}
+	// 只有 OpenAI chat 需要代为索取流式用量：Responses 与 Anthropic 的终止帧自带 usage。
+	var usageFilter *protocol.UsageFrameFilter
+	if a.Adapter.Protocol() == domain.OpenAIChat {
+		var injected bool
+		body, injected = ensureStreamUsage(body, upstream)
+		if injected {
+			usageFilter = &protocol.UsageFrameFilter{}
+		}
+	}
 	stage = "endpoint"
 	endpoint, err := a.Adapter.Endpoint(upstream.BaseURL)
 	if err != nil {
@@ -314,7 +323,7 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 			flusher.Flush()
 		}
 	}
-	return a.streamBody(ctx, w, response, retryAfter, metrics, &debugCap, streaming, bufferNonStream, commitNow, startedAt)
+	return a.streamBody(ctx, w, response, retryAfter, metrics, &debugCap, streaming, bufferNonStream, commitNow, startedAt, usageFilter)
 }
 
 // Streaming responses commit headers immediately above; streamBody still tracks
@@ -342,6 +351,7 @@ func (a Attempt) streamBody(
 	ctx context.Context, w http.ResponseWriter, response *http.Response,
 	retryAfter *time.Time, metrics domain.AttemptMetrics, debugCap *debugCappedBuffer,
 	streaming, bufferNonStream, headersCommitted bool, startedAt time.Time,
+	usageFilter *protocol.UsageFrameFilter,
 ) Result {
 	observer := a.Adapter.NewStreamObserver()
 	var nonStream bytes.Buffer
@@ -529,8 +539,14 @@ func (a Attempt) streamBody(
 				}
 				if streaming {
 					observer.Observe(chunk)
+					// 用量与错误判定看上游原始字节；写给客户端的字节要隐藏代为索取
+					// usage 后多出的那一帧，保持客户端未请求 include_usage 时的原貌。
+					clientChunk := chunk
+					if usageFilter != nil {
+						clientChunk = usageFilter.Write(chunk)
+					}
 					if !headersCommitted {
-						_, _ = pending.Write(chunk)
+						_, _ = pending.Write(clientChunk)
 						if failed, st, bill := observer.StreamError(); failed {
 							stopBodyAndWaitPump()
 							return Result{Status: st, Committed: false, Complete: false, RetryAfter: retryAfter,
@@ -548,7 +564,7 @@ func (a Attempt) streamBody(
 						if failed, st, bill := observer.StreamError(); failed {
 							streamHadError, streamErrStatus, streamErrBill = true, st, bill
 						}
-						if !writeClient(chunk) {
+						if !writeClient(clientChunk) {
 							stopBodyAndWaitPump()
 							return clientWriteResult()
 						}
@@ -587,6 +603,17 @@ func (a Attempt) streamBody(
 				isEOF := errors.Is(c.err, io.EOF)
 				if streaming {
 					observer.Finish()
+					// 过滤器可能还持有最后一个不完整帧，流结束前必须吐出，否则客户端少收字节。
+					if usageFilter != nil {
+						if tail := usageFilter.Flush(); len(tail) > 0 {
+							if !headersCommitted {
+								_, _ = pending.Write(tail)
+							} else if !writeClient(tail) {
+								stopBodyAndWaitPump()
+								return clientWriteResult()
+							}
+						}
+					}
 					if !headersCommitted {
 						if failed, st, bill := observer.StreamError(); failed {
 							return Result{Status: st, Committed: false, Complete: false, RetryAfter: retryAfter,

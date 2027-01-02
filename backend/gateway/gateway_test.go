@@ -637,8 +637,14 @@ func TestThreeProtocolsNativeStreamingUsage(t *testing.T) {
 			defer upstream.Close()
 			_, members := f.route(t, draft("member", upstream.URL, p))
 			response := f.call(t, p.Path(), `{"model":"public","stream":true}`)
-			if response.Code != 200 || !bytes.Equal(response.Body.Bytes(), []byte(streamBody)) {
-				t.Fatalf("stream = %d %q, want %q", response.Code, response.Body.String(), streamBody)
+			want := streamBody
+			if p == domain.OpenAIChat {
+				// 客户端没要求 include_usage：网关代为向上游索取用量用于记账，
+				// 但多出的 usage-only 帧对客户端隐藏，其余字节仍原样透传。
+				want = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}],\"usage\":null}\n\ndata: [DONE]\n\n"
+			}
+			if response.Code != 200 || !bytes.Equal(response.Body.Bytes(), []byte(want)) {
+				t.Fatalf("stream = %d %q, want %q", response.Code, response.Body.String(), want)
 			}
 			states, _ := f.runtime.States(context.Background())
 			if got := states[members[0].ID].Usage; got != expectedUsage(p) {
