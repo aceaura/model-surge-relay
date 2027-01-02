@@ -598,7 +598,7 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 			totalUsage = result.Usage
 			switch {
 			case result.Status >= http.StatusOK && result.Status < http.StatusMultipleChoices && result.Complete:
-				_ = s.Runtime.RecordSuccessWithMetrics(recordCtx, upstream.ID, result.Usage, result.Metrics)
+				_ = s.Runtime.RecordSuccessWithMetricsAndCredential(recordCtx, upstream.ID, result.Usage, result.Metrics, credentialFP)
 				if policy.Mode == domain.OrderStickyFailover && !pinBypassedByCapability {
 					// Only a complete 2xx response can move the pin. The response is
 					// already committed, so persistence failures are logged only.

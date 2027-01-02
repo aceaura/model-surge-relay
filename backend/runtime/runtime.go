@@ -136,7 +136,14 @@ func (m *Manager) RecordSuccess(ctx context.Context, upstreamID string, usage do
 // RecordSuccessWithMetrics additionally records independent TTFT and throughput
 // samples. Invalid or incomplete observations leave existing samples untouched.
 func (m *Manager) RecordSuccessWithMetrics(ctx context.Context, upstreamID string, usage domain.Usage, metrics domain.AttemptMetrics) error {
-	return m.recordResponse(ctx, upstreamID, usage, metrics, true)
+	return m.recordResponse(ctx, upstreamID, usage, metrics, true, "")
+}
+
+// RecordSuccessWithMetricsAndCredential records a success carrying the credential
+// fingerprint of the attempt, so a late success started under a rotated-out key
+// never clears the new credential's cooldown or probe lease.
+func (m *Manager) RecordSuccessWithMetricsAndCredential(ctx context.Context, upstreamID string, usage domain.Usage, metrics domain.AttemptMetrics, credentialFP string) error {
+	return m.recordResponse(ctx, upstreamID, usage, metrics, true, credentialFP)
 }
 
 // RecordFinal records a final response that is neither a health success nor a
@@ -148,16 +155,16 @@ func (m *Manager) RecordFinal(ctx context.Context, upstreamID string, usage doma
 // RecordFinalWithMetrics preserves final-response health semantics while
 // retaining any valid observations made before an interrupted response.
 func (m *Manager) RecordFinalWithMetrics(ctx context.Context, upstreamID string, usage domain.Usage, metrics domain.AttemptMetrics) error {
-	return m.recordResponse(ctx, upstreamID, usage, metrics, false)
+	return m.recordResponse(ctx, upstreamID, usage, metrics, false, "")
 }
 
-func (m *Manager) recordResponse(ctx context.Context, upstreamID string, usage domain.Usage, metrics domain.AttemptMetrics, success bool) error {
+func (m *Manager) recordResponse(ctx context.Context, upstreamID string, usage domain.Usage, metrics domain.AttemptMetrics, success bool, credentialFP string) error {
 	kind := opFinal
 	if success {
 		kind = opSuccess
 	}
 	_, err := m.runWriteOp(ctx, upstreamID, localOp{
-		kind: kind, at: m.now(), usage: usage, metrics: metrics,
+		kind: kind, at: m.now(), usage: usage, metrics: metrics, credentialFP: credentialFP,
 	})
 	return err
 }
