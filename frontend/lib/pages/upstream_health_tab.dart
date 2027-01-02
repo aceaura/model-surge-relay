@@ -128,7 +128,7 @@ class _UpstreamHealthTabState extends State<UpstreamHealthTab> {
       message: '将清除冷却与连续失败计数，使 Upstream 立即重新参与路由；累计 tokens 与请求数会保留。',
       confirmLabel: '重置健康状态',
     );
-    if (!confirmed) return;
+    if (!confirmed || !mounted) return;
     setState(() => _resetting.add(state.upstreamId));
     try {
       await widget.client.resetRuntime(state.upstreamId);
