@@ -258,7 +258,7 @@ void main() {
     expect(follower, findsNothing, reason: '点击选项后菜单应关闭');
   });
 
-  testWidgets('maxFitWidth 只限触发器宽度上限，菜单宽度不受影响且长 label 完整可选中', (tester) async {
+  testWidgets('maxFitWidth 限制触发器宽度且菜单与触发器左右同宽，长 label 省略仍可选中', (tester) async {
     tester.view.physicalSize = const Size(1000, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -293,11 +293,13 @@ void main() {
     await tester.tap(find.byType(StyledDropdown));
     await tester.pumpAndSettle();
     expect(follower, findsOneWidget);
-    final menuRect = tester.getRect(follower);
+    final menuRect = tester.getRect(
+      find.descendant(of: follower, matching: find.byType(Container)).first,
+    );
     expect(
       menuRect.width,
-      greaterThan(triggerWidth + 100),
-      reason: '菜单宽应不受 maxFitWidth: 124 限制',
+      triggerWidth,
+      reason: '菜单应与触发器左右同宽对齐（Upstream 紧凑筛选规格）',
     );
     final menuLabel = find.descendant(
       of: follower,
@@ -305,7 +307,7 @@ void main() {
     );
     expect(menuLabel, findsOneWidget);
     final paragraph = tester.renderObject<RenderParagraph>(menuLabel);
-    expect(paragraph.didExceedMaxLines, isFalse, reason: '菜单内长 label 应完整显示不省略');
+    expect(paragraph.didExceedMaxLines, isTrue, reason: '同宽菜单内长 label 应行内省略');
 
     await tester.tap(menuLabel);
     await tester.pumpAndSettle();
@@ -313,7 +315,8 @@ void main() {
     expect(follower, findsNothing);
     expect(tester.takeException(), isNull);
 
-    // 不传 maxFitWidth 时默认仍封顶 420（长 label 宽度 + 54 超过 124）。
+    // 不传 maxFitWidth 时默认仍封顶 420（长 label 宽度 + 54 超过 124），
+    // 菜单仍按选项自然宽展开，表单下拉不受同宽约束影响。
     await pumpHost(null);
     await tester.pumpAndSettle();
     final defaultTriggerWidth = tester
@@ -321,6 +324,14 @@ void main() {
         .width;
     expect(defaultTriggerWidth, greaterThan(124.0));
     expect(defaultTriggerWidth, lessThanOrEqualTo(420.0));
+    await tester.tap(find.byType(StyledDropdown));
+    await tester.pumpAndSettle();
+    expect(follower, findsOneWidget);
+    final defaultMenuRect = tester.getRect(
+      find.descendant(of: follower, matching: find.byType(Container)).first,
+    );
+    expect(defaultMenuRect.width, greaterThan(124.0));
+    expect(defaultMenuRect.width, greaterThanOrEqualTo(defaultTriggerWidth));
     expect(tester.takeException(), isNull);
   });
 }
