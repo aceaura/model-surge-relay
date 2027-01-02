@@ -634,6 +634,10 @@ func classifyCapabilityItem(name, label string, res probeHTTPResult, apiKey stri
 				return warnItem(name, res.status, res.latencyMS,
 					fmt.Sprintf("inconclusive %s probe embedded HTTP %d error: %s", label, errStatus, bodySnippet(res.body, apiKey)), apiKey)
 			}
+			if !capabilityProbeRejected(res.body, label) {
+				return warnItem(name, res.status, res.latencyMS,
+					fmt.Sprintf("inconclusive %s probe embedded HTTP %d unrelated to %s: %s", label, errStatus, label, bodySnippet(res.body, apiKey)), apiKey)
+			}
 			return failItem(name, res.status, res.latencyMS,
 				fmt.Sprintf("%s capability probe failed with embedded HTTP %d: %s", label, errStatus, bodySnippet(res.body, apiKey)), apiKey)
 		}
@@ -643,12 +647,39 @@ func classifyCapabilityItem(name, label string, res probeHTTPResult, apiKey stri
 		}
 		return passItem(name, res.status, res.latencyMS, label+" capability probe succeeded")
 	case res.status >= 400 && res.status < 500 && res.status != http.StatusRequestTimeout && res.status != http.StatusTooManyRequests:
-		return failItem(name, res.status, res.latencyMS,
-			fmt.Sprintf("%s capability probe failed with HTTP %d: %s", label, res.status, bodySnippet(res.body, apiKey)), apiKey)
+		if capabilityProbeRejected(res.body, label) {
+			return failItem(name, res.status, res.latencyMS,
+				fmt.Sprintf("%s capability probe failed with HTTP %d: %s", label, res.status, bodySnippet(res.body, apiKey)), apiKey)
+		}
+		return warnItem(name, res.status, res.latencyMS,
+			fmt.Sprintf("inconclusive %s probe (HTTP %d unrelated to %s): %s", label, res.status, label, bodySnippet(res.body, apiKey)), apiKey)
 	default:
 		return warnItem(name, res.status, res.latencyMS,
 			fmt.Sprintf("inconclusive %s probe result (HTTP %d): %s", label, res.status, bodySnippet(res.body, apiKey)), apiKey)
 	}
+}
+
+// capabilityProbeRejected reports whether a rejection body actually talks about
+// the probed capability. A 4xx about something else (token ceilings, content
+// policy, an unrelated malformed field) proves nothing about the capability and
+// must stay inconclusive rather than being written back as "unsupported".
+func capabilityProbeRejected(body []byte, label string) bool {
+	s := strings.ToLower(string(body))
+	var keywords []string
+	switch label {
+	case "vision":
+		keywords = []string{"vision", "image", "multimodal", "multi-modal", "picture", "photo"}
+	case "reasoning":
+		keywords = []string{"reasoning", "thinking", "budget_tokens"}
+	default:
+		keywords = []string{strings.ToLower(label)}
+	}
+	for _, keyword := range keywords {
+		if strings.Contains(s, keyword) {
+			return true
+		}
+	}
+	return false
 }
 
 func looksLikeModelError(body []byte) bool {
