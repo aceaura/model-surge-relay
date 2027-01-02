@@ -33,11 +33,22 @@ type RetryBackoffConfig struct {
 // RetryPolicyConfig optionally refines retry_on/max_attempts/retry_backoff_ms.
 // When nil on StrategyConfig, the gateway keeps byte-identical legacy behavior.
 type RetryPolicyConfig struct {
-	PerConditionMaxRetries map[string]int     `json:"per_condition_max_retries,omitempty"`
+	PerConditionMaxRetries map[string]int      `json:"per_condition_max_retries,omitempty"`
 	Backoff                *RetryBackoffConfig `json:"backoff,omitempty"`
-	RespectRetryAfter      *bool              `json:"respect_retry_after,omitempty"`
-	MaxWaitMS              int                `json:"max_wait_ms,omitempty"`
+	RespectRetryAfter      *bool               `json:"respect_retry_after,omitempty"`
+	MaxWaitMS              int                 `json:"max_wait_ms,omitempty"`
+	BillingCooldownSeconds *int                `json:"billing_cooldown_seconds,omitempty"`
+	RateLimitCooldownSecs  *int                `json:"rate_limit_cooldown_seconds,omitempty"`
+	AllowSecondPass        *bool               `json:"allow_second_pass,omitempty"`
 }
+
+const (
+	// DefaultBillingCooldownSeconds is the long cooldown applied to HTTP 402 or
+	// billing/quota keyword failures (30 minutes, auto-recovering).
+	DefaultBillingCooldownSeconds = 1800
+	MinBillingCooldownSeconds     = 60
+	MaxBillingCooldownSeconds     = 86400
+)
 
 func validRetryCategory(key string) bool {
 	switch key {
@@ -69,6 +80,18 @@ func (rp *RetryPolicyConfig) Normalize() RetryPolicyConfig {
 			backoff.Multiplier = 2
 		}
 		out.Backoff = &backoff
+	}
+	if rp.BillingCooldownSeconds != nil {
+		v := *rp.BillingCooldownSeconds
+		out.BillingCooldownSeconds = &v
+	}
+	if rp.RateLimitCooldownSecs != nil {
+		v := *rp.RateLimitCooldownSecs
+		out.RateLimitCooldownSecs = &v
+	}
+	if rp.AllowSecondPass != nil {
+		v := *rp.AllowSecondPass
+		out.AllowSecondPass = &v
 	}
 	return out
 }
@@ -102,11 +125,47 @@ func (rp RetryPolicyConfig) Validate() (string, error) {
 			return ".backoff.jitter_ratio", fmt.Errorf("jitter_ratio must be between 0 and 1")
 		}
 	}
+	if rp.BillingCooldownSeconds != nil {
+		v := *rp.BillingCooldownSeconds
+		if v != 0 && (v < MinBillingCooldownSeconds || v > MaxBillingCooldownSeconds) {
+			return ".billing_cooldown_seconds", fmt.Errorf("billing_cooldown_seconds must be 0 (off) or between %d and %d", MinBillingCooldownSeconds, MaxBillingCooldownSeconds)
+		}
+	}
+	if rp.RateLimitCooldownSecs != nil {
+		v := *rp.RateLimitCooldownSecs
+		if v < 0 || v > MaxBillingCooldownSeconds {
+			return ".rate_limit_cooldown_seconds", fmt.Errorf("rate_limit_cooldown_seconds must be between 0 and %d", MaxBillingCooldownSeconds)
+		}
+	}
 	return "", nil
 }
 
 func (rp *RetryPolicyConfig) RespectRetryAfterEnabled() bool {
 	return rp == nil || rp.RespectRetryAfter == nil || *rp.RespectRetryAfter
+}
+
+// BillingCooldownDuration returns the auto-recovering long cooldown for HTTP 402
+// or billing-keyword failures. Zero disables the special long cooldown.
+func (rp *RetryPolicyConfig) BillingCooldownDuration() time.Duration {
+	if rp == nil || rp.BillingCooldownSeconds == nil {
+		return time.Duration(DefaultBillingCooldownSeconds) * time.Second
+	}
+	return time.Duration(*rp.BillingCooldownSeconds) * time.Second
+}
+
+// RateLimitMinCooldown returns an optional minimum cooldown override for HTTP 429
+// (0 means keep the normal cooldown ladder / Retry-After behavior).
+func (rp *RetryPolicyConfig) RateLimitMinCooldown() time.Duration {
+	if rp == nil || rp.RateLimitCooldownSecs == nil {
+		return 0
+	}
+	return time.Duration(*rp.RateLimitCooldownSecs) * time.Second
+}
+
+// AllowSecondPassEnabled allows 429/408/5xx/transport errors to revisit already
+// tried candidates once all candidates were tried, bounded by max_attempts.
+func (rp *RetryPolicyConfig) AllowSecondPassEnabled() bool {
+	return rp == nil || rp.AllowSecondPass == nil || *rp.AllowSecondPass
 }
 
 func cloneRetryPolicyConfig(rp *RetryPolicyConfig) *RetryPolicyConfig {
@@ -128,6 +187,18 @@ func cloneRetryPolicyConfig(rp *RetryPolicyConfig) *RetryPolicyConfig {
 		value := *rp.RespectRetryAfter
 		cloned.RespectRetryAfter = &value
 	}
+	if rp.BillingCooldownSeconds != nil {
+		v := *rp.BillingCooldownSeconds
+		cloned.BillingCooldownSeconds = &v
+	}
+	if rp.RateLimitCooldownSecs != nil {
+		v := *rp.RateLimitCooldownSecs
+		cloned.RateLimitCooldownSecs = &v
+	}
+	if rp.AllowSecondPass != nil {
+		v := *rp.AllowSecondPass
+		cloned.AllowSecondPass = &v
+	}
 	return &cloned
 }
 
@@ -138,7 +209,7 @@ func RetryConditionCategory(transport bool, status int) string {
 		return RetryCategoryTransport
 	}
 	switch {
-	case status == 429:
+	case status == 429 || status == 402:
 		return RetryCategoryRateLimit
 	case status == 401 || status == 403:
 		return RetryCategoryAuth

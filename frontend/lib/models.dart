@@ -34,6 +34,9 @@ const retryConditions = <String>[
   'status_408',
   'status_429',
   'status_5xx',
+  'status_402',
+  'status_409',
+  'status_404',
 ];
 
 String protocolLabel(String protocol) => switch (protocol) {
@@ -620,12 +623,18 @@ class RetryPolicyConfig {
     this.backoff,
     this.respectRetryAfter,
     this.maxWaitMs = 5000,
+    this.billingCooldownSeconds,
+    this.rateLimitCooldownSeconds,
+    this.allowSecondPass,
   });
 
   final Map<String, int> perConditionMaxRetries;
   final RetryBackoffConfig? backoff;
   final bool? respectRetryAfter;
   final int maxWaitMs;
+  final int? billingCooldownSeconds;
+  final int? rateLimitCooldownSeconds;
+  final bool? allowSecondPass;
 
   factory RetryPolicyConfig.fromJson(Map<String, dynamic> json) =>
       RetryPolicyConfig(
@@ -635,6 +644,13 @@ class RetryPolicyConfig {
             : null,
         respectRetryAfter: _nullableBool(json['respect_retry_after']),
         maxWaitMs: _intOr(json['max_wait_ms'], 5000),
+        billingCooldownSeconds: json['billing_cooldown_seconds'] is num
+            ? (json['billing_cooldown_seconds'] as num).toInt()
+            : null,
+        rateLimitCooldownSeconds: json['rate_limit_cooldown_seconds'] is num
+            ? (json['rate_limit_cooldown_seconds'] as num).toInt()
+            : null,
+        allowSecondPass: _nullableBool(json['allow_second_pass']),
       );
 
   Map<String, dynamic> toJson() => {
@@ -643,6 +659,11 @@ class RetryPolicyConfig {
     if (backoff != null) 'backoff': backoff!.toJson(),
     if (respectRetryAfter != null) 'respect_retry_after': respectRetryAfter,
     if (maxWaitMs != 0) 'max_wait_ms': maxWaitMs,
+    if (billingCooldownSeconds != null)
+      'billing_cooldown_seconds': billingCooldownSeconds,
+    if (rateLimitCooldownSeconds != null)
+      'rate_limit_cooldown_seconds': rateLimitCooldownSeconds,
+    if (allowSecondPass != null) 'allow_second_pass': allowSecondPass,
   };
 
   RetryPolicyConfig copyWith({
@@ -650,12 +671,20 @@ class RetryPolicyConfig {
     RetryBackoffConfig? backoff,
     bool? respectRetryAfter,
     int? maxWaitMs,
+    int? billingCooldownSeconds,
+    int? rateLimitCooldownSeconds,
+    bool? allowSecondPass,
   }) => RetryPolicyConfig(
     perConditionMaxRetries:
         perConditionMaxRetries ?? this.perConditionMaxRetries,
     backoff: backoff ?? this.backoff,
     respectRetryAfter: respectRetryAfter ?? this.respectRetryAfter,
     maxWaitMs: maxWaitMs ?? this.maxWaitMs,
+    billingCooldownSeconds:
+        billingCooldownSeconds ?? this.billingCooldownSeconds,
+    rateLimitCooldownSeconds:
+        rateLimitCooldownSeconds ?? this.rateLimitCooldownSeconds,
+    allowSecondPass: allowSecondPass ?? this.allowSecondPass,
   );
 }
 
@@ -663,6 +692,7 @@ class StrategyConfig {
   const StrategyConfig({
     this.maxAttempts = 0,
     this.retryOn = retryConditions,
+    this.retryStatusRanges = '',
     this.retryBackoffMs = 0,
     this.retryPolicy,
     this.adaptive,
@@ -673,6 +703,7 @@ class StrategyConfig {
 
   final int maxAttempts;
   final List<String> retryOn;
+  final String retryStatusRanges;
   final int retryBackoffMs;
   final RetryPolicyConfig? retryPolicy;
   final AdaptiveConfig? adaptive;
@@ -683,6 +714,7 @@ class StrategyConfig {
   factory StrategyConfig.fromJson(Map<String, dynamic> json) => StrategyConfig(
     maxAttempts: _int(json['max_attempts']),
     retryOn: _strings(json['retry_on']),
+    retryStatusRanges: _str(json['retry_status_ranges']),
     retryBackoffMs: _int(json['retry_backoff_ms']),
     retryPolicy: json['retry_policy'] is Map
         ? RetryPolicyConfig.fromJson(_object(json['retry_policy']))
@@ -726,6 +758,8 @@ class StrategyConfig {
     return {
       'max_attempts': maxAttempts,
       'retry_on': retryOn,
+      if (retryStatusRanges.trim().isNotEmpty)
+        'retry_status_ranges': retryStatusRanges.trim(),
       'retry_backoff_ms': retryBackoffMs,
       if (retryPolicy != null) 'retry_policy': retryPolicy!.toJson(),
       if (needsAdaptive && adaptive != null) 'adaptive': adaptive!.toJson(),
@@ -738,6 +772,7 @@ class StrategyConfig {
   StrategyConfig copyWith({
     int? maxAttempts,
     List<String>? retryOn,
+    String? retryStatusRanges,
     int? retryBackoffMs,
     RetryPolicyConfig? retryPolicy,
     AdaptiveConfig? adaptive,
@@ -747,6 +782,7 @@ class StrategyConfig {
   }) => StrategyConfig(
     maxAttempts: maxAttempts ?? this.maxAttempts,
     retryOn: retryOn ?? this.retryOn,
+    retryStatusRanges: retryStatusRanges ?? this.retryStatusRanges,
     retryBackoffMs: retryBackoffMs ?? this.retryBackoffMs,
     retryPolicy: retryPolicy ?? this.retryPolicy,
     adaptive: adaptive ?? this.adaptive,

@@ -40,7 +40,7 @@ func CooldownReasonForStatus(status int, transport bool) string {
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return CooldownReasonPermission
-	case status == http.StatusTooManyRequests:
+	case status == http.StatusTooManyRequests || status == http.StatusPaymentRequired:
 		return CooldownReasonRateLimit
 	case transport || status == 0:
 		return CooldownReasonTransport

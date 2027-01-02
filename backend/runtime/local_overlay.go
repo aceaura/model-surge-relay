@@ -47,6 +47,7 @@ type localOp struct {
 	startedAt       time.Time
 	credentialFP    string
 	suppressHealth  bool
+	cooldownFloor   time.Duration
 }
 
 func (m *Manager) initLocalLocked() {
@@ -274,6 +275,20 @@ func (m *Manager) applyOpToState(state *domain.Runtime, op localOp, threshold in
 			}
 		}
 
+		// Explicit cooldown floor (billing / min 429 / intermittent failure rate)
+		// overrides consecutive-failure threshold and extends CoolingUntil.
+		if op.cooldownFloor > 0 {
+			until := now.Add(op.cooldownFloor)
+			state.CoolingUntil = later(state.CoolingUntil, &until)
+			if reason != "" {
+				state.CooldownReason = reason
+			}
+			floorSecs := int(op.cooldownFloor / time.Second)
+			if state.CooldownBaseSeconds < floorSecs {
+				state.CooldownBaseSeconds = floorSecs
+			}
+		}
+
 		if responded {
 			u := estimateUsage(op.usage, op.metrics)
 			state.Usage.InputTokens += u.InputTokens
@@ -396,6 +411,11 @@ func (m *Manager) runWriteOp(ctx context.Context, upstreamID string, op localOp)
 	}
 	op.at = op.at.UTC().Truncate(time.Microsecond)
 	threshold, cooldown := m.cooldownConfig()
+	// Sample the sliding failure-rate window once per operation before PG/local
+	// dispatch so queued outage replay preserves deterministic cooling decisions.
+	if floor, ok := m.sampleFailureRateWindow(upstreamID, op, threshold, cooldown); ok && floor > op.cooldownFloor {
+		op.cooldownFloor = floor
+	}
 
 	m.localMu.Lock()
 	m.initLocalLocked()
@@ -952,6 +972,9 @@ type FailureContext struct {
 	Reason       string
 	StartedAt    time.Time
 	CredentialFP string
+	// CooldownFloor, when > 0, immediately cools the upstream for at least this
+	// duration regardless of consecutive-failure threshold (billing / min 429).
+	CooldownFloor time.Duration
 }
 
 func legacyFailureContext(permissionClass bool) FailureContext {
@@ -970,6 +993,7 @@ func (m *Manager) RecordCommittedFailureWithContext(ctx context.Context, upstrea
 		kind: opCommittedFailure, at: m.now(), usage: usage, metrics: metrics,
 		retryAfter: retryAfter, responded: true, permissionClass: fctx.Reason == CooldownReasonPermission,
 		reason: fctx.Reason, startedAt: fctx.StartedAt, credentialFP: fctx.CredentialFP,
+		cooldownFloor: fctx.CooldownFloor,
 	})
 }
 
@@ -984,6 +1008,7 @@ func (m *Manager) RecordFailureWithContext(ctx context.Context, upstreamID strin
 		kind: opFailure, at: m.now(), usage: usage, metrics: metrics,
 		retryAfter: retryAfter, responded: responded, permissionClass: fctx.Reason == CooldownReasonPermission,
 		reason: fctx.Reason, startedAt: fctx.StartedAt, credentialFP: fctx.CredentialFP,
+		cooldownFloor: fctx.CooldownFloor,
 	})
 }
 

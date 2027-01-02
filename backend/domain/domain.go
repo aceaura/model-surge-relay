@@ -91,19 +91,23 @@ const (
 	RetryStatus408 RetryCondition = "status_408"
 	RetryStatus429 RetryCondition = "status_429"
 	RetryStatus5xx RetryCondition = "status_5xx"
+	RetryStatus402 RetryCondition = "status_402"
+	RetryStatus409 RetryCondition = "status_409"
+	RetryStatus404 RetryCondition = "status_404"
 )
 
 // StrategyConfig customizes attempts, retries and mode-specific behavior for
 // any selection order.
 type StrategyConfig struct {
-	MaxAttempts    int                       `json:"max_attempts"`
-	RetryOn        []RetryCondition          `json:"retry_on"`
-	RetryBackoffMS int                       `json:"retry_backoff_ms,omitempty"`
-	RetryPolicy    *RetryPolicyConfig        `json:"retry_policy,omitempty"`
-	Adaptive       *selection.AdaptiveConfig `json:"adaptive,omitempty"`
-	Affinity       *selection.AffinityConfig `json:"affinity,omitempty"`
-	Cost           *selection.CostConfig     `json:"cost,omitempty"`
-	Rule           *selection.RuleConfig     `json:"rule,omitempty"`
+	MaxAttempts       int                       `json:"max_attempts"`
+	RetryOn           []RetryCondition          `json:"retry_on"`
+	RetryStatusRanges string                    `json:"retry_status_ranges,omitempty"`
+	RetryBackoffMS    int                       `json:"retry_backoff_ms,omitempty"`
+	RetryPolicy       *RetryPolicyConfig        `json:"retry_policy,omitempty"`
+	Adaptive          *selection.AdaptiveConfig `json:"adaptive,omitempty"`
+	Affinity          *selection.AffinityConfig `json:"affinity,omitempty"`
+	Cost              *selection.CostConfig     `json:"cost,omitempty"`
+	Rule              *selection.RuleConfig     `json:"rule,omitempty"`
 }
 
 // Policy is both a reusable ordered upstream group and its relay strategy.
@@ -346,8 +350,13 @@ func validateStrategyConfig(mode SelectionOrder, config *StrategyConfig) error {
 			return apperr.Field(apperr.InvalidRequest, "config.retry_policy"+suffix, err.Error())
 		}
 	}
-	if config.MaxAttempts != 1 && len(config.RetryOn) == 0 {
-		return apperr.Field(apperr.InvalidRequest, "config.retry_on", "retry_on is required when max_attempts is zero or greater than 1")
+	if strings.TrimSpace(config.RetryStatusRanges) != "" {
+		if _, err := NormalizeStatusCodeRanges(config.RetryStatusRanges); err != nil {
+			return apperr.Field(apperr.InvalidRequest, "config.retry_status_ranges", err.Error())
+		}
+	}
+	if config.MaxAttempts != 1 && len(config.RetryOn) == 0 && strings.TrimSpace(config.RetryStatusRanges) == "" {
+		return apperr.Field(apperr.InvalidRequest, "config.retry_on", "retry_on or retry_status_ranges is required when max_attempts is zero or greater than 1")
 	}
 	seen := make(map[RetryCondition]bool, len(config.RetryOn))
 	for _, condition := range config.RetryOn {
@@ -419,7 +428,8 @@ func CloneStrategyConfig(config *StrategyConfig) *StrategyConfig {
 
 func (condition RetryCondition) Valid() bool {
 	switch condition {
-	case RetryTransport, RetryStatus401, RetryStatus403, RetryStatus408, RetryStatus429, RetryStatus5xx:
+	case RetryTransport, RetryStatus401, RetryStatus403, RetryStatus408, RetryStatus429, RetryStatus5xx,
+		RetryStatus402, RetryStatus409, RetryStatus404:
 		return true
 	default:
 		return false

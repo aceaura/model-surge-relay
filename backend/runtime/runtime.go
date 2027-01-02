@@ -49,6 +49,12 @@ type Manager struct {
 	lastUpstreams    []domain.Upstream
 	lastLocations    map[string][]domain.Policy
 
+	// Sliding 60s failure-rate window for intermittent failure cooling. Guarded
+	// solely by healthWinMu (never acquired inside localMu) and sampled once per
+	// runWriteOp before ops are dispatched to PG or local overlay.
+	healthWinMu sync.Mutex
+	healthWin   map[string][]healthSample
+
 	// Lock ordering for window state: winFlushMu -> winMu. Neither is ever
 	// acquired while holding localMu; winMu is never held across PG network I/O.
 	winFlushMu       sync.Mutex

@@ -31,6 +31,16 @@ type Result struct {
 	Metrics     domain.AttemptMetrics
 	RetryAfter  *time.Time
 	Err         error
+	// BadBody marks a 2xx non-stream body that failed validation (non-JSON,
+	// empty, oversized or embedded error). Committed is false so gateway can retry.
+	BadBody bool
+	// Billing marks account balance/quota exhaustion (HTTP 402 or error keywords).
+	Billing bool
+	// ForceRetry carries the upstream x-should-retry header override when set.
+	ForceRetry *bool
+	// StreamErrorStatus is the semantic status inferred from an in-band SSE error
+	// event (0 when the failure was not an SSE error event).
+	StreamErrorStatus int
 	// Duration 为本次上游尝试耗时：不含 RetryStatus drain 与退出日志响应体格式化/序列化（含上行请求日志格式化与 defer Close 耗时）；
 	// result.Duration（落 PG 的 DurationMS 来源）与 ← duration_ms= 共用同一 dur。
 	Duration time.Duration
@@ -43,18 +53,27 @@ const (
 	FailureClientWrite         = "client_write"
 )
 
+const maxPreCommitBuffer = 256 << 10
+const maxBufferedBody = 32 << 20
+
 var errStreamIdleTimeout = errors.New("upstream stream idle timeout")
 
 // RetryPolicy is resolved once per client request and shared by all attempts.
 // Status5xx is a range check so callers do not need to enumerate status codes.
 type RetryPolicy struct {
-	Transport bool
-	Statuses  map[int]bool
-	Status5xx bool
+	Transport    bool
+	Statuses     map[int]bool
+	Status5xx    bool
+	StatusRanges []domain.StatusCodeRange
+	// BadBody enables switching away from invalid/error 2xx non-stream bodies.
+	BadBody bool
+	// XShouldRetry honors upstream x-should-retry response headers for non-2xx.
+	XShouldRetry bool
 }
 
 func (p RetryPolicy) RetryStatus(status int) bool {
-	return p.Statuses[status] || (p.Status5xx && status >= 500 && status <= 599)
+	return p.Statuses[status] || (p.Status5xx && status >= 500 && status <= 599) ||
+		domain.StatusCodeInRanges(p.StatusRanges, status)
 }
 
 // DefaultRetryPolicy preserves the fixed failover and round-robin behavior.
@@ -67,7 +86,9 @@ func DefaultRetryPolicy() RetryPolicy {
 			http.StatusRequestTimeout:  true,
 			http.StatusTooManyRequests: true,
 		},
-		Status5xx: true,
+		Status5xx:    true,
+		BadBody:      true,
+		XShouldRetry: true,
 	}
 }
 
@@ -241,7 +262,15 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 	responseContentType = mediaTypeOf(response.Header.Get("Content-Type"))
 	stage = ""
 	retryAfter := a.Adapter.RetryAfter(response.Header, time.Now().UTC())
-	if a.RetryPolicy.RetryStatus(response.StatusCode) {
+	var forceRetry *bool
+	if a.RetryPolicy.XShouldRetry && response.StatusCode >= http.StatusMultipleChoices {
+		forceRetry = parseXShouldRetryHeader(response.Header)
+	}
+	shouldRetryStatus := a.RetryPolicy.RetryStatus(response.StatusCode)
+	if forceRetry != nil {
+		shouldRetryStatus = *forceRetry
+	}
+	if shouldRetryStatus {
 		// 绝不读取/drain，由上方 defer response.Body.Close() 在 return 时单次立即关闭：
 		// 重试故障转移延迟不被慢上游 body 拖住，也不影响下次 TTFT。
 		retryBodySkipped = true
@@ -250,22 +279,71 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 			RetryAfter: retryAfter,
 			Metrics:    metrics,
 			Err:        errors.New("retryable upstream status"),
+			Billing:    response.StatusCode == http.StatusPaymentRequired,
+			ForceRetry: forceRetry,
 		}
 	}
 
-	copyResponseHeaders(w.Header(), response.Header)
+	// 非 2xx 和流式响应立即提交响应头（非 2xx 透传与流式客户端即时读取/取消契约不可破坏）；
+	// 仅 2xx 非流式响应缓冲到完整 JSON 校验通过后再提交响应头。
 	streaming := stream || strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream")
-	flusher, _ := w.(http.Flusher)
-	w.WriteHeader(response.StatusCode)
-	if streaming && flusher != nil {
-		flusher.Flush()
+	bufferNonStream := response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices && !streaming && a.RetryPolicy.BadBody
+	commitNow := !bufferNonStream
+	if commitNow {
+		copyResponseHeaders(w.Header(), response.Header)
+		w.WriteHeader(response.StatusCode)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
 	}
+	return a.streamBody(ctx, w, response, retryAfter, metrics, &debugCap, streaming, bufferNonStream, commitNow, startedAt)
+}
 
+// Streaming responses commit headers immediately above; streamBody still tracks
+// in-band SSE error events so committed streams with errors are never recorded as
+// successes (no pin advancement, failure cooldown instead).
+
+// parseXShouldRetryHeader parses the OpenAI-compatible x-should-retry header.
+func parseXShouldRetryHeader(h http.Header) *bool {
+	switch strings.ToLower(strings.TrimSpace(h.Get("x-should-retry"))) {
+	case "true":
+		v := true
+		return &v
+	case "false":
+		v := false
+		return &v
+	default:
+		return nil
+	}
+}
+
+// streamBody pumps an upstream response to the client with deferred commit.
+// Streaming commits on the first non-error data event (or buffer cap); non-stream
+// 2xx with BadBody enabled validates the whole JSON body before committing.
+func (a Attempt) streamBody(
+	ctx context.Context, w http.ResponseWriter, response *http.Response,
+	retryAfter *time.Time, metrics domain.AttemptMetrics, debugCap *debugCappedBuffer,
+	streaming, bufferNonStream, headersCommitted bool, startedAt time.Time,
+) Result {
 	observer := a.Adapter.NewStreamObserver()
 	var nonStream bytes.Buffer
+	var pending bytes.Buffer
 	usageTruncated := false
 	complete := false
 	var firstByteAt time.Time
+	flusher, _ := w.(http.Flusher)
+
+	commitHeader := func() {
+		if headersCommitted {
+			return
+		}
+		copyResponseHeaders(w.Header(), response.Header)
+		w.WriteHeader(response.StatusCode)
+		headersCommitted = true
+		if streaming && flusher != nil {
+			flusher.Flush()
+		}
+	}
 
 	type streamChunk struct {
 		data []byte
@@ -320,8 +398,69 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 		}
 		return domain.Usage{}
 	}
+	clientWriteResult := func() Result {
+		if streaming {
+			observer.Finish()
+		}
+		return Result{Status: response.StatusCode, Committed: true, Complete: false, RetryAfter: retryAfter,
+			FailureKind: FailureClientWrite, Usage: currentUsage(), Metrics: metrics, Err: errors.New("client write failure")}
+	}
+	writeClient := func(data []byte) bool {
+		commitHeader()
+		if len(data) == 0 {
+			return true
+		}
+		written, writeErr := w.Write(data)
+		if writeErr != nil || written != len(data) {
+			return false
+		}
+		if streaming && flusher != nil {
+			flusher.Flush()
+		}
+		return true
+	}
 	sawTerminator := false
 	var tail []byte
+	streamHadError := false
+	streamErrStatus := 0
+	streamErrBill := false
+
+	// finishCommitted builds the terminal result once upstream EOF is reached.
+	finishCommitted := func(isEOF bool, cErr error) Result {
+		if streaming && response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+			complete = isEOF && sawTerminator && !streamHadError
+		} else {
+			complete = isEOF
+		}
+		usage := domain.Usage{}
+		if streaming {
+			usage = observer.Usage()
+		} else if complete && !usageTruncated {
+			usage = a.Adapter.UsageFromJSON(nonStream.Bytes())
+		}
+		if complete && response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices &&
+			usage.OutputTokens > 0 && metrics.FirstByte {
+			generationSeconds := a.currentTime().Sub(firstByteAt).Seconds()
+			if generationSeconds > 0 {
+				metrics.ThroughputTPS = float64(usage.OutputTokens) / generationSeconds
+			}
+		}
+		result := Result{Status: response.StatusCode, Committed: true, Complete: complete, Usage: usage, Metrics: metrics, RetryAfter: retryAfter}
+		if !complete {
+			result.FailureKind = FailureResponseInterrupted
+			result.StreamErrorStatus = streamErrStatus
+			result.Billing = streamErrBill
+			switch {
+			case streamHadError:
+				result.Err = errors.New("upstream stream reported error event")
+			case !isEOF && cErr != nil:
+				result.Err = cErr
+			default:
+				result.Err = errors.New("upstream stream ended before completion terminator")
+			}
+		}
+		return result
+	}
 
 	for {
 		if timer != nil {
@@ -338,6 +477,11 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 			stopBodyAndWaitPump()
 			if streaming {
 				observer.Finish()
+			}
+			if !headersCommitted {
+				// 尚未向客户端写出任何字节：按传输超时失败返回，允许走 transport 切流。
+				return Result{Status: 0, Transport: true, Committed: false, Complete: false, RetryAfter: retryAfter,
+					Usage: currentUsage(), Metrics: metrics, Err: errStreamIdleTimeout}
 			}
 			return Result{Status: response.StatusCode, Committed: true, Complete: false, RetryAfter: retryAfter,
 				FailureKind: FailureStreamIdleTimeout, Usage: currentUsage(), Metrics: metrics, Err: errStreamIdleTimeout}
@@ -378,25 +522,50 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 							sawTerminator = true
 						}
 					}
-				} else if !usageTruncated {
-					if nonStream.Len()+len(chunk) > maxUsageBody {
+					if !headersCommitted {
+						_, _ = pending.Write(chunk)
+						if failed, st, bill := observer.StreamError(); failed {
+							stopBodyAndWaitPump()
+							return Result{Status: st, Committed: false, Complete: false, RetryAfter: retryAfter,
+								StreamErrorStatus: st, Billing: bill, Usage: observer.Usage(), Metrics: metrics,
+								Err: errors.New("upstream stream error event before commit")}
+						}
+						if true { // commit first non-error chunk immediately to preserve live streaming latency
+							if !writeClient(pending.Bytes()) {
+								stopBodyAndWaitPump()
+								return clientWriteResult()
+							}
+							pending.Reset()
+						}
+					} else {
+						if failed, st, bill := observer.StreamError(); failed {
+							streamHadError, streamErrStatus, streamErrBill = true, st, bill
+						}
+						if !writeClient(chunk) {
+							stopBodyAndWaitPump()
+							return clientWriteResult()
+						}
+					}
+				} else if bufferNonStream && !headersCommitted {
+					if nonStream.Len()+len(chunk) > maxBufferedBody {
 						usageTruncated = true
 						nonStream.Reset()
-					} else {
+					} else if !usageTruncated {
 						_, _ = nonStream.Write(chunk)
 					}
-				}
-				written, writeErr := w.Write(chunk)
-				if writeErr != nil || written != len(chunk) {
-					stopBodyAndWaitPump()
-					if streaming {
-						observer.Finish()
+				} else {
+					if !bufferNonStream && !usageTruncated {
+						if nonStream.Len()+len(chunk) > maxUsageBody {
+							usageTruncated = true
+							nonStream.Reset()
+						} else {
+							_, _ = nonStream.Write(chunk)
+						}
 					}
-					return Result{Status: response.StatusCode, Committed: true, Complete: false, RetryAfter: retryAfter,
-						FailureKind: FailureClientWrite, Usage: observer.Usage(), Metrics: metrics, Err: errors.New("client write failure")}
-				}
-				if streaming && flusher != nil {
-					flusher.Flush()
+					if !writeClient(chunk) {
+						stopBodyAndWaitPump()
+						return clientWriteResult()
+					}
 				}
 			}
 			if c.err != nil {
@@ -406,43 +575,43 @@ func (a Attempt) Execute(ctx context.Context, w http.ResponseWriter, inbound *ht
 						observer.Finish()
 					}
 					return Result{Status: response.StatusCode, Committed: true, Complete: false, RetryAfter: retryAfter,
-						FailureKind: FailureClientCanceled, Usage: observer.Usage(), Metrics: metrics, Err: ctx.Err()}
+						FailureKind: FailureClientCanceled, Usage: currentUsage(), Metrics: metrics, Err: ctx.Err()}
 				}
 				isEOF := errors.Is(c.err, io.EOF)
-				if streaming && response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
-					complete = isEOF && sawTerminator
-				} else {
-					complete = isEOF
-				}
 				if streaming {
 					observer.Finish()
+					if !headersCommitted {
+						if failed, st, bill := observer.StreamError(); failed {
+							return Result{Status: st, Committed: false, Complete: false, RetryAfter: retryAfter,
+								StreamErrorStatus: st, Billing: bill, Usage: observer.Usage(), Metrics: metrics,
+								Err: errors.New("upstream stream error before completion")}
+						}
+						if !writeClient(pending.Bytes()) {
+							stopBodyAndWaitPump()
+							return clientWriteResult()
+						}
+						pending.Reset()
+					}
+					return finishCommitted(isEOF, c.err)
 				}
-				usage := domain.Usage{}
-				if streaming {
-					usage = observer.Usage()
-				} else if complete && !usageTruncated {
-					usage = a.Adapter.UsageFromJSON(nonStream.Bytes())
-				}
-				if complete && response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices &&
-					usage.OutputTokens > 0 && metrics.FirstByte {
-					generationSeconds := a.currentTime().Sub(firstByteAt).Seconds()
-					if generationSeconds > 0 {
-						metrics.ThroughputTPS = float64(usage.OutputTokens) / generationSeconds
+				if bufferNonStream && !headersCommitted {
+					if !isEOF || usageTruncated {
+						return Result{Status: response.StatusCode, Committed: false, Complete: false, BadBody: true,
+							RetryAfter: retryAfter, Usage: domain.Usage{}, Metrics: metrics,
+							Err: errors.New("non-stream upstream body interrupted before validation")}
+					}
+					valid, bill := protocol.ValidateNonStreamBody(nonStream.Bytes(), response.Header.Get("Content-Type"))
+					if !valid {
+						return Result{Status: response.StatusCode, Committed: false, Complete: false, BadBody: true, Billing: bill,
+							RetryAfter: retryAfter, Usage: domain.Usage{}, Metrics: metrics,
+							Err: errors.New("invalid or error upstream JSON body")}
+					}
+					if !writeClient(nonStream.Bytes()) {
+						stopBodyAndWaitPump()
+						return clientWriteResult()
 					}
 				}
-				result := Result{Status: response.StatusCode, Committed: true, Complete: complete, Usage: usage, Metrics: metrics, RetryAfter: retryAfter}
-				if !complete {
-					result.FailureKind = FailureResponseInterrupted
-					if !isEOF {
-						result.Err = c.err
-					} else {
-						result.Err = errors.New("upstream stream ended before completion terminator")
-					}
-					if result.Err == nil {
-						result.Err = errors.New("upstream body interrupted")
-					}
-				}
-				return result
+				return finishCommitted(isEOF, c.err)
 			}
 		}
 	}

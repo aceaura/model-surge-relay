@@ -31,6 +31,9 @@ type StreamObserver interface {
 	Observe(chunk []byte)
 	Finish()
 	Usage() domain.Usage
+	// StreamError reports whether an in-band SSE error/failed event was seen, its
+	// inferred semantic HTTP status (402/401/403/408/429/529/503) and billing flag.
+	StreamError() (failed bool, status int, billing bool)
 }
 
 type adapter struct {

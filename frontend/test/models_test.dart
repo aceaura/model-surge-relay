@@ -237,14 +237,7 @@ void main() {
 
     final config = StrategyConfig.fromJson({
       'max_attempts': 6,
-      'retry_on': [
-        'transport',
-        'status_401',
-        'status_403',
-        'status_408',
-        'status_429',
-        'status_5xx',
-      ],
+      'retry_on': List<String>.of(retryConditions),
     });
     expect(config.maxAttempts, 6);
     expect(config.retryOn, retryConditions);

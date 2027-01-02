@@ -28,6 +28,9 @@ String retryConditionLabel(String condition) => switch (condition) {
   'status_408' => 'HTTP 408',
   'status_429' => 'HTTP 429',
   'status_5xx' => 'HTTP 5xx',
+  'status_402' => 'HTTP 402（欠费）',
+  'status_409' => 'HTTP 409（冲突/锁）',
+  'status_404' => 'HTTP 404（未找到）',
   _ => condition,
 };
 
@@ -93,6 +96,17 @@ class _PolicyFormState extends State<PolicyForm> {
   late final TextEditingController _retryBackoff = TextEditingController(
     text: '${_source?.config?.retryBackoffMs ?? 0}',
   );
+  late final TextEditingController _retryStatusRanges = TextEditingController(
+    text: _source?.config?.retryStatusRanges ?? '',
+  );
+  late final TextEditingController _billingCooldown = TextEditingController(
+    text: '${_source?.config?.retryPolicy?.billingCooldownSeconds ?? 1800}',
+  );
+  late final TextEditingController _rateLimitCooldown = TextEditingController(
+    text: '${_source?.config?.retryPolicy?.rateLimitCooldownSeconds ?? 0}',
+  );
+  late bool _allowSecondPass =
+      _source?.config?.retryPolicy?.allowSecondPass ?? true;
   late bool _retryPolicyEnabled = _source?.config?.retryPolicy != null;
   late bool _respectRetryAfter =
       _source?.config?.retryPolicy?.respectRetryAfter ?? true;
@@ -305,6 +319,9 @@ class _PolicyFormState extends State<PolicyForm> {
       _maxAttempts,
       _retryBackoff,
       _maxRetryWait,
+      _retryStatusRanges,
+      _billingCooldown,
+      _rateLimitCooldown,
       _backoffInitialMs,
       _backoffMaxMs,
       _backoffMultiplier,
@@ -345,6 +362,9 @@ class _PolicyFormState extends State<PolicyForm> {
       _maxAttempts,
       _retryBackoff,
       _maxRetryWait,
+      _retryStatusRanges,
+      _billingCooldown,
+      _rateLimitCooldown,
       _backoffInitialMs,
       _backoffMaxMs,
       _backoffMultiplier,
@@ -434,6 +454,17 @@ class _PolicyFormState extends State<PolicyForm> {
             ),
       respectRetryAfter: rp.respectRetryAfter ?? true,
       maxWaitMs: rp.maxWaitMs == 0 ? 5000 : rp.maxWaitMs,
+      billingCooldownSeconds:
+          (rp.billingCooldownSeconds == null ||
+              rp.billingCooldownSeconds == 1800)
+          ? null
+          : rp.billingCooldownSeconds,
+      rateLimitCooldownSeconds:
+          (rp.rateLimitCooldownSeconds == null ||
+              rp.rateLimitCooldownSeconds == 0)
+          ? null
+          : rp.rateLimitCooldownSeconds,
+      allowSecondPass: (rp.allowSecondPass ?? true) ? null : false,
     );
     return jsonEncode(normalized.toJson());
   }
@@ -460,7 +491,19 @@ class _PolicyFormState extends State<PolicyForm> {
           : null,
       respectRetryAfter: _respectRetryAfter,
       maxWaitMs: int.tryParse(_maxRetryWait.text.trim()) ?? 0,
+      billingCooldownSeconds: _optionalIntOverride(_billingCooldown.text, 1800),
+      rateLimitCooldownSeconds: _optionalIntOverride(
+        _rateLimitCooldown.text,
+        0,
+      ),
+      allowSecondPass: _allowSecondPass ? null : false,
     );
+  }
+
+  int? _optionalIntOverride(String raw, int defaultValue) {
+    final value = int.tryParse(raw.trim());
+    if (value == null || value == defaultValue) return null;
+    return value;
   }
 
   bool _computeDirty() =>
@@ -469,6 +512,8 @@ class _PolicyFormState extends State<PolicyForm> {
       _mode != (_source?.mode ?? 'failover') ||
       _maxAttempts.text != '${_source?.config?.maxAttempts ?? 0}' ||
       _retryBackoff.text != '${_source?.config?.retryBackoffMs ?? 0}' ||
+      _retryStatusRanges.text.trim() !=
+          (_source?.config?.retryStatusRanges ?? '').trim() ||
       _adaptiveHalfLife.text !=
           '${_source?.config?.adaptive?.halfLifeSeconds ?? 300}' ||
       _adaptiveMinSamples.text !=
@@ -740,7 +785,10 @@ class _PolicyFormState extends State<PolicyForm> {
         ? '启用分组至少需要一个上游模型'
         : null;
     final attempts = int.parse(_maxAttempts.text.trim());
-    final retryError = attempts != 1 && _retryOn.isEmpty
+    final retryError =
+        attempts != 1 &&
+            _retryOn.isEmpty &&
+            _retryStatusRanges.text.trim().isEmpty
         ? '全部候选或多次尝试至少需要选择一个切换条件'
         : null;
     if (upstreamsError != null || retryError != null) {
@@ -806,6 +854,7 @@ class _PolicyFormState extends State<PolicyForm> {
           for (final condition in retryConditions)
             if (_retryOn.contains(condition)) condition,
         ],
+        retryStatusRanges: _retryStatusRanges.text.trim(),
         retryBackoffMs: int.tryParse(_retryBackoff.text.trim()) ?? 0,
         retryPolicy: _currentRetryPolicyConfig(),
         adaptive: _usesAdaptive
@@ -1321,6 +1370,21 @@ class _PolicyFormState extends State<PolicyForm> {
               style: TextStyle(fontSize: 12, color: context.tokens.danger),
             ),
           ),
+        const SizedBox(height: 12),
+        LabeledField(
+          label: '额外重试状态码区间（可选）',
+          hint: '与上方勾选叠加，支持单码和区间（100–599），如 402, 409, 500-503, 529',
+          child: TextFormField(
+            key: const Key('policy-retry-status-ranges-field'),
+            controller: _retryStatusRanges,
+            enabled: !_busy,
+            decoration: const InputDecoration(
+              hintText: '例如 402, 409, 500-503',
+              border: OutlineInputBorder(),
+            ),
+            validator: _validateStatusRanges,
+          ),
+        ),
         const SizedBox(height: 16),
         _retryPolicyConfiguration(),
         const SizedBox(height: 4),
@@ -1427,10 +1491,44 @@ class _PolicyFormState extends State<PolicyForm> {
     return null;
   }
 
+  String? _validateStatusRanges(String? raw) {
+    final text = (raw ?? '').trim();
+    if (text.isEmpty) return null;
+    final parts = text.split(RegExp(r'[,;\s]+')).where((p) => p.isNotEmpty);
+    for (final part in parts) {
+      final seg = part.split('-');
+      if (seg.length > 2) return '状态码区间格式无效：$part';
+      final a = int.tryParse(seg[0].trim());
+      final b = seg.length == 2 ? int.tryParse(seg[1].trim()) : a;
+      if (a == null || b == null || a < 100 || a > 599 || b < a || b > 599) {
+        return '状态码须为 100–599 的有效区间：$part';
+      }
+    }
+    return null;
+  }
+
+  String? _validateBillingCooldownText(String? raw) {
+    final v = int.tryParse((raw ?? '').trim());
+    if (v == null || (v != 0 && (v < 60 || v > 86400))) {
+      return '欠费长冷却须为 0（关闭）或 60–86400 秒';
+    }
+    return null;
+  }
+
+  String? _validateRateLimitCooldownText(String? raw) {
+    final v = int.tryParse((raw ?? '').trim());
+    if (v == null || v < 0 || v > 86400) {
+      return '429 最小冷却须为 0–86400 的整数秒数';
+    }
+    return null;
+  }
+
   String? _validateRetryPolicyDraft() {
     if (!_retryPolicyEnabled) return null;
     final errors = <String?>[
       _validateRetryMaxWait(_maxRetryWait.text),
+      _validateBillingCooldownText(_billingCooldown.text),
+      _validateRateLimitCooldownText(_rateLimitCooldown.text),
       for (final c in _conditionLimitControllers.values)
         _validateConditionLimit(c.text),
       if (_exponentialBackoff) ...[
@@ -1530,7 +1628,7 @@ class _PolicyFormState extends State<PolicyForm> {
                   contentPadding: EdgeInsets.zero,
                   title: const Text('尊重上游 Retry-After 提示'),
                   subtitle: const Text(
-                    '提示等待不超过单次最大等待时按提示退避，超过则立即切换其他上游；401/403 无论此项如何始终零退避。',
+                    '提示等待不超过单次最大等待时按提示退避，超过时先立即切换首个上游；连续限流失败会自动施加最小退避防连环风暴；401/403 始终零退避。',
                   ),
                   value: _respectRetryAfter,
                   onChanged: _busy
@@ -1550,6 +1648,60 @@ class _PolicyFormState extends State<PolicyForm> {
                     ),
                     validator: _validateRetryMaxWait,
                   ),
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  key: const Key('policy-allow-second-pass'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('允许非永久故障二轮重试已试过的上游'),
+                  subtitle: const Text(
+                    '需「最大尝试次数」大于 0 时生效：候选全试过后若次数仍有预算，429/408/5xx/传输错误允许再试；401/402/403 和欠费绝不重复（0 次上限保持单圈）。',
+                  ),
+                  value: _allowSecondPass,
+                  onChanged: _busy
+                      ? null
+                      : (value) => _mutate(() => _allowSecondPass = value),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    SizedBox(
+                      width: 300,
+                      child: LabeledField(
+                        label: '欠费/402 长冷却（秒）',
+                        hint: '默认 1800（30分钟），0 为关闭；自动到期恢复，无需手工启用',
+                        child: TextFormField(
+                          key: const Key('policy-billing-cooldown-field'),
+                          controller: _billingCooldown,
+                          enabled: !_busy,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            border: OutlineInputBorder(),
+                          ),
+                          validator: _validateBillingCooldownText,
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 300,
+                      child: LabeledField(
+                        label: '429 最小冷却（秒）',
+                        hint: '默认 0 沿用限流阶梯；对返回 429 表示欠费的上游可设长冷却',
+                        child: TextFormField(
+                          key: const Key('policy-rate-limit-cooldown-field'),
+                          controller: _rateLimitCooldown,
+                          enabled: !_busy,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            border: OutlineInputBorder(),
+                          ),
+                          validator: _validateRateLimitCooldownText,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 8),
                 SwitchListTile(
@@ -2461,7 +2613,11 @@ class _PolicyFormState extends State<PolicyForm> {
         '${_costOutputEstimate(config?.cost?.defaultOutputTokens)}';
     _costCacheReadTokens.text = '${config?.cost?.defaultCacheReadTokens ?? 0}';
     final retryPolicy = config?.retryPolicy;
+    _retryStatusRanges.text = config?.retryStatusRanges ?? '';
     _maxRetryWait.text = '${retryPolicy?.maxWaitMs ?? 5000}';
+    _billingCooldown.text = '${retryPolicy?.billingCooldownSeconds ?? 1800}';
+    _rateLimitCooldown.text = '${retryPolicy?.rateLimitCooldownSeconds ?? 0}';
+    _allowSecondPass = retryPolicy?.allowSecondPass ?? true;
     for (final category in _retryPolicyCategories) {
       final limit = retryPolicy?.perConditionMaxRetries[category];
       _conditionLimitControllers[category]!.text = limit == null
@@ -2524,9 +2680,7 @@ class _PolicyFormState extends State<PolicyForm> {
 
   Widget _protocolMixedBanner() {
     final t = context.tokens;
-    final protocols = _sortedMemberProtocols
-        .map(protocolLabel)
-        .join('、');
+    final protocols = _sortedMemberProtocols.map(protocolLabel).join('、');
     return Container(
       key: const Key('policy-protocol-mixed-banner'),
       padding: const EdgeInsets.all(14),

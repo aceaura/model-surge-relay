@@ -408,6 +408,8 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 
 	recorder.Context(options.Offset, seed, options.ActiveUpstreamID, router.NeedsOffset(policy, facts))
 	tried := make(map[string]bool)
+	permanentExcluded := make(map[string]bool)
+	consecutiveRateLimits := 0
 	unavailable := make(map[string]bool)
 	attempt := proxy.Attempt{
 		Client: s.Client, Adapter: adapter, RetryPolicy: retryPolicy,
@@ -547,9 +549,17 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 			failureReason := runtime.CooldownReasonTransport
 			if result.FailureKind == proxy.FailureStreamIdleTimeout {
 				failureReason = runtime.CooldownReasonStreamIdle
+			} else if result.StreamErrorStatus != 0 {
+				if sr := runtime.CooldownReasonForStatus(result.StreamErrorStatus, false); sr != "" {
+					failureReason = sr
+				}
+			}
+			if result.Billing && failureReason == "" {
+				failureReason = runtime.CooldownReasonRateLimit
 			}
 			coolingUntil, _ := s.Runtime.RecordCommittedFailureWithContext(recordCtx, upstream.ID, result.Usage, result.Metrics, result.RetryAfter,
-				runtime.FailureContext{Reason: failureReason, StartedAt: attemptStarted, CredentialFP: credentialFP})
+				runtime.FailureContext{Reason: failureReason, StartedAt: attemptStarted, CredentialFP: credentialFP,
+					CooldownFloor: failureCooldownFloor(result, retryPolicyCfg)})
 			cancelRecord()
 			totalUsage = result.Usage
 			kind := proxy.FailureResponseInterrupted
@@ -601,9 +611,24 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 				entry.Status = result.Status
 				entry.Error = ""
 				recorder.Terminate(trace.TerminalUpstreamError, nil)
+			case result.Status == http.StatusPaymentRequired:
+				// 未勾选 status_402 重试而透传 402 时：原样透传给客户端，但记欠费长冷却避免后续请求反复撞。
+				coolingUntil, _ := s.Runtime.RecordCommittedFailureWithContext(recordCtx, upstream.ID, result.Usage, result.Metrics, result.RetryAfter,
+					runtime.FailureContext{Reason: runtime.CooldownReasonRateLimit, StartedAt: attemptStarted, CredentialFP: credentialFP,
+						CooldownFloor: failureCooldownFloor(result, retryPolicyCfg)})
+				outcome.ErrorKind = "response"
+				outcome.Cooled = coolingUntil != nil
+				outcome.RetryDecision = trace.DecisionStop
+				outcome.RetryReason = trace.RetryReasonNotRetryable
+				recorder.AttemptEnd(attemptSeq, outcome)
+				cancelRecord()
+				entry.Status = result.Status
+				entry.Error = ""
+				recorder.Terminate(trace.TerminalUpstreamError, nil)
 			case result.Status == http.StatusTooManyRequests || result.Status >= 500 || result.Status == http.StatusRequestTimeout:
 				coolingUntil, _ := s.Runtime.RecordCommittedFailureWithContext(recordCtx, upstream.ID, result.Usage, result.Metrics, result.RetryAfter,
-					runtime.FailureContext{Reason: runtime.CooldownReasonForStatus(result.Status, false), StartedAt: attemptStarted, CredentialFP: credentialFP})
+					runtime.FailureContext{Reason: runtime.CooldownReasonForStatus(result.Status, false), StartedAt: attemptStarted, CredentialFP: credentialFP,
+						CooldownFloor: failureCooldownFloor(result, retryPolicyCfg)})
 				outcome.ErrorKind = "response"
 				outcome.Cooled = coolingUntil != nil
 				outcome.RetryDecision = trace.DecisionStop
@@ -630,17 +655,37 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		// 未提交失败：冷却/健康记账与 retry_on 解耦，无论是否切换都先记失败。
 		responded := result.Status != 0
 		retryAllowed := (result.Transport && retryPolicy.Transport) || (responded && retryPolicy.RetryStatus(result.Status))
+		if result.BadBody {
+			retryAllowed = retryPolicy.BadBody
+		}
+		if result.ForceRetry != nil {
+			retryAllowed = *result.ForceRetry
+		}
 		var retryAfter *time.Time
 		if responded {
 			retryAfter = result.RetryAfter
 		}
+		cooldownReason := runtime.CooldownReasonForStatus(result.Status, result.Transport || !responded)
+		if result.Billing {
+			cooldownReason = runtime.CooldownReasonRateLimit
+		} else if result.BadBody && cooldownReason == "" {
+			cooldownReason = runtime.CooldownReasonUpstream5xx
+		}
 		coolingUntil, _ := s.Runtime.RecordFailureWithContext(recordCtx, upstream.ID, result.Usage, result.Metrics, retryAfter, responded,
-			runtime.FailureContext{Reason: runtime.CooldownReasonForStatus(result.Status, result.Transport || !responded), StartedAt: attemptStarted, CredentialFP: credentialFP})
+			runtime.FailureContext{Reason: cooldownReason, StartedAt: attemptStarted, CredentialFP: credentialFP,
+				CooldownFloor: failureCooldownFloor(result, retryPolicyCfg)})
 		cancelRecord()
 		outcome.Cooled = coolingUntil != nil
 		outcome.ErrorKind = "response"
 		if result.Transport || !responded {
 			outcome.ErrorKind = "transport"
+		} else if result.BadBody {
+			outcome.ErrorKind = "bad_body"
+		}
+		permanentFailure := result.Status == http.StatusUnauthorized || result.Status == http.StatusForbidden ||
+			result.Status == http.StatusPaymentRequired || result.Billing
+		if permanentFailure {
+			permanentExcluded[upstream.ID] = true
 		}
 		atCap := maxAttempts > 0 && entry.Attempts >= maxAttempts
 		remainingCount := 0
@@ -651,15 +696,51 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		}
 		hasNext := remainingCount > 0
 		failureReason := trace.RetryReasonTransport
-		if result.Status >= 500 {
+		if result.BadBody {
+			failureReason = "bad_response_body"
+		} else if result.Status >= 500 {
 			failureReason = trace.RetryReasonStatus5xx
 		} else if result.Status != 0 {
 			failureReason = "status_" + strconv.Itoa(result.Status)
 		}
 
 		failureCategory := domain.RetryConditionCategory(result.Transport || !responded, result.Status)
+		if result.BadBody && result.Status >= 500 {
+			failureCategory = domain.RetryCategoryServerError
+		} else if result.Billing {
+			failureCategory = domain.RetryCategoryRateLimit
+		}
 		conditionAllowed := retryPolicyCfg == nil ||
 			retryPolicyCfg.ConditionRetryAllowed(failureCategory, conditionRetries[failureCategory])
+		isRateLimitLike := failureCategory == domain.RetryCategoryRateLimit
+		if isRateLimitLike {
+			consecutiveRateLimits++
+		} else {
+			consecutiveRateLimits = 0
+		}
+
+		// Second pass: only transient failures (429/408/5xx/transport/bad body) may
+		// revisit already-tried non-permanent upstreams once all candidates were
+		// tried, strictly within max_attempts and per-condition budgets. 401/402/403
+		// and billing failures are never revisited.
+		if !hasNext && maxAttempts > 0 && retryAllowed && conditionAllowed && !atCap &&
+			retryPolicyCfg.AllowSecondPassEnabled() && !permanentFailure {
+			secondPassExcluded := make(map[string]bool, len(permanentExcluded)+len(unavailable))
+			for id := range permanentExcluded {
+				secondPassExcluded[id] = true
+			}
+			for id := range unavailable {
+				secondPassExcluded[id] = true
+			}
+			probe := router.Select(route, states, adapter.Protocol(), secondPassExcluded, options)
+			if probe.Err == nil && len(probe.Candidates) > 0 {
+				tried = make(map[string]bool, len(permanentExcluded))
+				for id := range permanentExcluded {
+					tried[id] = true
+				}
+				hasNext = true
+			}
+		}
 
 		switch {
 		case retryAllowed && conditionAllowed && !atCap && hasNext:
@@ -676,6 +757,21 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 			backoff := time.Duration(backoffMS) * time.Millisecond
 			if retryPolicyCfg != nil {
 				backoff = retryPolicyCfg.NextBackoff(backoffMS, entry.Attempts, failureCategory, retryAfter, time.Now(), mathrand.Float64())
+			}
+			// Anti-thundering-herd guard: the first rate-limit switch stays fast
+			// (zero delay to an independent healthy vendor), but consecutive
+			// rate-limit failures (shared quota or all-pool saturation) enforce a
+			// bounded progressive minimum wait instead of 0ms storming candidates.
+			if backoff == 0 && isRateLimitLike && consecutiveRateLimits >= 2 {
+				maxWaitMS := domain.DefaultRetryMaxWaitMS
+				if retryPolicyCfg != nil && retryPolicyCfg.MaxWaitMS > 0 {
+					maxWaitMS = retryPolicyCfg.MaxWaitMS
+				}
+				waitMS := 300 * (consecutiveRateLimits - 1)
+				if waitMS > maxWaitMS {
+					waitMS = maxWaitMS
+				}
+				backoff = time.Duration(waitMS) * time.Millisecond
 			}
 			s.pushRetryDecision(route.Downstream.Name, upName, policy.Name, entry.Attempts+1, maxAttempts, backoff, responded, result.Status, failureReason, requestID)
 			if backoff > 0 {
@@ -816,8 +912,22 @@ func windowTokens(usage domain.Usage) int64 {
 	return usage.InputTokens + usage.OutputTokens
 }
 
+// failureCooldownFloor computes the immediate minimum cooldown override for
+// billing/quota exhaustion (HTTP 402 or billing keywords) and explicit minimum
+// 429 cooldown windows. A zero duration means no floor override.
+func failureCooldownFloor(result proxy.Result, rp *domain.RetryPolicyConfig) time.Duration {
+	var floor time.Duration
+	if result.Billing || result.Status == http.StatusPaymentRequired {
+		floor = rp.BillingCooldownDuration()
+	}
+	if rl := rp.RateLimitMinCooldown(); rl > floor {
+		floor = rl
+	}
+	return floor
+}
+
 func retryPolicyFor(policy domain.Policy) proxy.RetryPolicy {
-	retry := proxy.RetryPolicy{Statuses: make(map[int]bool)}
+	retry := proxy.RetryPolicy{Statuses: make(map[int]bool), BadBody: true, XShouldRetry: true}
 	for _, condition := range policy.EffectiveStrategy().Config.RetryOn {
 		switch condition {
 		case domain.RetryTransport:
@@ -830,9 +940,18 @@ func retryPolicyFor(policy domain.Policy) proxy.RetryPolicy {
 			retry.Statuses[http.StatusRequestTimeout] = true
 		case domain.RetryStatus429:
 			retry.Statuses[http.StatusTooManyRequests] = true
+		case domain.RetryStatus402:
+			retry.Statuses[http.StatusPaymentRequired] = true
+		case domain.RetryStatus409:
+			retry.Statuses[http.StatusConflict] = true
+		case domain.RetryStatus404:
+			retry.Statuses[http.StatusNotFound] = true
 		case domain.RetryStatus5xx:
 			retry.Status5xx = true
 		}
+	}
+	if ranges, err := domain.ParseStatusCodeRanges(policy.EffectiveStrategy().Config.RetryStatusRanges); err == nil {
+		retry.StatusRanges = ranges
 	}
 	return retry
 }
