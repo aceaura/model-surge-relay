@@ -760,7 +760,8 @@ func (s *Server) serveWithSource(w http.ResponseWriter, r *http.Request, adapter
 		// tried, strictly within max_attempts and per-condition budgets. 401/402/403
 		// and billing failures are never revisited.
 		if !hasNext && maxAttempts > 0 && retryAllowed && conditionAllowed && !atCap &&
-			retryPolicyCfg.AllowSecondPassEnabled() && !permanentFailure {
+			retryPolicyCfg.AllowSecondPassEnabled() && !permanentFailure &&
+			failureCategory != "" && failureCategory != domain.RetryCategoryAuth {
 			secondPassExcluded := make(map[string]bool, len(permanentExcluded)+len(unavailable))
 			for id := range permanentExcluded {
 				secondPassExcluded[id] = true
