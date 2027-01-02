@@ -583,7 +583,7 @@ func validateUpstream(input domain.UpstreamInput) error {
 		if lower == "authorization" || lower == "x-api-key" {
 			return apperr.Field(apperr.InvalidRequest, "headers", "custom headers cannot override Authorization or x-api-key")
 		}
-		if !validHeaderName(name) || strings.ContainsAny(value, "\r\n") {
+		if !validHeaderName(name) || !validHeaderValue(value) {
 			return apperr.Field(apperr.InvalidRequest, "headers", "invalid custom header")
 		}
 	}
@@ -599,6 +599,19 @@ func validateUpstream(input domain.UpstreamInput) error {
 		}
 	}
 	return nil
+}
+
+// validHeaderValue implements RFC 7230 field-value: HTAB, visible ASCII and obs-text
+// are allowed; NUL, other C0 controls and DEL are rejected before persistence.
+func validHeaderValue(value string) bool {
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c == '\t' || (c >= 0x20 && c != 0x7f) {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func cleanBaseURL(value string) string {
