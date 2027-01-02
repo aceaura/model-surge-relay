@@ -847,7 +847,7 @@ void main() {
       expect(draft.toWriteJson()['max_concurrency'], 8);
     });
 
-    test('AppSettings toWriteJson 恰含 7 键且 SettingsResponse 解析 log_writer', () {
+    test('AppSettings toWriteJson 恰含 7 键', () {
       final settings = AppSettings.fromJson(const {
         'gateway_key': 'sk-g',
         'cooldown_threshold': 5,
@@ -878,21 +878,6 @@ void main() {
       expect(AppSettings.fromJson(const {}).streamIdleTimeoutSeconds, 120);
       expect(AppSettings.fromJson(const {}).upstreamAutoCheck, isTrue);
       expect(AppSettings.fromJson(const {}).upstreamCheckTimeoutSeconds, 15);
-
-      final response = SettingsResponse.fromJson(const {
-        'settings': {'gateway_key': 'sk-g'},
-        'log_writer': {
-          'queued': 3,
-          'written': 99,
-          'dropped': 7,
-          'failed_batches': 2,
-        },
-      });
-      expect(response.logWriter.queued, 3);
-      expect(response.logWriter.written, 99);
-      expect(response.logWriter.dropped, 7);
-      expect(response.logWriter.failedBatches, 2);
-      expect(SettingsResponse.fromJson(const {}).logWriter.dropped, 0);
     });
 
     test('Selection 解析 5.1 A 完整真实结构（含 trace、fallback、reason_label、rank）', () {

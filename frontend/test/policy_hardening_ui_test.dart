@@ -862,12 +862,6 @@ void main() {
             'admin_listen': ':12346',
             'redis': {'enabled': true, 'cache_ttl_seconds': 300},
           },
-          'log_writer': const {
-            'queued': 1,
-            'written': 100,
-            'dropped': 7,
-            'failed_batches': 2,
-          },
         });
       }
       if (request.method == 'PUT' && request.url.path == '/admin/settings') {
@@ -900,18 +894,6 @@ void main() {
     );
     expect(streamField.controller!.text, '150');
     expect(find.text('流空闲超时（秒）'), findsOneWidget);
-
-    await tester.ensureVisible(
-      find.byKey(const Key('settings-log-writer-card')),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('请求日志写入器'), findsOneWidget);
-    expect(find.text('已丢弃'), findsOneWidget);
-    expect(find.text('累计写入'), findsOneWidget);
-    expect(find.text('失败批次'), findsOneWidget);
-    expect(find.text('日志队列已满或写入阻塞，已丢弃 7 条请求日志'), findsOneWidget);
-    expect(find.text('有 2 个日志批次落库失败'), findsOneWidget);
-    expect(find.textContaining('MSR_PG_MAX_CONNS'), findsOneWidget);
 
     TextField streamTextField() => tester.widget<TextField>(
       find.byKey(const Key('settings-stream-idle-timeout-field')),

@@ -2440,60 +2440,28 @@ class SettingsDerived {
   };
 }
 
-class LogWriterStats {
-  const LogWriterStats({
-    this.queued = 0,
-    this.written = 0,
-    this.dropped = 0,
-    this.failedBatches = 0,
-  });
-
-  final int queued;
-  final int written;
-  final int dropped;
-  final int failedBatches;
-
-  factory LogWriterStats.fromJson(Map<String, dynamic> json) => LogWriterStats(
-    queued: _int(json['queued']),
-    written: _int(json['written']),
-    dropped: _int(json['dropped']),
-    failedBatches: _int(json['failed_batches']),
-  );
-
-  Map<String, dynamic> toJson() => {
-    'queued': queued,
-    'written': written,
-    'dropped': dropped,
-    'failed_batches': failedBatches,
-  };
-}
-
 class SettingsResponse {
   const SettingsResponse({
     this.settings = const AppSettings(),
     this.env = const [],
     this.derived = const SettingsDerived(),
-    this.logWriter = const LogWriterStats(),
   });
 
   final AppSettings settings;
   final List<EnvEntry> env;
   final SettingsDerived derived;
-  final LogWriterStats logWriter;
 
   factory SettingsResponse.fromJson(Map<String, dynamic> json) =>
       SettingsResponse(
         settings: AppSettings.fromJson(_object(json['settings'])),
         env: _objects(json['env']).map(EnvEntry.fromJson).toList(),
         derived: SettingsDerived.fromJson(_object(json['derived'])),
-        logWriter: LogWriterStats.fromJson(_object(json['log_writer'])),
       );
 
   Map<String, dynamic> toJson() => {
     'settings': settings.toJson(),
     'env': [for (final entry in env) entry.toJson()],
     'derived': derived.toJson(),
-    'log_writer': logWriter.toJson(),
   };
 }
 

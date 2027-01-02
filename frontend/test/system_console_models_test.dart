@@ -24,12 +24,6 @@ void main() {
         'admin_listen': ':12346',
         'redis': {'enabled': true, 'cache_ttl_seconds': 300},
       },
-      'log_writer': {
-        'queued': 0,
-        'written': 0,
-        'dropped': 0,
-        'failed_batches': 0,
-      },
     };
 
     final response = SettingsResponse.fromJson(json);
