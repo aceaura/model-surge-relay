@@ -105,7 +105,7 @@ func (o *sseObserver) dispatch() {
 		o.completed = true
 		return
 	}
-	if evType == "response.completed" || evType == "message_stop" {
+	if isStreamCompleteType(evType) {
 		o.completed = true
 	}
 	trimmed := bytes.TrimSpace([]byte(data))
@@ -120,11 +120,17 @@ func (o *sseObserver) dispatch() {
 		var hdr struct {
 			Type string `json:"type"`
 		}
-		if json.Unmarshal(trimmed, &hdr) == nil && (hdr.Type == "response.completed" || hdr.Type == "message_stop") {
+		if json.Unmarshal(trimmed, &hdr) == nil && isStreamCompleteType(hdr.Type) {
 			o.completed = true
 		}
 	}
 	o.usage = o.onEvent([]byte(data), o.usage)
+}
+
+// isStreamCompleteType matches protocol terminal events that legitimately end a
+// response stream, including Responses' response.incomplete (max_output_tokens).
+func isStreamCompleteType(t string) bool {
+	return t == "response.completed" || t == "response.incomplete" || t == "message_stop"
 }
 
 func (o *sseObserver) Completed() bool {
